@@ -79,37 +79,40 @@ export function TerminalPane({ pane, onPath, onStatus, trust }: Props) {
     });
     observer.observe(element);
 
-    const events = new Channel<TerminalEvent>();
-    events.onmessage = (event) => {
-      if (!mounted) return;
-      if (event.type === "output") terminal.write(Uint8Array.from(event.bytes));
-      else {
-        ended = true;
-        terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
-        onStatus(pane.id, false);
-        void request("close_terminal", { id: pane.id });
-      }
-    };
+    function terminalEvents() {
+      const events = new Channel<TerminalEvent>();
+      events.onmessage = (event) => {
+        if (!mounted) return;
+        if (event.type === "output") terminal.write(Uint8Array.from(event.bytes));
+        else {
+          ended = true;
+          terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
+          onStatus(pane.id, false);
+          void request("close_terminal", { id: pane.id });
+        }
+      };
+      return events;
+    }
 
     async function open() {
-      const args = { id: pane.id, cols: terminal.cols, rows: terminal.rows, events };
+      const args = { id: pane.id, cols: terminal.cols, rows: terminal.rows };
       try {
         if (pane.host) {
           const host = { ...pane.host };
-          let response = await request<OpenResult>("open_ssh", { ...args, host });
+          let response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
           if (response.type === "unverified") {
             if (!mounted || !await trust(host, response.fingerprint) || !mounted) {
               if (mounted) setStatus("连接已取消");
               return;
             }
             host.fingerprint = response.fingerprint;
-            response = await request<OpenResult>("open_ssh", { ...args, host });
+            response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
           }
           if (response.type !== "connected") throw new Error("服务器指纹验证失败");
         } else if (pane.source) {
-          await request("split_ssh", { ...args, source: pane.source, container: pane.container ?? null });
+          await request("split_ssh", { ...args, source: pane.source, container: pane.container ?? null, events: terminalEvents() });
         } else {
-          await request("open_local", args);
+          await request("open_local", { ...args, events: terminalEvents() });
         }
         opened = true;
         if (!mounted) {
