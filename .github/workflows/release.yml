@@ -70,9 +70,16 @@ jobs:
         shell: bash
         working-directory: src-tauri/target/universal-apple-darwin/release/bundle
         run: |
-          lipo -verify_arch arm64 x86_64 macos/Kavro.app/Contents/MacOS/kavro
-          lipo -archs macos/Kavro.app/Contents/MacOS/kavro
           installer=(dmg/Kavro_*_universal.dmg)
+          mountpoint="$(mktemp -d)"
+          hdiutil attach "${installer[0]}" -mountpoint "$mountpoint" -nobrowse -readonly -quiet
+          trap 'hdiutil detach "$mountpoint" -quiet' EXIT
+          contents="$mountpoint/Kavro.app/Contents"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$contents/Info.plist")"
+          lipo "$contents/MacOS/$executable" -verify_arch arm64 x86_64
+          lipo -archs "$contents/MacOS/$executable"
+          hdiutil detach "$mountpoint" -quiet
+          trap - EXIT
           mv "${installer[0]}" "${installer[0]%_universal.dmg}_macOS_Apple-Silicon_and_Intel.dmg"
       - name: Run Rust tests
         if: matrix.name == 'linux-x64'
