@@ -20,6 +20,10 @@ export function Modal({ title, children, dismiss, wide }: { title: string; child
   </dialog>;
 }
 
+export function FolderIcon() {
+  return <span className="folder-icon" aria-hidden="true" />;
+}
+
 export type MenuItem = { label: string; action: () => void; danger?: boolean; disabled?: boolean };
 
 export function ActionMenu({ label, items, disabled, context, contextOnly, restoreFocus }: {

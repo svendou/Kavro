@@ -71,7 +71,7 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .asset-filter input:focus-visible { outline: none; }
 .asset-list { flex: 1; overflow: auto; padding: 0 7px; }
 .asset-row, .group-row { display: flex; width: 100%; gap: 8px; align-items: center; text-align: left; padding: 7px; min-height: 34px; background: transparent; border: 1px solid transparent; border-radius: 7px; }
-.asset-row > span, .group-row > span:first-of-type { flex: 1; min-width: 0; }
+.asset-row > span, .group-row > .group-name { flex: 1; min-width: 0; }
 .asset-row svg, .group-row svg { color: var(--muted); }
 .asset-row:hover, .group-row:hover { background: var(--hover); }
 .asset-row.current { background: #303030; border-color: #434343; }
@@ -306,7 +306,10 @@ progress::-moz-progress-bar { background: var(--brand); }
 .password-control input { width: 100%; padding-right: 34px; }
 .password-control .icon { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); }
 .password-field .inline-error { display: block; margin-top: 4px; }
-.group-row > svg:nth-child(2), .file-name .file-folder, .file-parent svg { color: #f5bf55; fill: #cc8e3338; }
+.folder-icon { position: relative; display: inline-block; flex: 0 0 15px; width: 15px; height: 13px; }
+.folder-icon::before, .folder-icon::after { content: ""; position: absolute; inset-inline: 0; border-radius: 2px; }
+.folder-icon::before { top: 1px; bottom: 1px; background: #418ed9; clip-path: polygon(0 0, 40% 0, 56% 23%, 100% 23%, 100% 100%, 0 100%); }
+.folder-icon::after { top: 4px; bottom: 0; background: linear-gradient(#80dfff, #3aa7ea); box-shadow: inset 0 1px #d3f6ff8c; }
 .file-name .file-script { color: #84d678; }
 .file-name .file-text { color: #92b5ef; }
 .file-name .file-config { color: #b5a1ef; }

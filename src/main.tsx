@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
-import { Activity, Box, Brush, ChevronDown, ChevronRight, CircleHelp, Folder, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, Box, Brush, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -9,7 +9,7 @@ import { Docker, LogViewer, Telemetry } from "./Inspector";
 import { TerminalPane } from "./TerminalPane";
 import { groupPrefix, hasDesktop, hostPrefix, id, message, readGroups, readHosts, request, writeHost } from "./data";
 import type { Auth, Connection, Host, WorkspaceTab } from "./data";
-import { ActionMenu, IconButton, Modal } from "./ui";
+import { ActionMenu, FolderIcon, IconButton, Modal } from "./ui";
 import { Resizer } from "./Resizer";
 import { PasswordInput } from "./PasswordInput";
 import { QuickCommands } from "./QuickCommands";
@@ -111,7 +111,7 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
           event.stopPropagation();
           setContext({ group, x: event.clientX, y: event.clientY });
         }} aria-expanded={collapsed[group] !== true} onClick={() => setCollapsed((value) => ({ ...value, [group]: !value[group] }))}>
-          {collapsed[group] === true ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<Folder size={15} /><span>{group}</span><span className="group-count">{children.length}</span>
+          {collapsed[group] === true ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{group}</span><span className="group-count">{children.length}</span>
         </button>
         {collapsed[group] !== true && children.map((host) => <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
           onContextMenu={(event) => {

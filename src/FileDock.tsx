@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronUp, File, FileCode2, FileText, Folder, FolderPlus, FolderOpen, FolderUp, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2 } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronUp, File, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2 } from "lucide-react";
 import { bytes, hasDesktop, message, request } from "./data";
 import type { Directory, Entry, Progress } from "./data";
 import { FileEditor } from "./FileEditor";
 import type { EditFile } from "./FileEditor";
-import { ActionMenu, Modal } from "./ui";
+import { ActionMenu, FolderIcon, Modal } from "./ui";
 
 export type DockMode = "collapsed" | "split" | "full";
 type DirectoryState = { data?: Directory; pending: boolean; error?: string; navigate: (path: string) => void; refresh: () => void };
@@ -93,7 +93,7 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
     }}>
       {dir.data?.parent && <div className="file-row"><button type="button" className="file-name file-parent" title="双击返回上一级"
         aria-label="返回上一级" onDoubleClick={() => go(dir.data!.parent!)}
-        onClick={(event) => { if (event.detail === 0) go(dir.data!.parent!); }}><FolderUp size={15} /><span>..</span></button></div>}
+        onClick={(event) => { if (event.detail === 0) go(dir.data!.parent!); }}><FolderIcon /><span>..</span></button></div>}
       <ActionMenu label="目录操作" contextOnly context={context?.name === "" ? context : undefined}
         items={[{ label: "新建文件夹", action: () => manage("create") }, { label: "刷新目录", action: dir.refresh }]} />
       {dir.error && <p className="inline-error" role="alert">{dir.error}</p>}
@@ -108,7 +108,7 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
           const base = dir.data!.path;
           const separator = !remote && base.includes("\\") ? "\\" : "/";
           go(base.endsWith(separator) ? base + entry.name : base + separator + entry.name);
-        }}><Folder size={15} className="file-folder" /><span>{entry.name}</span></button> :
+        }}><FolderIcon /><span>{entry.name}</span></button> :
           <span className="file-name" title={entry.name} onDoubleClick={() => { if (remote) manage("edit", entry); }}>
             {/\.(sh|bash|zsh|fish|ps1|bat|cmd|py|rb|pl)$/i.test(entry.name) ? <FileCode2 size={15} className="file-script" />
               : /\.(log|out|txt|md)$/i.test(entry.name) ? <FileText size={15} className="file-text" />
