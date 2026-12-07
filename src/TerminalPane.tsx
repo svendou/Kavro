@@ -120,6 +120,8 @@ export function TerminalPane({ pane, onPath, onStatus, trust }: Props) {
         if (element?.offsetWidth) terminal.focus();
       } catch (error) {
         if (mounted) setStatus(message(error));
+      } finally {
+        if (pane.host) pane.host.secret = "";
       }
     }
     void open();

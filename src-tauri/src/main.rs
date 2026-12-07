@@ -112,7 +112,7 @@ async fn list_files(
     state: State<'_, Workspace>,
 ) -> Reply<files::Directory> {
     match id {
-        Some(id) => files::list_remote(&state.remote(&id)?.sftp().await?, &path).await,
+        Some(id) => files::list_remote(state.remote(&id)?.sftp().await?, &path).await,
         None => files::list_local(&path).await,
     }
 }
@@ -128,7 +128,7 @@ async fn transfer_file(
     state: State<'_, Workspace>,
 ) -> Reply<()> {
     files::transfer(
-        &state.remote(&id)?.sftp().await?,
+        state.remote(&id)?.sftp().await?,
         &local_dir,
         &remote_dir,
         &name,

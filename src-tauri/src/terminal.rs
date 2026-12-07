@@ -172,7 +172,7 @@ pub async fn open_ssh(
             .map_err(|error| error.to_string())?;
         match channel.wait().await {
             Some(ChannelMsg::Success) => {}
-            _ => return Err("目标主机拒绝分配 SSH 终端".into()),
+            _ => return Err("目标主机拒绝分配 SSH 终端".to_owned()),
         }
         if let Some(container) = container {
             let command = format!("docker exec -it {container} sh -c 'command -v bash >/dev/null && exec bash; exec sh'");
