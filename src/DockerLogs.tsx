@@ -41,10 +41,12 @@ export function DockerLogs({ target, close }: { target: LogTarget; close: () => 
       events.onmessage = (event) => {
         if (!mounted) return;
         if (event.type === "output") {
+          setStatus("实时跟随中");
           buffer = (buffer + decoder.decode(Uint8Array.from(event.bytes), { stream: true })).slice(-512 * 1024);
           if (!flush) flush = setTimeout(publish, 100);
         } else {
           buffer += decoder.decode();
+          clearTimeout(flush);
           publish();
           setStatus("日志流已结束");
           if (event.type === "failed") setError(event.message);
@@ -106,7 +108,7 @@ export function DockerLogs({ target, close }: { target: LogTarget; close: () => 
     </div>
     <div className="log-modal" ref={view}>
       {error && <p className="log-status inline-error" role="alert">{error}</p>}
-      {(status || follow) && <p className="log-status muted" role="status">{follow && content && !error ? "实时跟随中" : status}</p>}
+      {status && <p className="log-status muted" role="status">{status}</p>}
       {shown ? <LogViewer content={shown} /> : !status && !error && <p className="inline-empty">没有匹配的日志</p>}
     </div>
   </Modal>;

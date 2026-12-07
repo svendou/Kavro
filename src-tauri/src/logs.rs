@@ -88,36 +88,44 @@ pub async fn follow_docker_logs(
     }
     let active = token.clone();
     tauri::async_runtime::spawn(async move {
-        let run = async {
-            let mut channel = remote
-                .handle
-                .channel_open_session()
-                .await
-                .map_err(|error| error.to_string())?;
-            channel
-                .exec(true, command)
-                .await
-                .map_err(|error| error.to_string())?;
-            while let Some(event) = channel.wait().await {
-                match event {
-                    ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                        events
-                            .send(LogEvent::Output {
-                                bytes: data.to_vec(),
-                            })
-                            .map_err(|error| error.to_string())?;
-                    }
-                    ChannelMsg::Failure => return Err("远端拒绝读取日志".into()),
-                    ChannelMsg::ExitStatus { exit_status } if exit_status != 0 => {
-                        return Err(format!("日志命令已结束（退出码 {exit_status}）"));
-                    }
-                    ChannelMsg::Close => break,
-                    _ => {}
-                }
-            }
-            Ok(())
+        let channel = tokio::select! {
+            result = remote.handle.channel_open_session() => Some(result),
+            _ = &mut stopped => None,
         };
-        let result = tokio::select! { result = run => Some(result), _ = &mut stopped => None };
+        let result = match channel {
+            Some(Ok(mut channel)) => {
+                let run = async {
+                    channel
+                        .exec(true, command)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    while let Some(event) = channel.wait().await {
+                        match event {
+                            ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                                events
+                                    .send(LogEvent::Output {
+                                        bytes: data.to_vec(),
+                                    })
+                                    .map_err(|error| error.to_string())?;
+                            }
+                            ChannelMsg::Failure => return Err("远端拒绝读取日志".into()),
+                            ChannelMsg::ExitStatus { exit_status } if exit_status != 0 => {
+                                return Err(format!("日志命令已结束（退出码 {exit_status}）"));
+                            }
+                            ChannelMsg::Close => break,
+                            _ => {}
+                        }
+                    }
+                    Ok(())
+                };
+                let result =
+                    tokio::select! { result = run => Some(result), _ = &mut stopped => None };
+                let _ = channel.close().await;
+                result
+            }
+            Some(Err(error)) => Some(Err(error.to_string())),
+            None => None,
+        };
         app.state::<Streams>().0.lock().unwrap().remove(&active);
         match result {
             Some(Err(message)) => {

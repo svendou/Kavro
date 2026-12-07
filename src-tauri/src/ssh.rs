@@ -98,9 +98,7 @@ impl Remote {
                         }));
                     }
                     if host.fingerprint != Some(actual.clone()) {
-                        return Err(format!(
-                            "服务器主机密钥发生变化，已停止连接。当前指纹 {actual}"
-                        ));
+                        return Err("服务器主机密钥发生变化，已停止连接".into());
                     }
                 }
                 return Err(format!("SSH 握手失败 · {error}"));
