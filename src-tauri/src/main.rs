@@ -59,12 +59,14 @@ async fn open_host_window(
 ) -> Reply<()> {
     let profile = uuid::Uuid::parse_str(&profile).map_err(|_| "无效的 SSH 连接 ID")?;
     let label = format!("ssh-{}", uuid::Uuid::new_v4());
-    let url = WebviewUrl::App(format!("index.html?host={profile}").into());
+    let url = WebviewUrl::App("index.html".into());
     state.0.lock().unwrap().windows.insert(label.clone());
     let result = WebviewWindowBuilder::new(&app, &label, url)
         .title("Kavro")
+        .initialization_script(format!("window.kavroInitialHost = '{profile}';"))
         .inner_size(1280.0, 800.0)
         .min_inner_size(820.0, 570.0)
+        .center()
         .decorations(!cfg!(target_os = "windows"))
         .build();
     if let Err(error) = result {

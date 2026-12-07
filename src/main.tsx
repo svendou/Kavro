@@ -19,7 +19,7 @@ import "./style.css";
 
 const desktopWindow = hasDesktop ? getCurrentWindow() : undefined;
 const customTitleBar = !!desktopWindow && /Windows/i.test(navigator.userAgent);
-const initialProfile = new URLSearchParams(location.search).get("host");
+const initialProfile = (window as Window & { kavroInitialHost?: string }).kavroInitialHost;
 
 function sshTab(host: Connection): WorkspaceTab {
   const { secret: _secret, remember: _remember, ...profile } = host;
@@ -404,7 +404,7 @@ function App() {
     if (!(event.target instanceof HTMLElement && event.target.closest("input, textarea"))) event.preventDefault();
   }}>
     <header className={customTitleBar ? "app-header custom-title" : "app-header"}>
-      <div className="brand" data-tauri-drag-region><span className="brand-mark" data-tauri-drag-region><SquareTerminal size={20} /></span><h1 data-tauri-drag-region>Kavro</h1></div>
+      <div className="brand" data-tauri-drag-region><img className="brand-mark" src="/kavro.png" alt="" draggable={false} data-tauri-drag-region /><h1 data-tauri-drag-region>Kavro</h1></div>
       {customTitleBar && <div className="title-drag" data-tauri-drag-region />}
       <div className="app-actions">
         {updates.available && <button type="button" className="pill update-badge" onClick={() => setHelp(true)}>更新至 v{updates.available.version}</button>}
@@ -530,5 +530,4 @@ function App() {
   </div>;
 }
 
-const root = createRoot(document.getElementById("root")!);
-void document.fonts.load('14px "JetBrains Mono Variable"').catch(() => undefined).then(() => root.render(<App />));
+createRoot(document.getElementById("root")!).render(<App />);

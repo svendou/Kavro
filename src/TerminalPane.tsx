@@ -166,6 +166,13 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
       }, 55);
     });
     observer.observe(element);
+    void document.fonts.load('13px "JetBrains Mono Variable"').then(() => {
+      if (mounted && element.clientWidth) {
+        terminal.clearTextureAtlas();
+        fit.fit();
+        if (opened && !ended) void request("terminal_resize", { id: pane.id, cols: terminal.cols, rows: terminal.rows }).catch(() => undefined);
+      }
+    }).catch(() => undefined);
 
     function terminalEvents() {
       const events = new Channel<TerminalEvent>();
