@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
-import { Activity, Brush, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Brush, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -265,7 +265,7 @@ function App() {
     return () => clearTimeout(timer);
   }, [layout]);
   const [showAssets, setShowAssets] = useState(() => window.innerWidth >= 1020);
-  const [showMetrics, setShowMetrics] = useState(() => window.innerWidth >= 1150);
+  const [showMetrics, setShowMetrics] = useState(false);
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [online, setOnline] = useState<Record<string, boolean>>({});
   const autoRetried = useRef(new Set<string>());
@@ -649,7 +649,7 @@ function App() {
         </div>}
       </div>
     </header>
-    <div className="app-body">
+    <div className="app-body" style={{ "--right-width": layout.right + "px" } as CSSProperties}>
       <nav className="rail" aria-label="快捷导航">
         <div className="rail-main"><IconButton label="资产列表" active={showAssets && workspaceView !== "commands"} onClick={() => {
           setShowAssets(leftPane === "commands" || !showAssets); setLeftPane("assets");
@@ -662,12 +662,12 @@ function App() {
           <IconButton label="Xftp 文件传输" active={workspaceView === "files"} onClick={() => navigate("files")}><FolderOpen size={20} /></IconButton>
           <IconButton label="Docker" active={workspaceView === "docker"} onClick={() => navigate("docker")}><DockerIcon size={21} /></IconButton>
           <div className="rail-divider" aria-hidden="true" />
-          <IconButton label="主机监控" active={showMetrics} onClick={() => setShowMetrics((value) => !value)}><Activity size={20} /></IconButton></div>
+        </div>
         <div><IconButton label="设置" onClick={() => setSettingsOpen(true)}><Settings size={19} /></IconButton>
           <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={20} /></IconButton></div>
       </nav>
-      <div className={`desk ${showLeftPane ? "with-assets" : ""} ${showMetrics ? "with-inspector" : ""}`}
-        style={{ "--left-width": layout.left + "px", "--right-width": layout.right + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
+      <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
+        style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
         {workspaceView === "commands" && <QuickCommands connected={Boolean(session)}
           insert={insertCommand} collapse={() => setLeftPane("assets")} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={tab?.host.id} connected={connected} onPick={pickHost} edit={setHostDialog}
@@ -722,22 +722,21 @@ function App() {
           {dock === "split" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={170} max={600} reverse onChange={(dock) => setLayout((current) => ({ ...current, dock }))} />}
           <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={session} options={preferences.sftp} refreshFiles={refreshFiles} cwd={session ? paths[session] : undefined} /></div>
         </main>
-        {showMetrics && <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />}
-        {showMetrics && <aside className="inspector">
-          <Telemetry session={session} />
-          <section className="island inspector-tools">
-            <div className="docker-tabs" aria-label="主机工具">
-              {([["containers", "容器"], ["commands", "快捷指令"]] as const).map(([key, label]) =>
-                <button key={key} className={inspector === key ? "selected" : ""} aria-pressed={inspector === key}
-                  onClick={() => setInspector(key)}>{label}</button>)}
-            </div>
-            <div className="inspector-content" hidden={inspector !== "containers"}>
-              <Docker session={session} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify} />
-            </div>
-            {inspector === "commands" && <QuickCommands favorites connected={Boolean(session)} insert={insertCommand} openLibrary={showCommands} />}
-          </section>
-        </aside>}
       </div>
+      <Telemetry session={session} expanded={showMetrics} toggle={() => setShowMetrics((value) => !value)}>
+        <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
+        <section className="island inspector-tools">
+          <div className="docker-tabs" aria-label="主机工具">
+            {([["containers", "容器"], ["commands", "快捷指令"]] as const).map(([key, label]) =>
+              <button key={key} className={inspector === key ? "selected" : ""} aria-pressed={inspector === key}
+                onClick={() => setInspector(key)}>{label}</button>)}
+          </div>
+          <div className="inspector-content" hidden={inspector !== "containers"}>
+            <Docker session={session} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify} />
+          </div>
+          {inspector === "commands" && <QuickCommands favorites connected={Boolean(session)} insert={insertCommand} openLibrary={showCommands} />}
+        </section>
+      </Telemetry>
     </div>
     {hostDialog !== undefined && <HostDialog initial={hostDialog} group={newGroup} folders={folders} dismiss={() => setHostDialog(undefined)}
       save={saveHost} connect={openSSH} test={testConnection} />}

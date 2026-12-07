@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from "react";
+import type { ReactNode } from "react";
 import { Activity, HardDrive, Layers, Network, RefreshCw, Server } from "lucide-react";
 import { bytes, message, request } from "./data";
 import { updateConfig } from "./settings";
@@ -58,7 +59,17 @@ function NetworkChart({ points }: { points: NetworkPoint[] }) {
   </svg>;
 }
 
-export function Telemetry({ session }: { session: string | null }) {
+function MetricChip({ label, value, detail, tone }: { label: string; value: string; detail?: string; tone: string }) {
+  const tooltip = useId();
+  return <div className={`metric-chip ${tone}`} tabIndex={0} aria-describedby={tooltip}>
+    <span>{label}</span><strong className="mono">{value}</strong>
+    <span id={tooltip} className="metric-tooltip" role="tooltip">{detail ?? "暂无监控数据"}</span>
+  </div>;
+}
+
+export function Telemetry({ session, expanded, toggle, children }: {
+  session: string | null; expanded: boolean; toggle: () => void; children: ReactNode;
+}) {
   const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; error?: string }>();
   useEffect(() => {
     if (!session) return;
@@ -88,21 +99,45 @@ export function Telemetry({ session }: { session: string | null }) {
   const gib = (value: number) => Number((value / 1024 ** 3).toFixed(1));
   const ramDetail = metrics ? `${gib(metrics.memoryUsed)} / ${gib(metrics.memoryTotal)} GiB` : undefined;
   const disk = metrics?.diskTotal ? metrics.diskUsed / metrics.diskTotal * 100 : null;
-  return <section className="island telemetry">
-    <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span></header>
-    <div className="metrics">
-      <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " 核" : undefined} tint="var(--monitor-rx)" /><Gauge label="内存" value={ram} detail={ramDetail} tint="var(--monitor-tx)" /></div>
-      <div className="network-panel">
-        <div className="metric-line"><Network size={15} /><span>网络</span><span className="mono" title="接收 / 发送">{metrics?.rxRate != null ? `${bytes(metrics.rxRate)}/s ↓ ${bytes(metrics.txRate ?? 0)}/s ↑` : "—"}</span></div>
-        <NetworkChart points={points} />
-      </div>
-      <div className="disk"><div className="metric-line"><HardDrive size={15} /><span>根分区</span><span className="mono">{disk != null ? `${Math.round(disk)}%` : "—"}</span></div>
-        <progress aria-label="根分区用量" max={100} value={disk ?? 0} />
-        {metrics && <div className="disk-capacity mono">已用 {bytes(metrics.diskUsed)} / 总计 {bytes(metrics.diskTotal)}</div>}</div>
-      {error && <p className="inline-error">{error}</p>}
-      {!session && <p className="muted metric-note">连接 Linux 主机后显示实时指标</p>}
+  const percent = (value: number | null | undefined) => value == null ? "—" : `${Math.round(value)}%`;
+  const compactRate = (value: number | null | undefined) => value == null ? "—" : bytes(value).replace(/\s(\w)(?:iB)?$/, "$1");
+  const upload = metrics?.txRate;
+  const download = metrics?.rxRate;
+  const diskDetail = metrics?.diskTotal ? `根分区\n已用 ${bytes(metrics.diskUsed)}\n可用 ${bytes(Math.max(0, metrics.diskTotal - metrics.diskUsed))}\n总计 ${bytes(metrics.diskTotal)}` : undefined;
+  return <div className="monitor-dock">
+    <div className="monitor-strip" aria-label="主机监控摘要">
+      <button type="button" className={expanded ? "icon selected" : "icon"} aria-expanded={expanded}
+        aria-controls={expanded ? "host-monitor" : undefined} aria-label="主机监控" title={expanded ? "收起主机监控" : "展开主机监控"} onClick={toggle}>
+        <Activity size={17} />
+      </button>
+      <MetricChip label="核心" value={metrics?.cpuCores ? String(metrics.cpuCores) : "—"} tone="cores"
+        detail={metrics?.cpuCores ? `CPU 逻辑核心 ${metrics.cpuCores} 核` : undefined} />
+      <MetricChip label="↑ 上传" value={compactRate(upload)} tone="upload" detail={upload == null ? undefined : `上传 ${bytes(upload)}/s`} />
+      <MetricChip label="↓ 下载" value={compactRate(download)} tone="download" detail={download == null ? undefined : `下载 ${bytes(download)}/s`} />
+      <MetricChip label="CPU" value={percent(metrics?.cpu)} tone="cpu"
+        detail={metrics?.cpu == null ? undefined : `CPU 使用率 ${metrics.cpu.toFixed(1)}%`} />
+      <MetricChip label="内存" value={percent(ram)} tone="memory" detail={ramDetail && `内存用量 ${ramDetail}`} />
+      <MetricChip label="磁盘" value={percent(disk)} tone="storage" detail={diskDetail} />
     </div>
-  </section>;
+    {expanded && <aside className="inspector monitor-panel" id="host-monitor" aria-label="主机监控和工具">
+      <section className="island telemetry">
+        <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span></header>
+        <div className="metrics">
+          <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " 核" : undefined} tint="var(--monitor-rx)" /><Gauge label="内存" value={ram} detail={ramDetail} tint="var(--monitor-tx)" /></div>
+          <div className="network-panel">
+            <div className="metric-line"><Network size={15} /><span>网络</span><span className="mono" title="接收 / 发送">{metrics?.rxRate != null ? `${bytes(metrics.rxRate)}/s ↓ ${bytes(metrics.txRate ?? 0)}/s ↑` : "—"}</span></div>
+            <NetworkChart points={points} />
+          </div>
+          <div className="disk"><div className="metric-line"><HardDrive size={15} /><span>根分区</span><span className="mono">{disk != null ? `${Math.round(disk)}%` : "—"}</span></div>
+            <progress aria-label="根分区用量" max={100} value={disk ?? 0} />
+            {diskDetail && <div className="disk-capacity mono">{diskDetail.split("\n").slice(1).join(" / ")}</div>}</div>
+          {error && <p className="inline-error">{error}</p>}
+          {!session && <p className="muted metric-note">连接 Linux 主机后显示实时指标</p>}
+        </div>
+      </section>
+      {children}
+    </aside>}
+  </div>;
 }
 
 type DockerItem = { ID: string; Names?: string; Image?: string; Ports?: string; State?: string; Status?: string; Repository?: string; Tag?: string; Size?: string };
