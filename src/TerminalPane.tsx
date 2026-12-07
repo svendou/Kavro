@@ -98,7 +98,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
   useEffect(() => {
     const terminal = term.current;
     if (!terminal) return;
-    terminal.options.theme = palettes[preferences.theme].terminal;
+    terminal.options.theme = palettes[preferences.terminalPalette].terminal;
     terminal.options.scrollback = preferences.terminal.scrollback;
     const font = terminalFonts[preferences.terminalFont];
     if (terminal.options.fontSize !== preferences.size || terminal.options.fontFamily !== font) {
@@ -154,7 +154,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       letterSpacing: 0,
       lineHeight: 1.25,
       scrollback: options.terminal.scrollback,
-      theme: palettes[options.theme].terminal,
+      theme: palettes[options.terminalPalette].terminal,
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { ChevronDown, ChevronRight, FolderPlus, PanelLeft, Plus, Search, Star, Zap } from "lucide-react";
 import { id } from "./data";
 import { updateConfig } from "./settings";
-import { ActionMenu, FolderIcon, IconButton, Modal, SelectField } from "./ui";
+import { ActionMenu, EmptyCard, FolderIcon, IconButton, Modal, SelectField } from "./ui";
 import { commandParameters, renderCommand } from "./commandParameters";
 
 type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean };
@@ -20,8 +20,8 @@ function readItems<T>(prefix: string) {
 }
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary }: {
-  connected: boolean; insert: (text: string, execute?: boolean) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void;
+export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary, header }: {
+  connected: boolean; insert: (text: string, execute?: boolean) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
 }) {
   const [commands, setCommands] = useState(() => readItems<Command>(commandPrefix).filter((cmd) => typeof cmd.text === "string"));
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
@@ -48,7 +48,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
   function edit(command?: Command, folder?: string) {
     setError("");
     setEditingFolder(command?.folder ?? folder ?? "");
-    setEditing(command ?? { id: id(), name: "", text: "", folder });
+    setEditing(command ?? { id: id(), name: "", text: "", folder, favorite: favorites });
   }
   function editFolder(folder?: Folder) {
     setError("");
@@ -127,12 +127,20 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
   const query = filter.trim().toLocaleLowerCase();
   const matching = commands.filter(({ name, text }) => name.toLocaleLowerCase().includes(query) || text.toLocaleLowerCase().includes(query));
   const visibleFolders = folders.filter(({ id }) => !query || matching.some((command) => command.folder === id));
+  const favoriteItems = commands.filter((command) => command.favorite);
+  const empty = favorites ? !favoriteItems.length : !folders.length && !commands.length;
   let parameterNames: string[] = [];
   if (parameters) {
     try { parameterNames = commandParameters(parameters.text); } catch { /* Show the validation error in the dialog. */ }
   }
 
   return <section className={favorites ? "favorite-commands" : "island assets command-library"} aria-label={favorites ? "收藏的快捷指令" : "快捷指令"}>
+    {favorites && <header className="docker-tabs docker-toolbar">
+      {header}
+      <div className="panel-actions">
+        <IconButton label="新建收藏快捷指令" onClick={() => edit()}><Plus size={16} /></IconButton>
+      </div>
+    </header>}
     {!favorites && <header className="panel-header">
       <div className="panel-title"><Zap size={16} /><h2>快捷指令</h2></div>
       <div className="panel-actions">
@@ -141,15 +149,17 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
         {collapse && <IconButton label="收起快捷指令" onClick={collapse}><PanelLeft size={16} /></IconButton>}
       </div>
     </header>}
-    {!favorites && <div className="asset-filter"><Search size={15} />
+    {!favorites && !empty && <div className="asset-filter"><Search size={15} />
       <input type="search" aria-label="搜索快捷指令" placeholder="搜索名称或命令" value={filter} onChange={(event) => setFilter(event.target.value)} />
     </div>}
-    <div className="command-list">
+    <div className={"command-list" + (empty ? " is-empty" : "")}>
       {favorites ? <>
-        {commands.filter((command) => command.favorite).map((command) => row(command))}
-        {!commands.some((command) => command.favorite) && <div className="favorites-empty"><p>暂无收藏</p>
-          {openLibrary && <button type="button" className="text-action" onClick={openLibrary}>查看快捷指令</button>}
-        </div>}
+        {favoriteItems.map((command) => row(command))}
+        {empty && <EmptyCard icon={<Star size={18} />} title="暂无收藏指令"
+          text="在指令库中标星，或直接在这里新建。">
+          <button type="button" className="pill primary" onClick={() => edit()}>新建指令</button>
+          {openLibrary && <button type="button" className="pill" onClick={openLibrary}>打开指令库</button>}
+        </EmptyCard>}
       </> : <>
         {visibleFolders.map((folder) => <section className="command-group" key={folder.id}>
           <div className="asset-folder">
@@ -168,9 +178,9 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
         </section>)}
         {matching.filter((command) => !folders.some((folder) => folder.id === command.folder)).map((command) => row(command))}
         {query && !matching.length && <p className="inline-empty">没有匹配的快捷指令</p>}
-        {!folders.length && !commands.length && <div className="assets-empty"><Zap size={19} />
-          <button type="button" className="text-action" onClick={() => edit()}>添加快捷指令</button>
-        </div>}
+        {empty && <EmptyCard icon={<Zap size={19} />} title="还没有快捷指令" text="保存常用命令或带参数的脚本。">
+          <button type="button" className="pill primary" onClick={() => edit()}>添加快捷指令</button>
+        </EmptyCard>}
       </>}
     </div>
     {!favorites && <footer className="asset-footer"><span>{matching.length} 条指令</span><span>{visibleFolders.length} 个文件夹</span></footer>}

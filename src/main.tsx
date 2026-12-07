@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
-import { Brush, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -11,7 +11,7 @@ import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
 import { groupPrefix, hasDesktop, hostPrefix, id, message, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, WorkspaceTab } from "./data";
-import { ActionMenu, DockerIcon, FolderIcon, IconButton, Modal, SelectField } from "./ui";
+import { ActionMenu, DockerIcon, EmptyCard, FolderIcon, IconButton, Modal, SelectField } from "./ui";
 import { Resizer } from "./Resizer";
 import { PasswordInput } from "./PasswordInput";
 import { QuickCommands } from "./QuickCommands";
@@ -45,7 +45,8 @@ function HostDialog({ initial, group, folders, dismiss, save, connect, test }: {
   const groupOptions = Array.from(new Set([rootGroup, ...folders, ...(initial?.group ? [initial.group] : [])]));
   const [auth, setAuth] = useState(initial?.keyFile ? "key" : "password");
   const [pending, setPending] = useState(false);
-  const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
+  const [error, setError] = useState<string>();
+  const [success, setSuccess] = useState<number>();
   const [profile] = useState(() => initial?.id ?? id());
   const verified = useRef<{ hostname: string; port: number; fingerprint?: string }>(undefined);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -68,12 +69,13 @@ function HostDialog({ initial, group, folders, dismiss, save, connect, test }: {
     const action = button instanceof HTMLButtonElement ? button.value : "connect";
     const secret = String(data.get("secret") ?? "") || undefined;
     setPending(true);
-    setFeedback(undefined);
+    setError(undefined);
+    setSuccess(undefined);
     try {
       if (action === "test") {
         const fingerprint = await test({ ...host, secret });
         verified.current = { hostname, port, fingerprint };
-        setFeedback({ text: "连接成功" });
+        setSuccess(performance.now());
       } else {
         if (secret !== undefined && data.has("remember")) {
           await request("save_ssh_credential", { profile, identity: host, secret });
@@ -82,13 +84,13 @@ function HostDialog({ initial, group, folders, dismiss, save, connect, test }: {
         else connect({ ...host, secret, remember: Boolean(secret && data.has("remember")) });
       }
     } catch (error) {
-      setFeedback({ text: message(error), error: true });
+      setError(message(error));
     } finally {
       setPending(false);
     }
   }
   return <Modal title={initial ? "SSH 主机" : "添加 SSH 主机"} dismiss={() => { if (!pending) dismiss(); }}>
-    <form className="host-form" onSubmit={(event) => void submit(event)} onChange={() => setFeedback(undefined)}>
+    <form className="host-form" onSubmit={(event) => void submit(event)} onChange={() => { setError(undefined); setSuccess(undefined); }}>
       <fieldset className="form-grid" disabled={pending}>
         <label>名称<input name="name" defaultValue={initial?.name} placeholder="例如 开发服务器" data-modal-focus /></label>
         <div className="auth-field"><span>分组</span><SelectField label="分组" value={selectedGroup}
@@ -106,7 +108,7 @@ function HostDialog({ initial, group, folders, dismiss, save, connect, test }: {
         <PasswordInput key={auth} label={auth === "key" ? "私钥密码（可选）" : "密码"} host={auth === (initial?.keyFile ? "key" : "password") ? initial : null} />
       </fieldset>
       <label className="checkbox form-note"><input type="checkbox" name="remember" defaultChecked disabled={pending} />将输入的凭据保存到系统凭据库</label>
-      {feedback && <p role="status" className={"connection-feedback " + (feedback.error ? "inline-error" : "")}>{feedback.text}</p>}
+      {error && <p role="alert" className="connection-feedback inline-error">{error}</p>}
       <footer className="dialog-actions">
         <button className="pill" type="submit" value="test" disabled={pending}>{pending ? "处理中…" : "测试连接"}</button>
         <span className="spacer" />
@@ -114,14 +116,17 @@ function HostDialog({ initial, group, folders, dismiss, save, connect, test }: {
         <button className="pill primary" type="submit" value="connect" disabled={pending}>保存并连接</button>
       </footer>
     </form>
+    {success !== undefined && <div key={success} className="toast connection-toast" role="status" onAnimationEnd={() => setSuccess(undefined)}>
+      <CheckCircle2 size={16} />连接成功
+    </div>}
   </Modal>;
 }
 
-function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSession, newWindow, edit, clone, remove, forget, add, addFolder, renameFolder, deleteFolder, moveHost, collapse }: {
+function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSession, newWindow, edit, clone, remove, forget, add, addFolder, renameFolder, deleteFolder, moveHost, collapse, openSync }: {
   hosts: Host[]; folders: string[]; selected?: string; connected: Set<string>; isOpen: (host: Host) => boolean;
   onPick: (host: Host) => void; newSession: (host: Host) => void; newWindow: (host: Host) => void; edit: (host: Host) => void; clone: (host: Host) => void;
   remove: (host: Host) => void; forget: (host: Host) => void;
-  add: (group?: string) => void; addFolder: () => void; collapse: () => void;
+  add: (group?: string) => void; addFolder: () => void; collapse: () => void; openSync: () => void;
   renameFolder: (group: string) => void; deleteFolder: (group: string) => void; moveHost: (profile: string, group: string) => void;
 }) {
   const [context, setContext] = useState<{ id?: string; group?: string; x: number; y: number }>();
@@ -129,7 +134,8 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const groups = new Map<string, Host[]>();
-  const query = filter.trim().toLocaleLowerCase();
+  const empty = !hosts.length && !folders.length;
+  const query = empty ? "" : filter.trim().toLocaleLowerCase();
   for (const folder of folders) {
     if (!query || folder.toLocaleLowerCase().includes(query)) groups.set(folder, []);
   }
@@ -140,9 +146,9 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
     groups.set(host.group, group);
   }
   return <aside className="island assets">
-    <header className="panel-header"><div className="panel-title"><Server size={16} /><h2>资产列表</h2></div><div className="panel-actions"><IconButton label="添加 SSH 主机" onClick={() => add()}><Plus size={17} /></IconButton><IconButton label="收起资产列表" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
-    <div className="asset-filter"><Search size={15} /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="搜索主机、IP 或分组" aria-label="搜索资产列表" /></div>
-    <div className="asset-list" onContextMenu={(event) => {
+    <header className="panel-header"><div className="panel-title"><Server size={16} /><h2>资产列表</h2></div><div className="panel-actions"><IconButton label="新建文件夹" onClick={addFolder}><FolderPlus size={15} /></IconButton>{!empty && <IconButton label="添加 SSH 主机" onClick={() => add()}><Plus size={17} /></IconButton>}<IconButton label="收起资产列表" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
+    {!empty && <div className="asset-filter"><Search size={15} /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="搜索主机、IP 或分组" aria-label="搜索资产列表" /></div>}
+    <div className={"asset-list" + (!groups.size ? " is-empty" : "")} onContextMenu={(event) => {
       event.preventDefault();
       setContext({ x: event.clientX, y: event.clientY });
     }}>
@@ -200,13 +206,14 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
           ]} />
         </div>)}
       </section>)}
-      {!groups.size && <div className="assets-empty">
-        <FolderOpen size={20} />
-        <p>{query ? "没有匹配的主机" : "还没有 SSH 主机"}</p>
-        {!query && <button className="text-action" onClick={() => add()}>添加第一台主机</button>}
-      </div>}
+      {!groups.size && (query ? <EmptyCard icon={<Search size={18} />} title="没有匹配的主机">
+        <button type="button" className="pill" onClick={() => setFilter("")}>清空搜索</button>
+      </EmptyCard> : <EmptyCard icon={<Server size={20} />} title="尚未添加 SSH 主机">
+        <button type="button" className="pill primary" onClick={() => add()}>添加第一台主机</button>
+        <button type="button" className="pill" onClick={openSync}>从 GitHub 恢复</button>
+      </EmptyCard>)}
     </div>
-    <footer className="asset-footer"><span>{hosts.length} 台主机</span><button className="text-action" onClick={() => add()}>添加主机</button></footer>
+    <footer className="asset-footer"><span>{hosts.length} 台主机{folders.length ? ` · ${folders.length} 个文件夹` : ""}</span></footer>
   </aside>;
 }
 
@@ -266,6 +273,7 @@ function App() {
   }, [layout]);
   const [showAssets, setShowAssets] = useState(() => window.innerWidth >= 1020);
   const [showMetrics, setShowMetrics] = useState(false);
+  const toggleMetrics = useCallback(() => setShowMetrics((value) => !value), []);
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [online, setOnline] = useState<Record<string, boolean>>({});
   const autoRetried = useRef(new Set<string>());
@@ -278,7 +286,7 @@ function App() {
   const workspaceView = dock === "full" ? "files" : page === "docker" ? "docker" : leftPane === "commands" ? "commands" : "terminal";
   const showLeftPane = workspaceView === "commands" || showAssets;
   const [preferences, setPreferences] = useState(readPreferences);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState<false | "theme" | "sync">(false);
   const [logs, setLogs] = useState<LogTarget>();
   const [output, setOutput] = useState<{ title: string; content: string }>();
   const [prompt, setPrompt] = useState<Prompt>();
@@ -584,9 +592,9 @@ function App() {
     setLeftPane("commands");
   }
   useEffect(() => {
-    document.documentElement.dataset.palette = preferences.theme;
+    document.documentElement.dataset.appTheme = preferences.appTheme;
     document.documentElement.dataset.uiFont = preferences.uiFont;
-  }, [preferences.theme, preferences.uiFont]);
+  }, [preferences.appTheme, preferences.uiFont]);
   useEffect(() => {
     function hotkey(event: KeyboardEvent) {
       if (event.isComposing || document.querySelector("dialog[open]")) return;
@@ -634,6 +642,13 @@ function App() {
     void action().catch((error) => notify(message(error)));
   }
 
+  const inspectorTabs = <>
+    <button type="button" className={inspector === "containers" ? "selected" : ""} aria-pressed={inspector === "containers"}
+      onClick={() => setInspector("containers")}><DockerIcon size={14} />容器</button>
+    <button type="button" className={inspector === "commands" ? "selected" : ""} aria-pressed={inspector === "commands"}
+      onClick={() => setInspector("commands")}><Zap size={14} />快捷指令</button>
+  </>;
+
   return <div className="app" onContextMenu={(event) => {
     if (!(event.target instanceof HTMLElement && event.target.closest("input, textarea"))) event.preventDefault();
   }}>
@@ -661,9 +676,8 @@ function App() {
           <IconButton label="终端工作台" active={workspaceView === "terminal"} onClick={() => navigate("terminal")}><SquareTerminal size={20} /></IconButton>
           <IconButton label="Xftp 文件传输" active={workspaceView === "files"} onClick={() => navigate("files")}><FolderOpen size={20} /></IconButton>
           <IconButton label="Docker" active={workspaceView === "docker"} onClick={() => navigate("docker")}><DockerIcon size={21} /></IconButton>
-          <div className="rail-divider" aria-hidden="true" />
         </div>
-        <div><IconButton label="设置" onClick={() => setSettingsOpen(true)}><Settings size={19} /></IconButton>
+        <div><IconButton label="设置" onClick={() => setSettingsOpen("theme")}><Settings size={19} /></IconButton>
           <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={20} /></IconButton></div>
       </nav>
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
@@ -674,20 +688,19 @@ function App() {
           isOpen={(host) => tabs.some((entry) => entry.host.id === host.id && !entry.container)}
           newSession={(host) => activate(sshTab(host))} newWindow={openWindow}
           clone={(host) => saveHost({ ...host, id: id(), name: host.name + " 副本" })} remove={setRemoval} forget={(host) => void forgetHost(host)}
-          add={addHost} addFolder={() => editFolder()} renameFolder={editFolder} deleteFolder={deleteFolder} moveHost={moveHost} collapse={() => setShowAssets(false)} />}
+          add={addHost} addFolder={() => editFolder()} renameFolder={editFolder} deleteFolder={deleteFolder} moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
           <div className="terminal-space" hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区">
-              <header className="terminal-tabs" hidden={!tabs.length && page === "terminal"}>
+              <header className="terminal-tabs" hidden={page !== "terminal" || !tabs.length}>
                 <div role="tablist" aria-label="终端会话" className="tab-list">
-                  {tabs.map((entry) => <div className={entry.id === active ? (page === "terminal" ? "tab active" : "tab related") : "tab"} key={entry.id}>
+                  {tabs.map((entry) => <div className={entry.id === active ? "tab active" : "tab"} key={entry.id}>
                     <button role="tab" aria-selected={entry.id === active && page === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <DockerIcon size={15} /> : <Server size={15} />}<span>{entry.name}</span>{entry.host && <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
                       aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} />}</button>
                     <IconButton label={`关闭 ${entry.name}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
                   </div>)}
                 </div>
-                {page === "docker" && <div className="tab active docker-active" role="tab" aria-selected="true"><DockerIcon size={15} />当前主机 Docker</div>}
                 <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>
               </header>
               <div className="terminal-toolbar" hidden={page !== "terminal" || !tab}>
@@ -701,7 +714,8 @@ function App() {
                 </div>
               </div>
               <div className="terminals" hidden={page !== "terminal"}>
-                {!tabs.length && <AssetsOverview hosts={hosts} folders={folders} connect={pickHost} add={() => addHost()} />}
+                {!tabs.length && <AssetsOverview hosts={hosts} folders={folders} connect={pickHost} add={addHost}
+                  openSync={() => setSettingsOpen("sync")} openCommands={showCommands} />}
                 {tabs.map((entry) => <div key={entry.id} hidden={entry.id !== active} className={"pane-set " + entry.direction}>
                   {entry.panes.map((pane, index) => <div className={"pane-slot" + (entry.focusedPaneId === pane.id ? " focused" : "")} key={pane.id}>
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
@@ -716,25 +730,25 @@ function App() {
                   </div>)}
                 </div>)}
               </div>
-              {page === "docker" && <Docker session={session} openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify} />}
+              {page === "docker" && <Docker session={session} openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify}
+                tools={tabs.length > 1 ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={active}
+                  options={tabs.map(({ id, name }) => ({ value: id, label: name }))} change={setActive} /></div>
+                  : !tabs.length ? <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton> : undefined} />}
             </section>
           </div>
           {dock === "split" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={170} max={600} reverse onChange={(dock) => setLayout((current) => ({ ...current, dock }))} />}
           <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={session} options={preferences.sftp} refreshFiles={refreshFiles} cwd={session ? paths[session] : undefined} /></div>
         </main>
       </div>
-      <Telemetry session={session} expanded={showMetrics} toggle={() => setShowMetrics((value) => !value)}>
+      <Telemetry session={session} expanded={showMetrics} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
-          <div className="docker-tabs" aria-label="主机工具">
-            {([["containers", "容器"], ["commands", "快捷指令"]] as const).map(([key, label]) =>
-              <button key={key} className={inspector === key ? "selected" : ""} aria-pressed={inspector === key}
-                onClick={() => setInspector(key)}>{label}</button>)}
-          </div>
           <div className="inspector-content" hidden={inspector !== "containers"}>
-            <Docker session={session} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify} />
+            <Docker session={session} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify}
+              compactHeader={inspectorTabs} />
           </div>
-          {inspector === "commands" && <QuickCommands favorites connected={Boolean(session)} insert={insertCommand} openLibrary={showCommands} />}
+          {inspector === "commands" && <QuickCommands favorites connected={Boolean(session)} insert={insertCommand}
+            openLibrary={showCommands} header={inspectorTabs} />}
         </section>
       </Telemetry>
     </div>
@@ -748,7 +762,7 @@ function App() {
           <button className="pill primary">{folderDialog.rename ? "保存" : "创建"}</button></footer>
       </form>
     </Modal>}
-    {settingsOpen && <PreferencesDialog value={preferences} update={updatePreferences} close={() => setSettingsOpen(false)} />}
+    {settingsOpen && <PreferencesDialog initialPage={settingsOpen} value={preferences} update={updatePreferences} close={() => setSettingsOpen(false)} />}
     {logs && <DockerLogs target={logs} close={() => setLogs(undefined)} />}
     {removal && <Modal title="移除 SSH 主机" dismiss={() => setRemoval(undefined)}>
       <div className="dialog-content"><p>移除「{removal.name}」的连接配置和已保存的凭据？</p></div>

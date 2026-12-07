@@ -1,4 +1,8 @@
 {
+  "bundle": {
+    "resources": { "icons/icon.ico": "kavro-desktop.ico" },
+    "windows": { "nsis": { "installerIcon": "icons/icon.ico" } }
+  },
   "app": {
     "windows": [
       {

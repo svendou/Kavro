@@ -68,7 +68,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
-      - name: Verify Windows default install directory
+      - name: Verify Windows install directory and desktop icon
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -86,7 +86,17 @@ jobs:
             $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -eq 'S-1-3-0' -and (($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -eq [System.Security.AccessControl.FileSystemRights]::FullControl)
           }
           if (!$creatorCanWrite) { throw "The configuration folder is missing its creator-owner access rule" }
-          Write-Output "Verified $installed and the configuration directory"
+          $icon = Join-Path (Split-Path $installed) 'kavro-desktop.ico'
+          if (!(Test-Path -LiteralPath $icon -PathType Leaf) -or (Get-FileHash $icon).Hash -ne (Get-FileHash 'src-tauri/icons/icon.ico').Hash) {
+            throw "Desktop icon does not match the Kavro logo"
+          }
+          $desktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+          $shortcut = Join-Path $desktop 'Kavro.lnk'
+          if (!(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw "Missing $shortcut" }
+          $shell = New-Object -ComObject WScript.Shell
+          $link = $shell.CreateShortcut($shortcut)
+          if ($link.TargetPath -ne $installed -or $link.IconLocation.Split(',')[0] -ne $icon) { throw "Unexpected icon or target for $shortcut" }
+          Write-Output "Verified $installed, its configuration directory, and desktop icon"
       - name: Name and verify the Mac installer
         if: matrix.name == 'macos-universal'
         shell: bash

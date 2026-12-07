@@ -1,9 +1,9 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Activity, HardDrive, Layers, Network, RefreshCw, Server } from "lucide-react";
+import { Activity, HardDrive, Layers, Network, Pin, RefreshCw, Server, X } from "lucide-react";
 import { bytes, message, request } from "./data";
 import { updateConfig } from "./settings";
-import { ActionMenu, DockerIcon, Modal } from "./ui";
+import { ActionMenu, DockerIcon, IconButton, Modal } from "./ui";
 import { DockerRun, readLaunchTemplates } from "./DockerRun";
 import type { LaunchForm, LaunchTarget } from "./DockerRun";
 
@@ -70,6 +70,27 @@ function MetricChip({ label, value, detail, tone }: { label: string; value: stri
 export function Telemetry({ session, expanded, toggle, children }: {
   session: string | null; expanded: boolean; toggle: () => void; children: ReactNode;
 }) {
+  const [pinned, setPinned] = useState(true);
+  const dock = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!expanded) return;
+    function dismiss(event: KeyboardEvent | PointerEvent) {
+      if (document.querySelector("dialog[open]")) return;
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+      } else {
+        const target = event.target;
+        if (pinned || !(target instanceof Element) || dock.current?.contains(target) || target.closest(".action-menu")) return;
+      }
+      toggle();
+    }
+    document.addEventListener("keydown", dismiss);
+    document.addEventListener("pointerdown", dismiss);
+    return () => {
+      document.removeEventListener("keydown", dismiss);
+      document.removeEventListener("pointerdown", dismiss);
+    };
+  }, [expanded, pinned, toggle]);
   const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; error?: string }>();
   useEffect(() => {
     if (!session) return;
@@ -100,28 +121,39 @@ export function Telemetry({ session, expanded, toggle, children }: {
   const ramDetail = metrics ? `${gib(metrics.memoryUsed)} / ${gib(metrics.memoryTotal)} GiB` : undefined;
   const disk = metrics?.diskTotal ? metrics.diskUsed / metrics.diskTotal * 100 : null;
   const percent = (value: number | null | undefined) => value == null ? "—" : `${Math.round(value)}%`;
-  const compactRate = (value: number | null | undefined) => value == null ? "—" : bytes(value).replace(/\s(\w)(?:iB)?$/, "$1");
+  const compactRate = (value: number | null | undefined) => {
+    if (value == null) return "—";
+    const [number, unit] = bytes(value).split(" ");
+    return (Number(number) >= 100 ? Math.round(Number(number)) : Number(number)) + unit[0];
+  };
   const upload = metrics?.txRate;
   const download = metrics?.rxRate;
   const diskDetail = metrics?.diskTotal ? `根分区\n已用 ${bytes(metrics.diskUsed)}\n可用 ${bytes(Math.max(0, metrics.diskTotal - metrics.diskUsed))}\n总计 ${bytes(metrics.diskTotal)}` : undefined;
-  return <div className="monitor-dock">
-    <div className="monitor-strip" aria-label="主机监控摘要">
-      <button type="button" className={expanded ? "icon selected" : "icon"} aria-expanded={expanded}
-        aria-controls={expanded ? "host-monitor" : undefined} aria-label="主机监控" title={expanded ? "收起主机监控" : "展开主机监控"} onClick={toggle}>
+  return <div ref={dock} className={"monitor-dock" + (expanded ? (pinned ? " pinned" : " floating") : "")}>
+    {!expanded && <div className="monitor-strip" aria-label="主机监控摘要">
+      <button type="button" className="icon" aria-expanded={false}
+        aria-label="主机监控" title="展开主机监控" onClick={toggle}>
         <Activity size={17} />
       </button>
+      {session ? <>
       <MetricChip label="核心" value={metrics?.cpuCores ? String(metrics.cpuCores) : "—"} tone="cores"
         detail={metrics?.cpuCores ? `CPU 逻辑核心 ${metrics.cpuCores} 核` : undefined} />
-      <MetricChip label="↑ 上传" value={compactRate(upload)} tone="upload" detail={upload == null ? undefined : `上传 ${bytes(upload)}/s`} />
-      <MetricChip label="↓ 下载" value={compactRate(download)} tone="download" detail={download == null ? undefined : `下载 ${bytes(download)}/s`} />
+      <MetricChip label="上传" value={compactRate(upload)} tone="upload" detail={upload == null ? undefined : `上传 ${bytes(upload)}/s`} />
+      <MetricChip label="下载" value={compactRate(download)} tone="download" detail={download == null ? undefined : `下载 ${bytes(download)}/s`} />
       <MetricChip label="CPU" value={percent(metrics?.cpu)} tone="cpu"
         detail={metrics?.cpu == null ? undefined : `CPU 使用率 ${metrics.cpu.toFixed(1)}%`} />
       <MetricChip label="内存" value={percent(ram)} tone="memory" detail={ramDetail && `内存用量 ${ramDetail}`} />
       <MetricChip label="磁盘" value={percent(disk)} tone="storage" detail={diskDetail} />
-    </div>
+      </> : <span className="monitor-offline">未连接</span>}
+    </div>}
     {expanded && <aside className="inspector monitor-panel" id="host-monitor" aria-label="主机监控和工具">
       <section className="island telemetry">
-        <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span></header>
+        <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div>
+          <div className="panel-actions"><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span>
+            <IconButton label={pinned ? "切换为浮动面板" : "固定停靠"} active={pinned} onClick={() => setPinned(!pinned)}><Pin size={14} /></IconButton>
+            <IconButton label="收起主机监控" onClick={toggle}><X size={16} /></IconButton>
+          </div>
+        </header>
         <div className="metrics">
           <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " 核" : undefined} tint="var(--monitor-rx)" /><Gauge label="内存" value={ram} detail={ramDetail} tint="var(--monitor-tx)" /></div>
           <div className="network-panel">
@@ -147,14 +179,14 @@ const containerActions = [
 ];
 const imageActions = [["run", "配置并启动容器"], ["image-inspect", "查看详情"], ["image-history", "查看镜像历史"], ["image-remove", "删除镜像"]];
 
-export function Docker({ session, compact, openContainer, showOutput, showLogs, notify }: {
-  session: string | null; compact?: boolean;
+export function Docker({ session, compact, compactHeader, tools, openContainer, showOutput, showLogs, notify }: {
+  session: string | null; compact?: boolean; compactHeader?: ReactNode; tools?: ReactNode;
   openContainer: (id: string, name: string) => void;
   showOutput: (title: string, content: string) => void;
   showLogs: (session: string, object: string, name: string) => void;
   notify: (text: string) => void;
 }) {
-  const [images, setImages] = useState(false);
+  const [images, setImages] = useState(!compact);
   const [launch, setLaunch] = useState<LaunchTarget>();
   const [templates, setTemplates] = useState(readLaunchTemplates);
   function saveTemplate(value: LaunchForm) {
@@ -242,14 +274,15 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
   const canForce = selected && ["remove", "image-remove"].includes(selected.key);
   const requiresForce = selected && ((selected.refs?.length ?? 0) > 0 || (selected.key === "remove" && selected.running));
   return <section className={compact ? "island docker compact" : "island docker"}>
-    <header className={compact ? "panel-header" : "docker-tabs docker-toolbar"}>
-      {compact ? <div className="panel-title"><DockerIcon /><h2>当前容器</h2></div> : <>
+    <header className="docker-tabs docker-toolbar">
+      {compact ? compactHeader : <>
         <button className={images ? "selected" : ""} aria-pressed={images} onClick={() => setImages(true)}><Layers size={16} />镜像
           {listings?.images && !listings.images.error && <span className="tab-count">{listings.images.items.length}</span>}</button>
         <button className={!images ? "selected" : ""} aria-pressed={!images} onClick={() => setImages(false)}><DockerIcon />容器
           {listings?.containers && !listings.containers.error && <span className="tab-count">{listings.containers.items.length}</span>}</button>
       </>}
       <div className="panel-actions">
+        {tools}
         {images && session && <button className="pill" disabled={acting} onClick={() => void action("prune", "清理悬空镜像")}>清理悬空镜像</button>}
         <button className="icon" aria-label="刷新 Docker 列表" title="刷新 Docker 列表" disabled={!session} onClick={() => setRevision((value) => value + 1)}><RefreshCw size={15} className={pending && session ? "spin" : ""} /></button>
       </div>

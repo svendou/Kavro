@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Copy } from "lucide-react";
-import { defaults, keyChord, palettes, shortcuts, terminalFonts } from "./preferences";
+import { appThemes, defaults, keyChord, palettes, shortcuts, terminalFonts } from "./preferences";
 import type { Preferences, Shortcut } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
 import { message, request } from "./data";
 import { finishConfigWrites } from "./settings";
 
-export function PreferencesDialog({ value, update, close }: {
-  value: Preferences; update: (next: Preferences) => void; close: () => void;
+export function PreferencesDialog({ value, update, close, initialPage = "theme" }: {
+  value: Preferences; update: (next: Preferences) => void; close: () => void; initialPage?: "theme" | "sync";
 }) {
-  const [page, setPage] = useState("theme");
+  const [page, setPage] = useState<string>(initialPage);
   const [capture, setCapture] = useState<Shortcut>();
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -40,7 +40,7 @@ export function PreferencesDialog({ value, update, close }: {
     setCapture(undefined);
     setError("");
   };
-  const sections = [["theme", "内容配色"], ["font", "字体"], ["terminal", "终端"], ["sftp", "SFTP"], ["keys", "快捷键"], ["sync", "GitHub 同步"], ["config", "配置文件"]];
+  const sections = [["theme", "主题配色"], ["palette", "终端配色"], ["font", "字体"], ["terminal", "终端"], ["sftp", "SFTP"], ["keys", "快捷键"], ["sync", "GitHub 同步"], ["config", "配置文件"]];
 
   return <Modal title="设置" dismiss={close} dismissOnBackdrop={!moving}>
     <div className="settings-layout">
@@ -49,10 +49,20 @@ export function PreferencesDialog({ value, update, close }: {
           onClick={() => mountedTab(key)}>{label}</button>)}</nav>
       <section className="settings-content">
         {page === "theme" && <>
-          <h3>内容配色</h3>
+          <h3>主题配色</h3>
+          {Object.entries(appThemes).map(([key, theme]) => <button type="button" key={key}
+            className={"theme-choice" + (value.appTheme === key ? " selected" : "")} aria-pressed={value.appTheme === key}
+            onClick={() => update({ ...value, appTheme: key as Preferences["appTheme"] })}>
+            <span>{theme.name}</span><span className="palette-dots" aria-hidden="true">
+              {theme.swatches.map((color) => <i key={color} style={{ backgroundColor: color }} />)}
+            </span>
+          </button>)}
+        </>}
+        {page === "palette" && <>
+          <h3>终端配色</h3>
           {Object.entries(palettes).map(([key, palette]) => <button type="button" key={key}
-            className={"theme-choice" + (value.theme === key ? " selected" : "")} aria-pressed={value.theme === key}
-            onClick={() => update({ ...value, theme: key as Preferences["theme"] })}>
+            className={"theme-choice" + (value.terminalPalette === key ? " selected" : "")} aria-pressed={value.terminalPalette === key}
+            onClick={() => update({ ...value, terminalPalette: key as Preferences["terminalPalette"] })}>
             <span>{palette.name}</span><span className="palette-dots" aria-hidden="true">
               {Object.values(palette.terminal).slice(0, 8).map((color, index) => <i key={index} style={{ backgroundColor: color }} />)}
             </span>

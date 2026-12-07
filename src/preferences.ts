@@ -2,6 +2,11 @@ import type { ITheme } from "@xterm/xterm";
 
 export const preferenceKey = "kavro-preferences";
 
+export const appThemes = {
+  dark: { name: "深色", swatches: ["#19191b", "#222225", "#8ce4dc"] },
+  light: { name: "浅色", swatches: ["#f4f5f6", "#ffffff", "#11675e"] },
+} as const;
+
 export const palettes = {
   monokai: {
     name: "Monokai",
@@ -65,7 +70,8 @@ export const sftpDefaults = {
 };
 export type Shortcut = (typeof shortcuts)[number]["key"];
 export type Preferences = {
-  theme: keyof typeof palettes;
+  appTheme: keyof typeof appThemes;
+  terminalPalette: keyof typeof palettes;
   terminalFont: keyof typeof terminalFonts;
   uiFont: "jetbrains" | "system";
   size: number;
@@ -76,7 +82,7 @@ export type Preferences = {
   sftp: typeof sftpDefaults;
 };
 export const defaults: Preferences = {
-  theme: "monokai", terminalFont: "jetbrains", uiFont: "system", size: 13,
+  appTheme: "dark", terminalPalette: "monokai", terminalFont: "jetbrains", uiFont: "system", size: 13,
   wheelZoom: true, suggest: true,
   hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, chord])) as Preferences["hotkeys"],
   terminal: terminalDefaults,
@@ -91,10 +97,12 @@ function readColumns(value: unknown) {
 }
 export function readPreferences(): Preferences {
   try {
-    const value = JSON.parse(localStorage.getItem(preferenceKey) ?? "null") as Partial<Preferences> | null;
+    const value = JSON.parse(localStorage.getItem(preferenceKey) ?? "null") as (Partial<Preferences> & { theme?: keyof typeof palettes }) | null;
     if (!value) return defaults;
+    const terminalPalette = value.terminalPalette ?? value.theme;
     return {
-      theme: value.theme && Object.hasOwn(palettes, value.theme) ? value.theme : defaults.theme,
+      appTheme: value.appTheme && Object.hasOwn(appThemes, value.appTheme) ? value.appTheme : defaults.appTheme,
+      terminalPalette: terminalPalette && Object.hasOwn(palettes, terminalPalette) ? terminalPalette : defaults.terminalPalette,
       terminalFont: value.terminalFont && Object.hasOwn(terminalFonts, value.terminalFont) ? value.terminalFont : defaults.terminalFont,
       uiFont: value.uiFont === "jetbrains" ? "jetbrains" : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
