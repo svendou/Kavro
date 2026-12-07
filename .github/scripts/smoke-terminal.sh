@@ -35,6 +35,7 @@ type_text() { xdotool type --clearmodifiers --delay 3 "$1"; }
 click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
 click 243 70
 sleep .5
+click 560 322
 type_text "Integration"
 xdotool key Tab Tab
 type_text "127.0.0.1"
