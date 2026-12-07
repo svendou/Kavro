@@ -6,7 +6,7 @@ import { DockerRun, readLaunchTemplates } from "./DockerRun";
 import type { LaunchForm, LaunchTarget } from "./DockerRun";
 
 type Metrics = {
-  cpu: number | null; rxRate: number | null; txRate: number | null;
+  cpu: number | null; cpuCores: number; rxRate: number | null; txRate: number | null;
   memoryUsed: number; memoryTotal: number; diskUsed: number; diskTotal: number;
 };
 
@@ -90,13 +90,14 @@ export function Telemetry({ session }: { session: string | null }) {
   return <section className="island telemetry">
     <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span></header>
     <div className="metrics">
-      <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} tint="#2dd4bf" /><Gauge label="内存" value={ram} detail={ramDetail} tint="#818cf8" /></div>
+      <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " 逻辑核" : undefined} tint="#2dd4bf" /><Gauge label="内存" value={ram} detail={ramDetail} tint="#818cf8" /></div>
       <div className="network-panel">
         <div className="metric-line"><Network size={15} /><span>网络</span><span className="mono" title="接收 / 发送">{metrics?.rxRate != null ? `${bytes(metrics.rxRate)}/s ↓ ${bytes(metrics.txRate ?? 0)}/s ↑` : "—"}</span></div>
         <NetworkChart points={points} />
       </div>
       <div className="disk"><div className="metric-line"><HardDrive size={15} /><span>根分区</span><span className="mono">{disk != null ? `${Math.round(disk)}%` : "—"}</span></div>
-        <progress aria-label="根分区用量" max={100} value={disk ?? 0} /></div>
+        <progress aria-label="根分区用量" max={100} value={disk ?? 0} />
+        {metrics && <div className="disk-capacity mono">已用 {bytes(metrics.diskUsed)} / 总计 {bytes(metrics.diskTotal)}</div>}</div>
       {error && <p className="inline-error">{error}</p>}
       {!session && <p className="muted metric-note">连接 Linux 主机后显示实时指标</p>}
     </div>
@@ -105,15 +106,16 @@ export function Telemetry({ session }: { session: string | null }) {
 
 type DockerItem = { ID: string; Names?: string; Image?: string; State?: string; Status?: string; Repository?: string; Tag?: string; Size?: string };
 const containerActions = [
-  ["shell", "进入命令行"], ["logs", "查看最近日志"], ["inspect", "查看详情"], ["start", "启动"],
+  ["shell", "进入命令行"], ["logs", "查看日志"], ["inspect", "查看详情"], ["start", "启动"],
   ["stop", "停止"], ["restart", "重启"], ["remove", "删除容器"],
 ];
 const imageActions = [["run", "配置并启动容器"], ["image-inspect", "查看详情"], ["image-history", "查看镜像历史"], ["image-remove", "删除镜像"]];
 
-export function Docker({ session, compact, openContainer, showOutput, notify }: {
+export function Docker({ session, compact, openContainer, showOutput, showLogs, notify }: {
   session: string | null; compact?: boolean;
   openContainer: (id: string, name: string) => void;
   showOutput: (title: string, content: string) => void;
+  showLogs: (session: string, title: string, content: string) => void;
   notify: (text: string) => void;
 }) {
   const [images, setImages] = useState(false);
@@ -148,7 +150,9 @@ export function Docker({ session, compact, openContainer, showOutput, notify }: 
     setActing(true);
     try {
       const output = await request<string>("docker_action", { id: target, action: key, object, force, volumes });
-      if (["logs", "inspect", "image-inspect", "image-history", "prune"].includes(key) && output.trim()) {
+      if (key === "logs") {
+        showLogs(target, name + " · 最近 200 条日志", output);
+      } else if (["inspect", "image-inspect", "image-history", "prune"].includes(key) && output.trim()) {
         showOutput(label + " · " + name, output);
       } else notify(label + "完成");
       setRevision((value) => value + 1);
@@ -250,4 +254,34 @@ export function Docker({ session, compact, openContainer, showOutput, notify }: 
       </footer>
     </Modal>}
   </section>;
+}
+
+const logColors: Record<number, string> = {
+  30: "#9ca9bd", 31: "#f87171", 32: "#67d795", 33: "#fbbf24", 34: "#60a5fa", 35: "#c084fc", 36: "#5eead4", 37: "#e5e9f0",
+  90: "#9ca9bd", 91: "#fca5a5", 92: "#86efac", 93: "#fde68a", 94: "#93c5fd", 95: "#d8b4fe", 96: "#99f6e4", 97: "#fff",
+};
+
+export function LogViewer({ content }: { content: string }) {
+  if (!content.trim()) return <p className="inline-empty">该容器暂无日志</p>;
+  const esc = String.fromCharCode(27);
+  const sequences = new RegExp(esc + "\\[([0-9;]*)m", "g");
+  let color: string | undefined;
+  const clean = content.replace(new RegExp(esc + "\\][^\\x07\\x1b]*(?:\\x07|" + esc + "\\\\)", "g"), "");
+  return <pre className="log-content" tabIndex={0} aria-label="容器日志">{clean.trimEnd().split("\n").map((line, index) => {
+    const severity = /\b(error|fatal|panic|critical)\b/i.test(line) ? "error"
+      : /\b(warn|warning)\b/i.test(line) ? "warn"
+      : /\b(info|notice)\b/i.test(line) ? "info" : "";
+    const spans = [];
+    let start = 0;
+    for (const match of line.matchAll(sequences)) {
+      spans.push(<span key={start} style={{ color }}>{line.slice(start, match.index)}</span>);
+      for (const value of (match[1] || "0").split(";").map(Number)) {
+        if (value === 0 || value === 39) color = undefined;
+        else if (logColors[value]) color = logColors[value];
+      }
+      start = match.index + match[0].length;
+    }
+    spans.push(<span key={start} style={{ color }}>{line.slice(start)}</span>);
+    return <span key={index} className={"log-line " + severity}>{spans}{"\n"}</span>;
+  })}</pre>;
 }

@@ -18,7 +18,7 @@ export type Pane = { id: string; source?: string; container?: string; host?: Con
 export type WorkspaceTab = {
   id: string;
   name: string;
-  host?: Host;
+  host: Host;
   panes: Pane[];
   direction: "row" | "column";
   focusedPaneId: string;
@@ -38,12 +38,29 @@ export const message = (error: unknown) => error instanceof Error ? error.messag
 export const request = invoke;
 export const hasDesktop = "__TAURI_INTERNALS__" in window;
 
+export const hostPrefix = "kavro-host:";
+export const groupPrefix = "kavro-group:";
 export function readHosts(): Host[] {
+  const hosts = new Map<string, Host>();
   try {
-    return JSON.parse(localStorage.getItem("kavro-hosts") ?? "[]");
-  } catch {
-    return [];
+    const legacy = JSON.parse(localStorage.getItem("kavro-hosts") ?? "[]") as Host[];
+    for (const host of legacy) hosts.set(host.id, host);
+  } catch { /* Each current profile is stored separately. */ }
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(hostPrefix)) continue;
+    const host: Host | null = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (host) hosts.set(host.id, host);
+    else hosts.delete(key.slice(hostPrefix.length));
   }
+  return Array.from(hosts.values());
+}
+
+export function writeHost(profile: string, host: Host | null) {
+  localStorage.setItem(hostPrefix + profile, JSON.stringify(host));
+}
+
+export function readGroups() {
+  return Object.keys(localStorage).filter((key) => key.startsWith(groupPrefix)).map((key) => key.slice(groupPrefix.length));
 }
 
 export function bytes(value: number) {

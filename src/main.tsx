@@ -1,24 +1,34 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
-import { Activity, Box, Brush, ChevronDown, ChevronRight, CircleHelp, Folder, FolderOpen, Laptop, PanelLeft, Plus, Search, Server, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, X } from "lucide-react";
+import { Activity, Box, Brush, ChevronDown, ChevronRight, CircleHelp, Folder, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
-import { Docker, Telemetry } from "./Inspector";
+import { Docker, LogViewer, Telemetry } from "./Inspector";
 import { TerminalPane } from "./TerminalPane";
-import { id, message, readHosts, request } from "./data";
+import { groupPrefix, hasDesktop, hostPrefix, id, message, readGroups, readHosts, request, writeHost } from "./data";
 import type { Auth, Connection, Host, WorkspaceTab } from "./data";
 import { ActionMenu, IconButton, Modal } from "./ui";
 import { Resizer } from "./Resizer";
+import { PasswordInput } from "./PasswordInput";
+import { QuickCommands } from "./QuickCommands";
+import { Updates, useUpdates } from "./Updates";
+import "@fontsource-variable/jetbrains-mono";
 import "./style.css";
 
-const localTab = (): WorkspaceTab => {
-  const key = id();
-  return { id: key, name: "本地终端", panes: [{ id: key }], direction: "row", focusedPaneId: key };
-};
+const desktopWindow = hasDesktop ? getCurrentWindow() : undefined;
+const customTitleBar = !!desktopWindow && /Windows/i.test(navigator.userAgent);
+const initialProfile = new URLSearchParams(location.search).get("host");
 
-function HostDialog({ initial, dismiss, save, connect, remove }: {
-  initial: Host | null; dismiss: () => void; save: (host: Host) => void;
+function sshTab(host: Connection): WorkspaceTab {
+  const { secret: _secret, remember: _remember, ...profile } = host;
+  const key = id();
+  return { id: key, name: host.name, host: profile, panes: [{ id: key, host }], direction: "row", focusedPaneId: key };
+}
+
+function HostDialog({ initial, group, dismiss, save, connect, remove }: {
+  initial: Host | null; group?: string; dismiss: () => void; save: (host: Host) => void;
   connect: (host: Connection) => void; remove: (host: Host) => void;
 }) {
   const [auth, setAuth] = useState(initial?.keyFile ? "key" : "password");
@@ -44,13 +54,13 @@ function HostDialog({ initial, dismiss, save, connect, remove }: {
     <form className="host-form" onSubmit={submit}>
       <div className="form-grid">
         <label>名称<input name="name" defaultValue={initial?.name} placeholder="例如 开发服务器" autoFocus /></label>
-        <label>分组<input name="group" defaultValue={initial?.group} placeholder="服务器" /></label>
+        <label>分组<input name="group" defaultValue={initial?.group ?? group} placeholder="服务器" /></label>
         <label>主机名或 IP<input name="hostname" defaultValue={initial?.hostname} placeholder="server.example.com" required autoCapitalize="off" /></label>
         <label>端口<input type="number" name="port" defaultValue={initial?.port ?? 22} min={1} max={65535} required /></label>
-        <label>用户名<input name="username" defaultValue={initial?.username} placeholder="ubuntu" required /></label>
+        <label>用户名<input name="username" defaultValue={initial?.username ?? "root"} required /></label>
         <label>认证方式<select value={auth} onChange={(event) => setAuth(event.target.value)}><option value="password">密码</option><option value="key">SSH 私钥</option></select></label>
         {auth === "key" && <label className="form-wide">本机私钥路径<input name="keyFile" defaultValue={initial?.keyFile} placeholder="/home/user/.ssh/id_ed25519" required /></label>}
-        <label className="form-wide">{auth === "key" ? "私钥密码（可选）" : "密码"}<input key={auth} type="password" name="secret" autoComplete="off" /></label>
+        <PasswordInput key={auth} label={auth === "key" ? "私钥密码（可选）" : "密码"} host={auth === (initial?.keyFile ? "key" : "password") ? initial : null} />
       </div>
       <label className="checkbox form-note"><input type="checkbox" name="remember" />连接成功后保存到系统凭据库</label>
       <footer className="dialog-actions">
@@ -63,17 +73,21 @@ function HostDialog({ initial, dismiss, save, connect, remove }: {
   </Modal>;
 }
 
-function Assets({ hosts, selected, connected, onPick, edit, clone, remove, forget, add, local, collapse }: {
-  hosts: Host[]; selected?: string; connected: Set<string>;
-  onPick: (host: Host) => void; edit: (host: Host) => void; clone: (host: Host) => void;
+function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSession, newWindow, edit, clone, remove, forget, add, addFolder, collapse }: {
+  hosts: Host[]; folders: string[]; selected?: string; connected: Set<string>; isOpen: (host: Host) => boolean;
+  onPick: (host: Host) => void; newSession: (host: Host) => void; newWindow: (host: Host) => void; edit: (host: Host) => void; clone: (host: Host) => void;
   remove: (host: Host) => void; forget: (host: Host) => void;
-  add: () => void; local: () => void; collapse: () => void;
+  add: (group?: string) => void; addFolder: () => void; collapse: () => void;
 }) {
-  const [context, setContext] = useState<{ id: string; x: number; y: number }>();
+  const [context, setContext] = useState<{ id?: string; group?: string; x: number; y: number }>();
+  const previouslyOpen = useRef(false);
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const groups = new Map<string, Host[]>();
   const query = filter.trim().toLocaleLowerCase();
+  for (const folder of folders) {
+    if (!query || folder.toLocaleLowerCase().includes(query)) groups.set(folder, []);
+  }
   for (const host of hosts) {
     if (query && ![host.name, host.hostname, host.group, host.username].some((value) => value.toLocaleLowerCase().includes(query))) continue;
     const group = groups.get(host.group) ?? [];
@@ -81,24 +95,40 @@ function Assets({ hosts, selected, connected, onPick, edit, clone, remove, forge
     groups.set(host.group, group);
   }
   return <aside className="island assets">
-    <header className="panel-header"><div className="panel-title"><Server size={16} /><h2>服务器资产</h2></div><div className="panel-actions"><IconButton label="添加 SSH 主机" onClick={add}><Plus size={17} /></IconButton><IconButton label="收起服务器资产" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
-    <div className="asset-filter"><Search size={15} /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="搜索主机、IP 或分组" aria-label="搜索服务器资产" /></div>
-    <div className="asset-list">
-      <button className={"asset-row local" + (!selected ? " current" : "")} onClick={local}><Laptop size={16} /><span>本地终端</span><Plus size={13} /></button>
+    <header className="panel-header"><div className="panel-title"><Server size={16} /><h2>资产列表</h2></div><div className="panel-actions"><IconButton label="添加 SSH 主机" onClick={() => add()}><Plus size={17} /></IconButton><IconButton label="收起资产列表" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
+    <div className="asset-filter"><Search size={15} /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="搜索主机、IP 或分组" aria-label="搜索资产列表" /></div>
+    <div className="asset-list" onContextMenu={(event) => {
+      event.preventDefault();
+      setContext({ x: event.clientX, y: event.clientY });
+    }}>
+      <ActionMenu label="资产列表操作" contextOnly context={context && !context.id ? context : undefined} items={[
+        { label: "新建文件夹", action: addFolder },
+        { label: "新建 SSH 连接", action: () => add(context?.group) },
+      ]} />
       {Array.from(groups, ([group, children]) => <section className="asset-group" key={group}>
-        <button className="group-row" aria-expanded={!collapsed[group]} onClick={() => setCollapsed((value) => ({ ...value, [group]: !value[group] }))}>
-          {collapsed[group] ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<Folder size={15} /><span>{group}</span><span className="group-count">{children.length}</span>
+        <button className="group-row" onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setContext({ group, x: event.clientX, y: event.clientY });
+        }} aria-expanded={collapsed[group] !== true} onClick={() => setCollapsed((value) => ({ ...value, [group]: !value[group] }))}>
+          {collapsed[group] === true ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<Folder size={15} /><span>{group}</span><span className="group-count">{children.length}</span>
         </button>
-        {!collapsed[group] && children.map((host) => <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
+        {collapsed[group] !== true && children.map((host) => <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
           onContextMenu={(event) => {
             event.preventDefault();
+            event.stopPropagation();
             setContext({ id: host.id, x: event.clientX, y: event.clientY });
           }}>
-          <button className="host-open" type="button" onClick={() => onPick(host)} title={host.name + " · " + host.username + "@" + host.hostname}>
+          <button className="host-open" type="button" onClick={(event) => {
+            if (event.detail === 1) previouslyOpen.current = isOpen(host);
+            if (event.detail < 2) onPick(host);
+          }} onDoubleClick={() => { if (previouslyOpen.current) newWindow(host); }} title={host.name + " · " + host.username + "@" + host.hostname}>
             <Server size={15} /><span><strong>{host.name}</strong><small className="mono">{host.username}@{host.hostname}</small></span>
             <i className={connected.has(host.id) ? "status-dot connected" : "status-dot"} role="img" aria-label={connected.has(host.id) ? "已连接" : "未连接"} />
           </button>
           <ActionMenu label={host.name + " 操作"} context={context?.id === host.id ? context : undefined} items={[
+            { label: "新建会话", action: () => newSession(host) },
+            { label: "在新窗口连接", action: () => newWindow(host) },
             { label: "编辑主机", action: () => edit(host) },
             { label: "复制连接", action: () => clone(host) },
             { label: "清除已保存凭据", action: () => forget(host) },
@@ -109,10 +139,10 @@ function Assets({ hosts, selected, connected, onPick, edit, clone, remove, forge
       {!groups.size && <div className="assets-empty">
         <FolderOpen size={20} />
         <p>{query ? "没有匹配的主机" : "还没有 SSH 主机"}</p>
-        {!query && <button className="text-action" onClick={add}>添加第一台主机</button>}
+        {!query && <button className="text-action" onClick={() => add()}>添加第一台主机</button>}
       </div>}
     </div>
-    <footer className="asset-footer"><span>{hosts.length} 台主机</span><button className="text-action" onClick={add}>添加主机</button></footer>
+    <footer className="asset-footer"><span>{hosts.length} 台主机</span><button className="text-action" onClick={() => add()}>添加主机</button></footer>
   </aside>;
 }
 
@@ -131,7 +161,7 @@ function CredentialPrompt({ prompt, done }: { prompt: Extract<Prompt, { kind: "c
       <div className="dialog-content credential-form">
         <p className="mono">{prompt.host.username}@{prompt.host.hostname}:{prompt.host.port}</p>
         {prompt.reason && <p className="inline-error" role="alert">{prompt.reason}</p>}
-        <label>{password ? "SSH 密码" : "私钥口令"}<input autoFocus name="secret" type="password" autoComplete="off" required={password} /></label>
+        <PasswordInput label={password ? "SSH 密码" : "私钥口令"} required={password} autoFocus />
         <label className="checkbox"><input type="checkbox" name="remember" />连接成功后保存到系统凭据库</label>
       </div>
       <footer className="dialog-actions"><button type="button" className="pill" onClick={() => done()}>取消</button><button className="pill primary">连接</button></footer>
@@ -155,18 +185,29 @@ function readLayout() {
 
 function App() {
   const [hosts, setHosts] = useState(readHosts);
-  const [tabs, setTabs] = useState<WorkspaceTab[]>(() => [localTab()]);
-  const [active, setActive] = useState(() => tabs[0].id);
+  const [folders, setFolders] = useState(readGroups);
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(() => {
+    const host = hosts.find((host) => host.id === initialProfile);
+    return host ? [sshTab(host)] : [];
+  });
+  const [active, setActive] = useState(() => tabs[0]?.id ?? "");
   const [page, setPage] = useState<"terminal" | "docker">("terminal");
-  const [dock, setDock] = useState<DockMode>("split");
+  const [dock, setDock] = useState<DockMode>("collapsed");
   const [layout, setLayout] = useState(readLayout);
-  const [tool, setTool] = useState<{ pane: string; action: "search" | "clear"; sequence: string }>();
+  const [tool, setTool] = useState<{ pane: string; action: "search" | "clear" | "paste"; sequence: string; text?: string }>();
   useEffect(() => { localStorage.setItem("kavro-layout", JSON.stringify(layout)); }, [layout]);
   const [showAssets, setShowAssets] = useState(() => window.innerWidth >= 1020);
   const [showMetrics, setShowMetrics] = useState(() => window.innerWidth >= 1150);
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [online, setOnline] = useState<Record<string, boolean>>({});
   const [hostDialog, setHostDialog] = useState<Host | null | undefined>();
+  const [newGroup, setNewGroup] = useState<string>();
+  const [folderDialog, setFolderDialog] = useState(false);
+  const [folderError, setFolderError] = useState("");
+  const [inspector, setInspector] = useState<"containers" | "logs" | "commands">("containers");
+  const [commandsDialog, setCommandsDialog] = useState(false);
+  const [logs, setLogs] = useState<{ session: string; title: string; content: string }>();
+  const [logsOpen, setLogsOpen] = useState(false);
   const [output, setOutput] = useState<{ title: string; content: string }>();
   const [prompt, setPrompt] = useState<Prompt>();
   const [removal, setRemoval] = useState<Host>();
@@ -177,7 +218,14 @@ function App() {
   const session = tab?.host && online[tab.focusedPaneId] ? tab.focusedPaneId : null;
   const connected = new Set(tabs.filter((entry) => entry.panes.some((pane) => online[pane.id])).flatMap((entry) => entry.host ? [entry.host.id] : []));
 
-  useEffect(() => { localStorage.setItem("kavro-hosts", JSON.stringify(hosts)); }, [hosts]);
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (!event.key || event.key === "kavro-hosts" || event.key.startsWith(hostPrefix)) setHosts(readHosts());
+      if (!event.key || event.key.startsWith(groupPrefix)) setFolders(readGroups());
+    }
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
   const onPath = useCallback((key: string, path: string) => setPaths((current) => current[key] === path ? current : { ...current, [key]: path }), []);
   const onStatus = useCallback((key: string, value: boolean) => setOnline((current) => ({ ...current, [key]: value })), []);
   const onFocus = useCallback((paneId: string) => {
@@ -190,6 +238,7 @@ function App() {
     noticeTimer.current = setTimeout(() => setNotice(""), 6500);
   }, []);
   useEffect(() => () => clearTimeout(noticeTimer.current), []);
+  const updates = useUpdates(desktopWindow?.label === "main");
   const prompts = useRef<Prompt[]>([]);
   const enqueue = useCallback((item: Prompt) => {
     prompts.current.push(item);
@@ -207,9 +256,12 @@ function App() {
     if (!current) return;
     if (current.kind === "trust") {
       if (value === true) {
-        setHosts((previous) => previous.map((host) =>
-          host.id === current.host.id && host.hostname === current.host.hostname && host.port === current.host.port
-            ? { ...host, fingerprint: current.fingerprint } : host));
+        const host = readHosts().find((host) =>
+          host.id === current.host.id && host.hostname === current.host.hostname && host.port === current.host.port);
+        if (host) {
+          writeHost(host.id, { ...host, fingerprint: current.fingerprint });
+          setHosts(readHosts());
+        }
       }
       current.finish(value === true);
     } else {
@@ -227,15 +279,17 @@ function App() {
     setPrompt(prompts.current[0]);
   }
   function saveHost(host: Host) {
-    setHosts((current) => current.some((entry) => entry.id === host.id)
-      ? current.map((entry) => entry.id === host.id ? host : entry)
-      : [...current, host]);
+    writeHost(host.id, host);
+    setHosts(readHosts());
     setHostDialog(undefined);
   }
   async function forgetHost(host: Host, remove = false) {
     try {
       await request("forget_ssh_credential", { profile: host.id });
-      if (remove) setHosts((current) => current.filter((entry) => entry.id !== host.id));
+      if (remove) {
+        writeHost(host.id, null);
+        setHosts(readHosts());
+      }
       notify(remove ? "已移除「" + host.name + "」" : "已清除「" + host.name + "」的系统凭据");
     } catch (error) {
       notify(message(error));
@@ -250,8 +304,26 @@ function App() {
   function openSSH(connection: Connection) {
     const { secret: _secret, remember: _remember, ...host } = connection;
     saveHost(host);
-    const key = id();
-    activate({ id: key, name: host.name, host, panes: [{ id: key, host: connection }], direction: "row", focusedPaneId: key });
+    activate(sshTab(connection));
+  }
+  function addHost(group?: string) {
+    setNewGroup(group);
+    setHostDialog(null);
+  }
+  function addFolder(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
+    if (!name) return;
+    if (readGroups().includes(name) || readHosts().some((host) => host.group === name)) {
+      setFolderError("同名文件夹已存在");
+      return;
+    }
+    localStorage.setItem(groupPrefix + name, "1");
+    setFolders(readGroups());
+    setFolderDialog(false);
+  }
+  function openWindow(host: Host) {
+    void request("open_host_window", { profile: host.id }).catch((error) => notify(message(error)));
   }
   function pickTab(key: string) {
     setActive(key);
@@ -282,7 +354,7 @@ function App() {
     } else {
       const ended = candidates.find((entry) => entry.panes.every((pane) => online[pane.id] === false));
       if (ended) reconnect(ended, host);
-      else openSSH(host);
+      else activate(sshTab(host));
     }
   }
   function closeTab(key: string) {
@@ -293,7 +365,7 @@ function App() {
     if (active === key) setActive(remaining[Math.max(0, index - 1)]?.id ?? "");
   }
   function split(direction: "row" | "column") {
-    if (!tab || (tab.host && !session)) return;
+    if (!tab || !session) return;
     const pane = { id: id(), source: session ?? undefined };
     setTabs((current) => current.map((entry) => entry.id === tab.id ? { ...entry, panes: [...entry.panes, pane], direction, focusedPaneId: pane.id } : entry));
   }
@@ -313,44 +385,70 @@ function App() {
   }
   const switchFiles = () => { setPage("terminal"); setDock((current) => current === "full" ? "split" : "full"); };
   const showOutput = (title: string, content: string) => setOutput({ title, content });
+  function showLogs(target: string, title: string, content: string) {
+    setLogs({ session: target, title, content });
+    setInspector("logs");
+    setLogsOpen(true);
+  }
+  function insertCommand(text: string) {
+    if (!session) return;
+    pickTab(active);
+    setCommandsDialog(false);
+    setTool({ pane: session, action: "paste", text, sequence: id() });
+  }
+  function windowAction(action: () => Promise<void>) {
+    void action().catch((error) => notify(message(error)));
+  }
 
-  return <div className="app">
-    <header className="app-header">
-      <div className="brand"><span className="brand-mark"><SquareTerminal size={20} /></span><h1>Kavro</h1></div>
+  return <div className="app" onContextMenu={(event) => {
+    if (!(event.target instanceof HTMLElement && event.target.closest("input, textarea"))) event.preventDefault();
+  }}>
+    <header className={customTitleBar ? "app-header custom-title" : "app-header"}>
+      <div className="brand" data-tauri-drag-region><span className="brand-mark" data-tauri-drag-region><SquareTerminal size={20} /></span><h1 data-tauri-drag-region>Kavro</h1></div>
+      {customTitleBar && <div className="title-drag" data-tauri-drag-region />}
       <div className="app-actions">
-        <IconButton label="显示或隐藏服务器资产" active={showAssets} onClick={() => setShowAssets((value) => !value)}><PanelLeft size={17} /></IconButton>
+        {updates.available && <button type="button" className="pill update-badge" onClick={() => setHelp(true)}>更新至 v{updates.available.version}</button>}
+        {customTitleBar && desktopWindow && <div className="window-buttons">
+          <IconButton label="最小化" onClick={() => windowAction(() => desktopWindow.minimize())}><Minus size={15} /></IconButton>
+          <IconButton label="最大化或还原" onClick={() => windowAction(() => desktopWindow.toggleMaximize())}><Maximize2 size={13} /></IconButton>
+          <IconButton label="关闭窗口" onClick={() => windowAction(() => desktopWindow.close())}><X size={17} /></IconButton>
+        </div>}
       </div>
     </header>
     <div className="app-body">
       <nav className="rail" aria-label="快捷导航">
-        <div><IconButton label="终端工作台" active={page === "terminal" && dock !== "full"} onClick={() => { setPage("terminal"); if (dock === "full") setDock("split"); }}><SquareTerminal size={20} /></IconButton>
+        <div><IconButton label="资产列表" active={showAssets} onClick={() => setShowAssets((value) => !value)}><PanelLeft size={18} /></IconButton>
+          <IconButton label="终端工作台" active={page === "terminal" && dock !== "full"} onClick={() => { setPage("terminal"); if (dock === "full") setDock("split"); }}><SquareTerminal size={20} /></IconButton>
           <IconButton label="Xftp 文件传输" active={page === "terminal" && dock === "full"} onClick={switchFiles}><FolderOpen size={20} /></IconButton>
+          <IconButton label="快捷指令" onClick={() => setCommandsDialog(true)}><Zap size={19} /></IconButton>
           <IconButton label="Docker" active={page === "docker"} onClick={() => { setPage("docker"); if (dock === "full") setDock("split"); }}><Box size={20} /></IconButton>
           <IconButton label="主机监控" active={showMetrics} onClick={() => setShowMetrics((value) => !value)}><Activity size={20} /></IconButton></div>
         <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={20} /></IconButton>
       </nav>
       <div className={`desk ${showAssets ? "with-assets" : ""} ${showMetrics ? "with-inspector" : ""}`}
         style={{ "--left-width": layout.left + "px", "--right-width": layout.right + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
-        {showAssets && <Assets hosts={hosts} selected={tab?.host?.id} connected={connected} onPick={pickHost} edit={setHostDialog}
+        {showAssets && <Assets hosts={hosts} folders={folders} selected={tab?.host.id} connected={connected} onPick={pickHost} edit={setHostDialog}
+          isOpen={(host) => tabs.some((entry) => entry.host.id === host.id && !entry.container)}
+          newSession={(host) => activate(sshTab(host))} newWindow={openWindow}
           clone={(host) => saveHost({ ...host, id: id(), name: host.name + " 副本" })} remove={setRemoval} forget={(host) => void forgetHost(host)}
-          add={() => setHostDialog(null)} local={() => activate(localTab())} collapse={() => setShowAssets(false)} />}
-        {showAssets && <Resizer label="调节服务器资产宽度" axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
+          add={addHost} addFolder={() => { setFolderError(""); setFolderDialog(true); }} collapse={() => setShowAssets(false)} />}
+        {showAssets && <Resizer label="调节资产列表宽度" axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
           <div className="terminal-space" hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区">
               <header className="terminal-tabs">
                 <div role="tablist" aria-label="终端会话" className="tab-list">
                   {tabs.map((entry) => <div className={entry.id === active ? (page === "terminal" ? "tab active" : "tab related") : "tab"} key={entry.id}>
-                    <button role="tab" aria-selected={entry.id === active && page === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <Box size={15} /> : entry.host ? <Server size={15} /> : <Laptop size={15} />}<span>{entry.name}</span>{entry.host && <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
+                    <button role="tab" aria-selected={entry.id === active && page === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <Box size={15} /> : <Server size={15} />}<span>{entry.name}</span>{entry.host && <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
                       aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} />}</button>
                     <IconButton label={`关闭 ${entry.name}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
                   </div>)}
                 </div>
                 {page === "docker" && <div className="tab active docker-active" role="tab" aria-selected="true"><Box size={15} />当前主机 Docker</div>}
-                <IconButton label="新建本地终端" onClick={() => activate(localTab())}><Plus size={17} /></IconButton>
+                <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>
               </header>
-              <div className="terminal-toolbar" hidden={page !== "terminal"}>
-                <div className="breadcrumb"><span>{tab?.host?.group ?? "本机"}</span><ChevronRight size={13} /><strong>{tab?.name ?? "终端"}</strong>
+              <div className="terminal-toolbar" hidden={page !== "terminal" || !tab}>
+                <div className="breadcrumb"><span>{tab?.host.group}</span><ChevronRight size={13} /><strong>{tab?.name ?? "终端"}</strong>
                   {session && paths[session] && <><ChevronRight size={13} /><span className="mono">{paths[session]}</span></>}</div>
                 <div className="panel-actions">
                   <IconButton label="查找终端内容" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() }); }}><Search size={15} /></IconButton>
@@ -360,7 +458,7 @@ function App() {
                 </div>
               </div>
               <div className="terminals" hidden={page !== "terminal"}>
-                {!tabs.length && <div className="inline-empty"><SquareTerminal size={24} /><button className="pill primary" onClick={() => activate(localTab())}>新建本地终端</button></div>}
+                {!tabs.length && <div className="inline-empty"><SquareTerminal size={24} /><button className="pill primary" onClick={() => addHost()}>新建 SSH 连接</button></div>}
                 {tabs.map((entry) => <div key={entry.id} hidden={entry.id !== active} className={"pane-set " + entry.direction}>
                   {entry.panes.map((pane, index) => <div className={"pane-slot" + (entry.focusedPaneId === pane.id ? " focused" : "")} key={pane.id}>
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
@@ -370,18 +468,48 @@ function App() {
                   </div>)}
                 </div>)}
               </div>
-              {page === "docker" && <Docker session={session} openContainer={openContainer} showOutput={showOutput} notify={notify} />}
+              {page === "docker" && <Docker session={session} openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify} />}
             </section>
           </div>
           {dock === "split" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={170} max={600} reverse onChange={(dock) => setLayout((current) => ({ ...current, dock }))} />}
           <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setDock} session={session} cwd={session ? paths[session] : undefined} /></div>
         </main>
         {showMetrics && <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />}
-        {showMetrics && <aside className="inspector"><Telemetry session={session} /><Docker session={session} compact openContainer={openContainer} showOutput={showOutput} notify={notify} /></aside>}
+        {showMetrics && <aside className="inspector">
+          <Telemetry session={session} />
+          <section className="island inspector-tools">
+            <div className="docker-tabs" aria-label="主机工具">
+              {([["containers", "容器"], ["logs", "日志"], ["commands", "快捷指令"]] as const).map(([key, label]) =>
+                <button key={key} className={inspector === key ? "selected" : ""} aria-pressed={inspector === key}
+                  onClick={() => setInspector(key)}>{label}</button>)}
+            </div>
+            <div className="inspector-content" hidden={inspector !== "containers"}>
+              <Docker session={session} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify} />
+            </div>
+            {inspector === "logs" && <div className="inspector-content">{logs && logs.session === session
+              ? <><button className="text-action log-expand" onClick={() => setLogsOpen(true)}>展开日志</button><LogViewer content={logs.content} /></>
+              : <div className="inline-empty">从容器菜单选择「查看日志」</div>}</div>}
+            {inspector === "commands" && <QuickCommands connected={Boolean(session)} insert={insertCommand} />}
+          </section>
+        </aside>}
       </div>
     </div>
-    {hostDialog !== undefined && <HostDialog initial={hostDialog} dismiss={() => setHostDialog(undefined)} save={saveHost} connect={openSSH}
+    {hostDialog !== undefined && <HostDialog initial={hostDialog} group={newGroup} dismiss={() => setHostDialog(undefined)} save={saveHost} connect={openSSH}
       remove={(host) => { setHostDialog(undefined); setRemoval(host); }} />}
+    {folderDialog && <Modal title="新建文件夹" dismiss={() => setFolderDialog(false)}>
+      <form className="credential-form" onSubmit={addFolder}>
+        <div className="dialog-content"><label>文件夹名称<input name="name" autoFocus required maxLength={80} /></label>
+          {folderError && <p className="inline-error" role="alert">{folderError}</p>}</div>
+        <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setFolderDialog(false)}>取消</button>
+          <button className="pill primary">创建</button></footer>
+      </form>
+    </Modal>}
+    {commandsDialog && <Modal title="快捷指令" dismiss={() => setCommandsDialog(false)}>
+      <QuickCommands connected={Boolean(session)} insert={insertCommand} />
+    </Modal>}
+    {logs && logsOpen && <Modal wide title={logs.title} dismiss={() => setLogsOpen(false)}>
+      <div className="log-modal"><LogViewer content={logs.content} /></div>
+    </Modal>}
     {removal && <Modal title="移除 SSH 主机" dismiss={() => setRemoval(undefined)}>
       <div className="dialog-content"><p>移除「{removal.name}」的连接配置和已保存的凭据？</p></div>
       <footer className="dialog-actions"><button className="pill" onClick={() => setRemoval(undefined)}>取消</button><button className="pill danger" onClick={() => {
@@ -396,8 +524,11 @@ function App() {
     {prompt?.kind === "credential" && <CredentialPrompt key={prompt.paneId} prompt={prompt} done={finishPrompt} />}
     {notice && <div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={() => setNotice("")}><X size={15} /></IconButton></div>}
     {output && <Modal title={output.title} dismiss={() => setOutput(undefined)}><pre className="command-output">{output.content}</pre></Modal>}
-    {help && <Modal title="关于 Kavro" dismiss={() => setHelp(false)}><div className="dialog-content"><p>Kavro v0.1.6</p><p>本地终端与 SSH 工作台，提供 SFTP 文件传输、Linux 主机监控和 Docker 管理。</p></div></Modal>}
+    {help && <Modal title="关于 Kavro" dismiss={() => setHelp(false)}>
+      <Updates updates={updates} />
+    </Modal>}
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+const root = createRoot(document.getElementById("root")!);
+void document.fonts.load('14px "JetBrains Mono Variable"').catch(() => undefined).then(() => root.render(<App />));

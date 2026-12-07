@@ -10,11 +10,11 @@ export function IconButton({ label, children, onClick, disabled, active }: {
     aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick}>{children}</button>;
 }
 
-export function Modal({ title, children, dismiss }: { title: string; children: ReactNode; dismiss: () => void }) {
+export function Modal({ title, children, dismiss, wide }: { title: string; children: ReactNode; dismiss: () => void; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => { ref.current?.showModal(); }, []);
-  return <dialog ref={ref} className="modal" aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); dismiss(); }}>
+  return <dialog ref={ref} className={wide ? "modal wide" : "modal"} aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); dismiss(); }}>
     <header className="panel-header"><h2 id={titleId}>{title}</h2><IconButton label="关闭对话框" onClick={dismiss}><X size={17} /></IconButton></header>
     {children}
   </dialog>;
@@ -22,20 +22,25 @@ export function Modal({ title, children, dismiss }: { title: string; children: R
 
 export type MenuItem = { label: string; action: () => void; danger?: boolean; disabled?: boolean };
 
-export function ActionMenu({ label, items, disabled, context }: {
+export function ActionMenu({ label, items, disabled, context, contextOnly, restoreFocus }: {
   label: string; items: MenuItem[]; disabled?: boolean; context?: { x: number; y: number };
+  contextOnly?: boolean; restoreFocus?: () => void;
 }) {
   const [at, setAt] = useState<{ x: number; y: number }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const place = (x: number, y: number) => setAt({ x, y });
+
   useEffect(() => {
-    if (context && !disabled) place(context.x, context.y);
-  }, [context, disabled]);
+    if (context && !disabled) setAt(context);
+    else if (contextOnly) setAt(undefined);
+  }, [context, disabled, contextOnly]);
   function close(focus = false) {
     setAt(undefined);
-    if (focus) trigger.current?.focus();
+    if (focus) {
+      if (restoreFocus) restoreFocus();
+      else trigger.current?.focus();
+    }
   }
   useEffect(() => {
     if (!at) return;
@@ -57,14 +62,15 @@ export function ActionMenu({ label, items, disabled, context }: {
   const x = at ? Math.max(6, Math.min(at.x, window.innerWidth - 176)) : 0;
   const y = at ? Math.max(6, Math.min(at.y, window.innerHeight - items.length * 31 - 17)) : 0;
   return <>
-    <button ref={trigger} type="button" className="icon menu-trigger" aria-label={label} title={label}
+    {!contextOnly && <button ref={trigger} type="button" className="icon menu-trigger" aria-label={label} title={label}
       aria-haspopup="menu" aria-expanded={Boolean(at)} aria-controls={at ? menuId : undefined} disabled={disabled}
       onClick={() => {
         const rect = trigger.current?.getBoundingClientRect();
         if (at) close();
-        else if (rect) place(rect.right - 168, rect.bottom + 3);
-      }}><MoreHorizontal size={17} /></button>
+        else if (rect) setAt({ x: rect.right - 168, y: rect.bottom + 3 });
+      }}><MoreHorizontal size={17} /></button>}
     {at && createPortal(<div ref={menu} id={menuId} role="menu" aria-label={label} className="action-menu" style={{ left: x, top: y }}
+      onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
       onKeyDown={(event) => {
         if (event.key === "Escape" || event.key === "Tab") {
           if (event.key === "Escape") event.preventDefault();

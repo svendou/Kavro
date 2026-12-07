@@ -3,11 +3,13 @@ use serde::{Deserialize, Serialize};
 use crate::Reply;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Identity {
     pub hostname: String,
     pub port: u16,
     pub username: String,
     pub fingerprint: String,
+    #[serde(alias = "key_file")]
     pub key_file: Option<String>,
 }
 

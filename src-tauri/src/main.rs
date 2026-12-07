@@ -8,27 +8,38 @@ mod terminal;
 
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
-use tauri::{ipc::Channel, State};
+use tauri::{
+    ipc::Channel, AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
+};
 
 type Reply<T> = Result<T, String>;
-type Remotes = Mutex<HashMap<String, Arc<ssh::Remote>>>;
+struct Session {
+    window: String,
+    input: tokio::sync::mpsc::Sender<terminal::Input>,
+    remote: Arc<ssh::Remote>,
+}
 
 #[derive(Default)]
-struct Workspace {
-    terminals: Mutex<HashMap<String, terminal::Control>>,
-    remotes: Remotes,
+struct SessionRegistry {
+    windows: HashSet<String>,
+    entries: HashMap<String, Session>,
 }
+
+#[derive(Default)]
+struct Workspace(Mutex<SessionRegistry>);
 
 impl Workspace {
     fn remote(&self, id: &str) -> Reply<Arc<ssh::Remote>> {
-        self.remotes
+        self.0
             .lock()
             .unwrap()
+            .entries
             .get(id)
-            .cloned()
+            .map(|session| session.remote.clone())
             .ok_or_else(|| "SSH 会话已经关闭".into())
     }
 }
@@ -41,20 +52,46 @@ enum TerminalEvent {
 }
 
 #[tauri::command]
-async fn open_local(
-    id: String,
-    cols: u16,
-    rows: u16,
-    events: Channel<TerminalEvent>,
+async fn open_host_window(
+    profile: String,
+    app: AppHandle,
     state: State<'_, Workspace>,
 ) -> Reply<()> {
-    terminal::open_local(&id, cols, rows, events, &state)
+    let profile = uuid::Uuid::parse_str(&profile).map_err(|_| "无效的 SSH 连接 ID")?;
+    let label = format!("ssh-{}", uuid::Uuid::new_v4());
+    let url = WebviewUrl::App(format!("index.html?host={profile}").into());
+    state.0.lock().unwrap().windows.insert(label.clone());
+    let result = WebviewWindowBuilder::new(&app, &label, url)
+        .title("Kavro")
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(820.0, 570.0)
+        .decorations(!cfg!(target_os = "windows"))
+        .build();
+    if let Err(error) = result {
+        state.0.lock().unwrap().windows.remove(&label);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn can_install_update() -> bool {
+    !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_some()
+}
+
+#[tauri::command]
+async fn read_ssh_credential(
+    profile: String,
+    identity: credentials::Identity,
+) -> Reply<Option<String>> {
+    credentials::read(profile, identity).await
 }
 
 #[tauri::command]
 async fn open_ssh(
     id: String,
     host: ssh::Connection,
+    window: WebviewWindow,
     cols: u16,
     rows: u16,
     events: Channel<TerminalEvent>,
@@ -62,7 +99,17 @@ async fn open_ssh(
 ) -> Reply<ssh::OpenResult> {
     match ssh::Remote::connect(host).await? {
         Ok((remote, credential_warning)) => {
-            terminal::open_ssh(&id, cols, rows, None, events, Arc::new(remote), &state).await?;
+            terminal::open_ssh(
+                &id,
+                cols,
+                rows,
+                None,
+                events,
+                Arc::new(remote),
+                window.label(),
+                &state,
+            )
+            .await?;
             Ok(ssh::OpenResult::Connected { credential_warning })
         }
         Err(result) => Ok(result),
@@ -78,6 +125,7 @@ async fn forget_ssh_credential(profile: String) -> Reply<()> {
 async fn split_ssh(
     id: String,
     source: String,
+    window: WebviewWindow,
     cols: u16,
     rows: u16,
     container: Option<String>,
@@ -85,7 +133,17 @@ async fn split_ssh(
     state: State<'_, Workspace>,
 ) -> Reply<()> {
     let remote = state.remote(&source)?;
-    terminal::open_ssh(&id, cols, rows, container, events, remote, &state).await
+    terminal::open_ssh(
+        &id,
+        cols,
+        rows,
+        container,
+        events,
+        remote,
+        window.label(),
+        &state,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -105,11 +163,7 @@ async fn terminal_resize(
 
 #[tauri::command]
 fn close_terminal(id: String, state: State<'_, Workspace>) {
-    let control = state.terminals.lock().unwrap().remove(&id);
-    state.remotes.lock().unwrap().remove(&id);
-    if let Some(control) = control {
-        control.close();
-    }
+    state.0.lock().unwrap().entries.remove(&id);
 }
 
 #[tauri::command]
@@ -241,9 +295,33 @@ async fn docker_action(
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Workspace::default())
+        .setup(|app| {
+            app.state::<Workspace>()
+                .0
+                .lock()
+                .unwrap()
+                .windows
+                .insert("main".into());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                let state = window.state::<Workspace>();
+                let mut sessions = state.0.lock().unwrap();
+                sessions.windows.remove(window.label());
+                sessions
+                    .entries
+                    .retain(|_, session| session.window != window.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
-            open_local,
+            open_host_window,
+            can_install_update,
+            read_ssh_credential,
             open_ssh,
             forget_ssh_credential,
             split_ssh,

@@ -5,12 +5,16 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request } from "./data";
 import type { Auth, Host, OpenResult, Pane, TerminalEvent } from "./data";
+import { ActionMenu } from "./ui";
 import "@xterm/xterm/css/xterm.css";
+
+const commonCommands = ["ls -la", "pwd", "df -h", "du -sh ", "free -h", "docker ps", "docker logs ", "git status", "git pull", "systemctl status ", "journalctl -u "];
 
 type Props = {
   pane: Pane;
@@ -21,7 +25,7 @@ type Props = {
   onFocus: (id: string) => void;
   notify: (text: string) => void;
   reconnect?: () => void;
-  tool?: { action: "search" | "clear"; sequence: string };
+  tool?: { action: "search" | "clear" | "paste"; sequence: string; text?: string };
 };
 
 export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onFocus, notify, reconnect, tool }: Props) {
@@ -33,6 +37,8 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
   const [query, setQuery] = useState("");
   const [matched, setMatched] = useState<boolean>();
   const [closed, setClosed] = useState(false);
+  const [prediction, setPrediction] = useState("");
+  const [context, setContext] = useState<{ x: number; y: number }>();
   useEffect(() => {
     if (tool?.action === "search") {
       setFind(true);
@@ -40,6 +46,9 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
     } else if (tool?.action === "clear") {
       term.current?.clear();
       term.current?.focus();
+    } else if (tool?.action === "paste" && tool.text) {
+      term.current?.focus();
+      term.current?.paste(tool.text);
     }
   }, [tool]);
   useEffect(() => { if (find) findInput.current?.focus(); }, [find]);
@@ -59,13 +68,13 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
       allowProposedApi: true,
       cursorBlink: true,
       cursorStyle: "bar",
-      fontFamily: '"JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, monospace',
+      fontFamily: '"JetBrains Mono Variable", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace',
       fontSize: 13,
       lineHeight: 1.25,
       scrollback: 5000,
       theme: {
-        background: "#141822", foreground: "#dee6f3", cursor: "#52e1cd",
-        selectionBackground: "#28515d", brightGreen: "#56df97", brightBlue: "#58bdfa",
+        background: "#191919", foreground: "#ececec", cursor: "#ececec",
+        selectionBackground: "#505050", brightGreen: "#56df97", brightBlue: "#58bdfa",
       },
     });
     const fit = new FitAddon();
@@ -79,7 +88,27 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
       event.preventDefault();
       if (/^https?:\/\//i.test(uri)) void openUrl(uri).catch((error) => notify(message(error)));
     }));
+    let command: string | undefined;
+    let suggestion = "";
+    const history: string[] = [];
+    function refreshPrediction() {
+      suggestion = command && command.length >= 2
+        ? [...history, ...commonCommands].find((candidate) => candidate.length > command!.length && candidate.startsWith(command!))?.slice(command.length) ?? ""
+        : "";
+      setPrediction(suggestion);
+    }
+    const prompt = terminal.parser.registerOscHandler(133, (data) => {
+      if (data !== "kavro-prompt") return false;
+      command = "";
+      refreshPrediction();
+      return true;
+    });
     terminal.attachCustomKeyEventHandler((event) => {
+      if (event.type === "keydown" && event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.altKey && suggestion) {
+        event.preventDefault();
+        terminal.input(suggestion, true);
+        return false;
+      }
       if (event.type === "keydown" && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
         setFind(true);
@@ -112,6 +141,16 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
     let input = Promise.resolve();
     const stdin = terminal.onData((data) => {
       if (!opened || ended) return;
+      if (command !== undefined) {
+        if (data === "\r" && command.trim() && !/(password|secret|token|passphrase)/i.test(command)) {
+          history.unshift(command);
+          if (history.length > 100) history.pop();
+        }
+        if (data === "\x7f") command = command.slice(0, -1);
+        else if (/^[ -~]+$/.test(data) && command.length + data.length <= 512) command += data;
+        else command = undefined;
+        refreshPrediction();
+      }
       input = input.then(async () => {
         if (mounted && !ended) await request("terminal_input", { id: pane.id, data });
       }).catch((error) => { if (mounted) setStatus(message(error)); });
@@ -136,6 +175,7 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
         else {
           ended = true;
           setClosed(true);
+          setPrediction("");
           terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
           onStatus(pane.id, false);
           void request("close_terminal", { id: pane.id });
@@ -173,10 +213,8 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
             }
           }
           if (!mounted && response?.type !== "connected") return;
-        } else if (pane.source) {
-          await request("split_ssh", { ...args, source: pane.source, container: pane.container ?? null, events: terminalEvents() });
         } else {
-          await request("open_local", { ...args, events: terminalEvents() });
+          await request("split_ssh", { ...args, source: pane.source, container: pane.container ?? null, events: terminalEvents() });
         }
         opened = true;
         if (!mounted) {
@@ -199,6 +237,7 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
       clearTimeout(resizeTimer);
       stdin.dispose();
       cwd.dispose();
+      prompt.dispose();
       terminal.dispose();
       term.current = null;
       finder.current = null;
@@ -221,7 +260,23 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
   }
   return (
     <div className="terminal-pane" onFocusCapture={() => onFocus(pane.id)} onPointerDown={() => onFocus(pane.id)}>
-      <div ref={holder} className="terminal-canvas" aria-label="终端" />
+      <div ref={holder} className="terminal-canvas" aria-label="终端" onContextMenu={(event) => {
+        event.preventDefault();
+        setContext({ x: event.clientX, y: event.clientY });
+      }} />
+      {prediction && <div className="terminal-prediction"><code>{prediction}</code><kbd>Tab</kbd></div>}
+      <ActionMenu label="终端操作" contextOnly context={context} restoreFocus={() => term.current?.focus()} items={[
+        { label: "复制", disabled: !term.current?.hasSelection(), action: () => {
+          const selection = term.current?.getSelection();
+          if (selection) void writeText(selection).catch((error) => notify(message(error)));
+        } },
+        { label: "粘贴", disabled: closed, action: () => {
+          void readText().then((value) => term.current?.paste(value)).catch((error) => notify(message(error)));
+        } },
+        { label: "全选", action: () => term.current?.selectAll() },
+        { label: "查找", action: () => { setFind(true); findInput.current?.focus(); } },
+        { label: "清屏", action: () => term.current?.clear() },
+      ]} />
       {find && <form className="terminal-find" onSubmit={(event) => { event.preventDefault(); search(query); }}
         onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); hideSearch(); } }}>
         <input ref={findInput} aria-label="查找终端内容" placeholder="查找终端内容" value={query}

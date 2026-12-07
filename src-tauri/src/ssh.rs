@@ -311,7 +311,7 @@ impl Remote {
                 "docker container rm{force_arg}{volumes_arg} {id}",
                 id = docker_id(object)?
             ),
-            "logs" => format!("docker logs --tail 150 {id} 2>&1", id = docker_id(object)?),
+            "logs" => format!("docker logs --tail 200 {id} 2>&1", id = docker_id(object)?),
             "inspect" => format!("docker inspect {id}", id = docker_id(object)?),
             "image-remove" => {
                 if !force && !self.docker_image_users(object).await?.is_empty() {
@@ -329,7 +329,7 @@ impl Remote {
 
     pub async fn metrics(&self) -> Reply<Metrics> {
         let command = concat!(
-            "awk '/^cpu / {t=0;for(i=2;i<=9&&i<=NF;i++)t+=$i;print t,$5+$6}' /proc/stat && ",
+            "awk '/^cpu / {t=0;for(i=2;i<=9&&i<=NF;i++)t+=$i;print t,$5+$6} /^cpu[0-9]+ / {n++} END {print n+0}' /proc/stat && ",
             "awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {print t,a}' /proc/meminfo && ",
             "awk 'NR>2 && $1!=\"lo:\" {rx+=$2;tx+=$10} END {printf \"%.0f %.0f\\n\",rx,tx}' /proc/net/dev && ",
             "LC_ALL=C df -Pk / | awk 'END {print $2,$3}'"
@@ -340,7 +340,7 @@ impl Remote {
             .split_whitespace()
             .filter_map(|value| value.parse().ok())
             .collect();
-        let [cpu_total, cpu_idle, ram_total, ram_available, rx, tx, disk_total, disk_used] =
+        let [cpu_total, cpu_idle, cpu_cores, ram_total, ram_available, rx, tx, disk_total, disk_used] =
             values.as_slice()
         else {
             return Err("当前主机未提供 Linux 遥测数据".into());
@@ -368,6 +368,7 @@ impl Remote {
                 });
         Ok(Metrics {
             cpu,
+            cpu_cores: *cpu_cores,
             rx_rate,
             tx_rate,
             memory_used: ram_total.saturating_sub(*ram_available) * 1024,
@@ -399,6 +400,7 @@ struct Sample {
 #[serde(rename_all = "camelCase")]
 pub struct Metrics {
     cpu: Option<f64>,
+    cpu_cores: u64,
     rx_rate: Option<f64>,
     tx_rate: Option<f64>,
     memory_used: u64,

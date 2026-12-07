@@ -1,10 +1,11 @@
-## Kavro v0.1.6
+## Kavro v0.1.7
 
-- 断开的 SSH 会话在原标签重连。Docker 视图使用自己的活动标签。
-- 支持默认 Bash 的 SSH 工作目录自动上报。其他 Shell 可通过自身的 OSC 7 上报工作目录。
-- Xftp 支持修改时间排序、新建目录、重命名、删除确认和同名覆盖。1 MiB 以内的 UTF-8 远端文本可在 CodeMirror 中编辑。
-- Linux 主机监控显示 CPU、内存容量、根分区用量和实时网络曲线。
-- 双侧栏与 Xftp 支持拖动、键盘调节和保存尺寸。终端支持查找、清屏、网页链接和可用时的 WebGL 加速。
-- Docker 镜像可填写端口、挂载、环境变量和启动参数后创建容器。启动模板保存常用参数，环境变量下次手动填写。
+- 工作台改用深色灰阶配色和内置 JetBrains Mono，收紧左栏间距，Windows 改为单层标题栏。
+- 资产列表右键可新建文件夹或 SSH 连接。本地终端入口已移除，新连接默认使用 root 和端口 22。双击已打开的主机可新开窗口。
+- 密码框支持显示和隐藏密码。编辑 SSH 连接时可查看系统凭据库中保存的密码。
+- 快捷指令可保存常用命令或多行 Bash 脚本。填入 SSH 终端后按 Enter 执行。Bash 终端支持 Tab 接受命令建议。
+- Xftp 默认收起。目录顶部的 `..` 可返回上一级，文件图标按类型着色。
+- 主机监控显示逻辑核心数、根分区总容量和已用容量。容器日志默认显示最近 200 条，可在独立的大窗口中查看。
+- 应用自动发现新版本。「关于 Kavro」支持手动检查，以及 Windows、macOS、Linux AppImage 的签名更新。
 
-Windows x64 和 ARM64 的全新安装默认使用 `C:\Program Files\Kavro`。macOS 13+ 的 DMG 同时支持 Apple Silicon 和 Intel。Linux x64 提供 DEB、RPM 和 AppImage。全部安装包附有 SHA-256 校验值。
+v0.1.6 用户需手动安装本版一次。Windows 默认安装到 `C:\Program Files\Kavro`。macOS 13+ DMG 同时支持 Apple Silicon 和 Intel。Linux x64 提供 DEB、RPM 和 AppImage。
