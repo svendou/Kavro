@@ -142,6 +142,28 @@ pub fn open_local(
     Ok(())
 }
 
+async fn wait_for_ssh_reply(
+    channel: &mut russh::Channel<russh::client::Msg>,
+    events: &Channel<TerminalEvent>,
+    rejection: &str,
+) -> Reply<()> {
+    while let Some(message) = channel.wait().await {
+        match message {
+            ChannelMsg::Success => return Ok(()),
+            ChannelMsg::Failure | ChannelMsg::Close | ChannelMsg::Eof => break,
+            ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                events
+                    .send(TerminalEvent::Output {
+                        bytes: data.to_vec(),
+                    })
+                    .map_err(|error| error.to_string())?;
+            }
+            _ => {}
+        }
+    }
+    Err(rejection.to_owned())
+}
+
 pub async fn open_ssh(
     id: &str,
     cols: u16,
@@ -170,10 +192,7 @@ pub async fn open_ssh(
             )
             .await
             .map_err(|error| error.to_string())?;
-        match channel.wait().await {
-            Some(ChannelMsg::Success) => {}
-            _ => return Err("目标主机拒绝分配 SSH 终端".to_owned()),
-        }
+        wait_for_ssh_reply(&mut channel, &events, "目标主机拒绝分配 SSH 终端").await?;
         if let Some(container) = container {
             let command = format!("docker exec -it {container} sh -c 'command -v bash >/dev/null && exec bash; exec sh'");
             channel
@@ -186,10 +205,8 @@ pub async fn open_ssh(
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        match channel.wait().await {
-            Some(ChannelMsg::Success) => Ok(channel),
-            _ => Err("目标主机拒绝启动 SSH Shell".into()),
-        }
+        wait_for_ssh_reply(&mut channel, &events, "目标主机拒绝启动 SSH Shell").await?;
+        Ok::<_, String>(channel)
     };
     let mut channel = tokio::time::timeout(std::time::Duration::from_secs(15), connect)
         .await
