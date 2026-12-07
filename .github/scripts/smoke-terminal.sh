@@ -14,10 +14,23 @@ trap cleanup EXIT
 
 installer=(src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/Kavro_*.deb)
 dpkg-deb --extract "${installer[0]}" "$test_dir/package"
-XDG_DATA_HOME="$test_dir/data" XDG_CONFIG_HOME="$test_dir/config" SHELL=/bin/sh \
-  WEBKIT_DISABLE_DMABUF_RENDERER=1 "$test_dir/package/usr/bin/kavro" > "$test_dir/kavro.log" 2>&1 &
+GDK_BACKEND=x11 XDG_DATA_HOME="$test_dir/data" XDG_CONFIG_HOME="$test_dir/config" SHELL=/bin/sh \
+  WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 \
+  dbus-run-session -- "$test_dir/package/usr/bin/kavro" > "$test_dir/kavro.log" 2>&1 &
 app_pid=$!
-window="$(timeout 20 xdotool search --onlyvisible --sync --name '^Kavro$' | head -n 1)"
+window=
+for _ in $(seq 1 25); do
+  window="$(xdotool search --onlyvisible --limit 1 --name '[Kk]avro' || true)"
+  [[ -z "$window" ]] || break
+  kill -0 "$app_pid" 2>/dev/null || break
+  sleep 1
+done
+if [[ -z "$window" ]]; then
+  cat "$test_dir/kavro.log"
+  xdotool search --onlyvisible --name '.*' getwindowname %@ || true
+  echo 'Packaged application did not open a window.' >&2
+  exit 1
+fi
 for _ in $(seq 1 6); do
   sleep 1
   xdotool windowfocus "$window"
