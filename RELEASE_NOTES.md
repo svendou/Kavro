@@ -1,0 +1,16 @@
+## Kavro v0.1.0
+
+Kavro 的首个预览版采用 Tauri v2、Rust、React 19 和 xterm.js。
+
+- 本地终端、SSH 多标签和上下／左右分屏。
+- SSH 密码或私钥认证。首次连接手动核对 SHA-256 指纹。
+- 分组与搜索、三态 Xftp 双栏、单文件上传和下载。远端 Shell 已输出 OSC 7 时可跟随目录。
+- Linux 主机监控和 Docker 容器、镜像浏览及常用管理操作。
+
+| 系统 | 安装包 |
+| --- | --- |
+| Windows 10/11 | 按架构选 x64 或 ARM64 的 NSIS `.exe` |
+| macOS 13+ | 适用于 Apple Silicon 和 Intel 的通用 `.dmg` |
+| Linux x64 | 按发行版选 `.deb`、`.rpm` 或 `.AppImage` |
+
+`SHA256SUMS.txt` 提供全部安装包的 SHA-256 校验值。此预览版的 Windows 安装包和 macOS DMG 使用未签名／未公证的公开构建配置。多级跳板、端口转发、加密 GitHub 同步、自动更新和穿透传输列入后续开发范围。

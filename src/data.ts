@@ -1,0 +1,47 @@
+
+import { invoke } from "@tauri-apps/api/core";
+
+export type Host = {
+  id: string;
+  name: string;
+  hostname: string;
+  port: number;
+  username: string;
+  group: string;
+  keyFile?: string;
+  fingerprint?: string;
+};
+
+export type Connection = Host & { secret: string };
+export type Pane = { id: string; source?: string; container?: string; host?: Connection };
+export type WorkspaceTab = {
+  id: string;
+  name: string;
+  host?: Host;
+  panes: Pane[];
+  direction: "row" | "column";
+};
+export type Entry = { name: string; dir: boolean; bytes: number | null };
+export type Directory = { path: string; parent: string | null; entries: Entry[] };
+export type TerminalEvent = { type: "output"; bytes: number[] } | { type: "exit" };
+export type OpenResult = { type: "connected" } | { type: "unverified"; fingerprint: string };
+export type Progress = { copied: number; total: number };
+
+export const id = () => crypto.randomUUID();
+export const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+export const request = invoke;
+export const hasDesktop = "__TAURI_INTERNALS__" in window;
+
+export function readHosts(): Host[] {
+  try {
+    return JSON.parse(localStorage.getItem("kavro-hosts") ?? "[]");
+  } catch {
+    return [];
+  }
+}
+
+export function bytes(value: number) {
+  if (value < 1024) return `${value} B`;
+  const unit = Math.min(Math.floor(Math.log(value) / Math.log(1024)), 4);
+  return `${(value / 1024 ** unit).toFixed(1)} ${["B", "KiB", "MiB", "GiB", "TiB"][unit]}`;
+}
