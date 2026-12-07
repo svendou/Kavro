@@ -353,7 +353,7 @@ function App() {
     {prompt?.kind === "credential" && <CredentialPrompt key={prompt.paneId} prompt={prompt} done={finishPrompt} />}
     {notice && <div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={() => setNotice("")}><X size={15} /></IconButton></div>}
     {output && <Modal title={output.title} dismiss={() => setOutput(undefined)}><pre className="command-output">{output.content}</pre></Modal>}
-    {help && <Modal title="关于 Kavro" dismiss={() => setHelp(false)}><div className="dialog-content"><p>Kavro v0.1.4</p><p>本地终端与 SSH 工作台，提供 SFTP 文件传输、Linux 主机监控和 Docker 管理。</p></div></Modal>}
+    {help && <Modal title="关于 Kavro" dismiss={() => setHelp(false)}><div className="dialog-content"><p>Kavro v0.1.5</p><p>本地终端与 SSH 工作台，提供 SFTP 文件传输、Linux 主机监控和 Docker 管理。</p></div></Modal>}
   </div>;
 }
 

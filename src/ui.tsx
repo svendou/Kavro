@@ -1,4 +1,3 @@
-
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -83,4 +82,3 @@ export function ActionMenu({ label, items, disabled, context }: {
     </div>, document.body)}
   </>;
 }
-
