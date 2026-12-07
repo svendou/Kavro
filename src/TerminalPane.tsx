@@ -31,6 +31,7 @@ export function TerminalPane({ pane, onPath, onStatus, trust }: Props) {
     let ended = false;
     let resizeTimer: ReturnType<typeof setTimeout>;
     const terminal = new Terminal({
+      allowProposedApi: true,
       cursorBlink: true,
       cursorStyle: "bar",
       fontFamily: '"JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, monospace',

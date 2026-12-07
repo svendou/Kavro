@@ -1,6 +1,6 @@
-## Kavro v0.1.0
+## Kavro v0.1.1
 
-Kavro 的首个预览版采用 Tauri v2、Rust、React 19 和 xterm.js。
+本版修复了启动时的空白窗口，并在发布流程中验证打包后的 Linux 终端可执行命令。预览版采用 Tauri v2、Rust、React 19 和 xterm.js。
 
 - 本地终端、SSH 多标签和上下／左右分屏。
 - SSH 密码或私钥认证。首次连接手动核对 SHA-256 指纹。

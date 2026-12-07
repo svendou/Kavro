@@ -248,7 +248,7 @@ function App() {
         {showMetrics && <aside className="inspector"><Telemetry session={session} /><Docker session={session} compact openContainer={openContainer} showOutput={showOutput} /></aside>}
       </div>
     </div>
-    <footer className="app-footer"><span><i className={session ? "connected" : ""} />{session ? "SSH 已连接" : tab?.host ? "SSH 未连接" : "本地工作区"}</span><span className="mono">{tab?.host ? `${tab.host.username}@${tab.host.hostname}:${tab.host.port}` : "Kavro v0.1.0"}</span></footer>
+    <footer className="app-footer"><span><i className={session ? "connected" : ""} />{session ? "SSH 已连接" : tab?.host ? "SSH 未连接" : "本地工作区"}</span><span className="mono">{tab?.host ? `${tab.host.username}@${tab.host.hostname}:${tab.host.port}` : "Kavro v0.1.1"}</span></footer>
     {hostDialog !== undefined && <HostDialog initial={hostDialog} dismiss={() => setHostDialog(undefined)} save={saveHost} connect={openSSH} remove={(host) => {
       if (!window.confirm(`移除「${host.name}」的连接配置？`)) return;
       setHosts((current) => current.filter((item) => item.id !== host.id));
@@ -259,7 +259,7 @@ function App() {
       <footer className="dialog-actions"><button className="pill" onClick={() => trustAnswer(false)}>取消</button><button className="pill primary" onClick={() => trustAnswer(true)}>信任并连接</button></footer>
     </Modal>}
     {output && <Modal title={output.title} dismiss={() => setOutput(undefined)}><pre className="command-output">{output.content}</pre></Modal>}
-    {help && <Modal title="关于 Kavro" dismiss={() => setHelp(false)}><div className="dialog-content"><p>Kavro v0.1.0</p><p>本地终端与 SSH 工作台，提供 SFTP 文件传输、Linux 主机监控和 Docker 管理。</p></div></Modal>}
+    {help && <Modal title="关于 Kavro" dismiss={() => setHelp(false)}><div className="dialog-content"><p>Kavro v0.1.1</p><p>本地终端与 SSH 工作台，提供 SFTP 文件传输、Linux 主机监控和 Docker 管理。</p></div></Modal>}
   </div>;
 }
 
