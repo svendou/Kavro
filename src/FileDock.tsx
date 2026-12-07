@@ -1,10 +1,12 @@
-
 import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
-import { ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronUp, File, Folder, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2 } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronUp, File, FileCode2, Folder, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2 } from "lucide-react";
 import { bytes, hasDesktop, message, request } from "./data";
 import type { Directory, Entry, Progress } from "./data";
+import { FileEditor } from "./FileEditor";
+import type { EditFile } from "./FileEditor";
+import { ActionMenu, Modal } from "./ui";
 
 export type DockMode = "collapsed" | "split" | "full";
 type DirectoryState = { data?: Directory; pending: boolean; error?: string; navigate: (path: string) => void; refresh: () => void };
@@ -40,7 +42,12 @@ function useDirectory(active: boolean, id: string | null, followPath = ""): Dire
   };
 }
 
-function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions }: {
+type FileChange = { action: "create" | "rename" | "delete"; name: string; next?: string };
+type FileAction = (action: FileChange["action"] | "edit", entry?: Entry) => void;
+const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, manage }: {
   remote: boolean;
   enabled: boolean;
   dir: DirectoryState;
@@ -48,8 +55,16 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions }: 
   transfer: (entry: Entry) => void;
   manual?: () => void;
   actions?: ReactNode;
+  manage: FileAction;
 }) {
   const [input, setInput] = useState<string>();
+  const [context, setContext] = useState<{ name: string; x: number; y: number }>();
+  const [sort, setSort] = useState<{ column: "name" | "bytes" | "modified"; descending: boolean }>({ column: "name", descending: false });
+  const entries = [...(dir.data?.entries ?? [])].sort((a, b) => {
+    if (a.dir !== b.dir) return a.dir ? -1 : 1;
+    const delta = sort.column === "name" ? nameOrder.compare(a.name, b.name) : (a[sort.column] ?? -1) - (b[sort.column] ?? -1);
+    return (sort.descending ? -delta : delta) || nameOrder.compare(a.name, b.name);
+  });
   function go(path: string) {
     setInput(undefined);
     manual?.();
@@ -61,23 +76,45 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions }: 
       <input aria-label={remote ? "远端路径" : "本地路径"} spellCheck={false} disabled={!enabled} placeholder={remote ? "连接 SSH 后可用" : "~"} value={input ?? dir.data?.path ?? ""} onChange={(event) => setInput(event.target.value)} onBlur={() => setInput(undefined)} />
       <button type="button" className="icon" title="上一级" aria-label="上一级" disabled={!dir.data?.parent} onClick={() => go(dir.data!.parent!)}><ArrowUp size={15} /></button>
       <button type="button" className="icon" title="刷新目录" aria-label="刷新目录" disabled={!enabled} onClick={dir.refresh}><RefreshCw size={15} className={dir.pending ? "spin" : ""} /></button>
+      <button type="button" className="icon" title="新建目录" aria-label={remote ? "新建远端目录" : "新建本地目录"} disabled={!dir.data || dir.pending} onClick={() => manage("create")}><FolderPlus size={15} /></button>
       {actions}
     </form>
-    <div className="file-columns"><span>名称</span><span>大小</span><span /></div>
+    <div className="file-columns">
+      {([["name", "名称"], ["bytes", "大小"], ["modified", "修改时间"]] as const).map(([key, label]) =>
+        <button key={key} className={"file-sort file-" + key} aria-label={label + (sort.column === key ? (sort.descending ? "，降序" : "，升序") : "")}
+          onClick={() => setSort({ column: key, descending: sort.column === key && !sort.descending })}>
+          {label}{sort.column === key && (sort.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
+        </button>)}
+      <span /><span />
+    </div>
     <div className="file-list">
       {dir.error && <p className="inline-error" role="alert">{dir.error}</p>}
       {!dir.data?.entries.length && !dir.error && <div className="inline-empty"><FolderOpen size={22} /><span>{!enabled ? "等待 SSH 连接" : !hasDesktop ? "桌面应用中可浏览文件" : dir.pending ? "正在读取目录…" : "此目录为空"}</span></div>}
-      {dir.data?.entries.map((entry) => <div className="file-row" key={entry.name}>
+      {entries.map((entry) => <div className="file-row" key={entry.name}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setContext({ name: entry.name, x: event.clientX, y: event.clientY });
+        }}>
         {entry.dir ? <button className="file-name" title={entry.name} onClick={() => {
           const base = dir.data!.path;
           const separator = !remote && base.includes("\\") ? "\\" : "/";
           go(base.endsWith(separator) ? base + entry.name : base + separator + entry.name);
         }}><Folder size={15} /><span>{entry.name}</span></button> :
-          <span className="file-name" title={entry.name}><File size={15} /><span>{entry.name}</span></span>}
+          <span className="file-name" title={entry.name} onDoubleClick={() => { if (remote) manage("edit", entry); }}>
+            {/\.(conf|ya?ml|json|toml|ini|env|sh)$/i.test(entry.name) || entry.name === "Dockerfile"
+              ? <FileCode2 size={15} className="file-config" /> : <File size={15} />}<span>{entry.name}</span>
+          </span>}
         <span className="mono file-bytes">{entry.bytes !== null ? bytes(entry.bytes) : "—"}</span>
-        {!entry.dir && <button className="icon file-transfer" type="button" disabled={busy} title={remote ? "下载到本地目录" : "上传到远端目录"} aria-label={(remote ? "下载 " : "上传 ") + entry.name} onClick={() => transfer(entry)}>
+        <time className="mono file-modified">{entry.modified == null ? "—" : dateFormat.format(entry.modified * 1000)}</time>
+        {!entry.dir ? <button className="icon file-transfer" type="button" disabled={busy} title={remote ? "下载到本地目录" : "上传到远端目录"} aria-label={(remote ? "下载 " : "上传 ") + entry.name} onClick={() => transfer(entry)}>
           {remote ? <ArrowDownToLine size={15} /> : <ArrowUpFromLine size={15} />}
-        </button>}
+        </button> : <span />}
+        <ActionMenu label={entry.name + " 操作"} context={context?.name === entry.name ? context : undefined} items={[
+          ...(remote && !entry.dir ? [{ label: "在线编辑", action: () => manage("edit", entry) }] : []),
+          ...(!entry.dir ? [{ label: remote ? "下载" : "上传", disabled: busy, action: () => transfer(entry) }] : []),
+          { label: "重命名", action: () => manage("rename", entry) },
+          { label: "删除", danger: true, action: () => manage("delete", entry) },
+        ]} />
       </div>)}
     </div>
   </section>;
@@ -87,24 +124,64 @@ export function FileDock({ mode, setMode, session, cwd }: {
   mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; cwd?: string;
 }) {
   const [follow, setFollow] = useState(true);
+  const [edit, setEdit] = useState<EditFile>();
+  const [changing, setChanging] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entry?: Entry }>();
+  const [conflict, setConflict] = useState<{ session: string; localDir: string; remoteDir: string; name: string; upload: boolean }>();
   const [job, setJob] = useState<{ name: string; progress?: Progress }>();
   const [result, setResult] = useState<{ text: string; error?: boolean }>();
   const local = useDirectory(true, null);
   const remote = useDirectory(Boolean(session), session, follow ? cwd : undefined);
-  async function transfer(entry: Entry, upload: boolean) {
-    if (!session || !local.data || !remote.data || job) return;
+  async function operate(target: NonNullable<typeof conflict>, overwrite = false) {
     const progress = new Channel<Progress>();
-    setJob({ name: entry.name });
+    setJob({ name: target.name });
     setResult(undefined);
     progress.onmessage = (value) => setJob((current) => current ? { ...current, progress: value } : current);
     try {
-      await request("transfer_file", { id: session, localDir: local.data.path, remoteDir: remote.data.path, name: entry.name, upload, progress });
-      setResult({ text: (upload ? "已上传 " : "已下载 ") + entry.name });
-      (upload ? remote : local).refresh();
+      await request("transfer_file", { ...target, id: target.session, overwrite, progress });
+      setResult({ text: (target.upload ? "已上传 " : "已下载 ") + target.name });
+      (target.upload ? remote : local).refresh();
     } catch (error) {
-      setResult({ text: message(error), error: true });
+      if (!overwrite && message(error) === "KAVRO_TARGET_EXISTS") setConflict(target);
+      else setResult({ text: message(error), error: true });
     } finally {
       setJob(undefined);
+    }
+  }
+  function transfer(entry: Entry, upload: boolean) {
+    if (!session || !local.data || !remote.data || job) return;
+    void operate({ session, localDir: local.data.path, remoteDir: remote.data.path, name: entry.name, upload });
+  }
+  function openAction(isRemote: boolean, action: FileChange["action"] | "edit", entry?: Entry) {
+    const directory = (isRemote ? remote : local).data?.path;
+    if (!directory || (isRemote && !session)) return;
+    setActionError("");
+    if (action === "edit") {
+      if (!session || !entry) return;
+      const id = session;
+      void request<string>("read_remote_text", { id, directory, name: entry.name }).then((previous) => {
+        setEdit({ session: id, directory, name: entry.name, previous });
+      }).catch((error) => setResult({ text: message(error), error: true }));
+    } else setManage({ session: isRemote ? session : null, directory, action, entry });
+  }
+  async function finishChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!manage || changing) return;
+    const next = String(new FormData(event.currentTarget).get("name") ?? "");
+    const change = { action: manage.action, name: manage.entry?.name ?? next, next };
+    if (manage.action === "rename" && change.name === next) { setManage(undefined); return; }
+    setChanging(true);
+    setActionError("");
+    try {
+      await request("change_file", { id: manage.session, directory: manage.directory, change });
+      (manage.session ? remote : local).refresh();
+      setManage(undefined);
+      setResult({ text: "文件操作已完成" });
+    } catch (error) {
+      setActionError(message(error));
+    } finally {
+      setChanging(false);
     }
   }
   const progress = job?.progress;
@@ -121,8 +198,8 @@ export function FileDock({ mode, setMode, session, cwd }: {
     </header>}
     {mode !== "collapsed" && <>
       <div className="file-sides">
-        <FileBrowser remote={false} enabled dir={local} busy={locked} transfer={(entry) => void transfer(entry, true)} />
-        <FileBrowser remote enabled={Boolean(session)} dir={remote} busy={locked} transfer={(entry) => void transfer(entry, false)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
+        <FileBrowser remote={false} enabled dir={local} busy={locked} transfer={(entry) => transfer(entry, true)} manage={(action, entry) => openAction(false, action, entry)} />
+        <FileBrowser remote enabled={Boolean(session)} dir={remote} busy={locked} transfer={(entry) => transfer(entry, false)} manage={(action, entry) => openAction(true, action, entry)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
           <button type="button" className={"icon" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
           <button type="button" className="icon" title="收起文件面板" aria-label="收起文件面板" onClick={() => setMode("collapsed")}><Minus size={16} /></button>
           <button type="button" className="icon" title={mode === "full" ? "还原文件面板" : "放大文件面板"} aria-label={mode === "full" ? "还原文件面板" : "放大文件面板"} onClick={() => setMode(mode === "full" ? "split" : "full")}>
@@ -136,5 +213,32 @@ export function FileDock({ mode, setMode, session, cwd }: {
         {job && <><progress aria-label="传输进度" max={100} value={progressValue} /><span className="mono">{Math.round(progressValue)}%</span></>}
       </footer>
     </>}
+    {conflict && <Modal title="目标文件已存在" dismiss={() => setConflict(undefined)}>
+      <div className="dialog-content"><p>覆盖「{conflict.name}」？传输完成后会替换目标文件。</p></div>
+      <footer className="dialog-actions">
+        <button className="pill" onClick={() => setConflict(undefined)}>跳过</button>
+        <button className="pill danger" onClick={() => { setConflict(undefined); void operate(conflict, true); }}>覆盖</button>
+      </footer>
+    </Modal>}
+    {manage && <Modal title={manage.action === "create" ? "新建目录" : manage.action === "rename" ? "重命名" : "删除文件"}
+      dismiss={() => { if (!changing) setManage(undefined); }}>
+      <form onSubmit={finishChange}>
+        <div className="dialog-content">
+          {manage.action === "delete"
+            ? <p>删除「{manage.entry?.name}」？目录必须为空。</p>
+            : <label className="file-name-input">名称<input name="name" defaultValue={manage.entry?.name} required autoFocus /></label>}
+          {actionError && <p className="inline-error" role="alert">{actionError}</p>}
+        </div>
+        <footer className="dialog-actions">
+          <button type="button" className="pill" disabled={changing} onClick={() => setManage(undefined)}>取消</button>
+          <button className={manage.action === "delete" ? "pill danger" : "pill primary"} disabled={changing}>{changing ? "正在处理…" : "确认"}</button>
+        </footer>
+      </form>
+    </Modal>}
+    {edit && <FileEditor file={edit} dismiss={() => setEdit(undefined)} saved={() => {
+      setEdit(undefined);
+      remote.refresh();
+      setResult({ text: "已保存 " + edit.name });
+    }} />}
   </section>;
 }

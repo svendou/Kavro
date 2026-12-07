@@ -3,5 +3,5 @@
   "identifier": "main",
   "description": "Kavro primary desktop window",
   "windows": ["main"],
-  "permissions": []
+  "permissions": ["opener:allow-default-urls"]
 }

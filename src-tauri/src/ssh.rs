@@ -61,6 +61,7 @@ impl client::Handler for CheckKey {
 pub struct Remote {
     pub handle: client::Handle<CheckKey>,
     sftp: OnceCell<SftpSession>,
+    bash: OnceCell<bool>,
     last_sample: Mutex<Option<Sample>>,
 }
 
@@ -178,10 +179,29 @@ impl Remote {
             Self {
                 handle,
                 sftp: OnceCell::new(),
+                bash: OnceCell::new(),
                 last_sample: Mutex::new(None),
             },
             warning,
         )))
+    }
+
+    pub async fn uses_bash(&self) -> bool {
+        *self
+            .bash
+            .get_or_init(|| async {
+                tokio::time::timeout(Duration::from_secs(2), self.exec("echo \"$SHELL\""))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .is_some_and(|shell| {
+                        shell
+                            .lines()
+                            .last()
+                            .is_some_and(|line| line.ends_with("/bash"))
+                    })
+            })
+            .await
     }
 
     pub async fn sftp(&self) -> Reply<&SftpSession> {
@@ -208,7 +228,7 @@ impl Remote {
             .await
     }
 
-    async fn exec(&self, command: &str) -> Reply<String> {
+    pub async fn exec(&self, command: &str) -> Reply<String> {
         let run = async {
             let mut channel = self
                 .handle

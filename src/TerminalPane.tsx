@@ -1,8 +1,11 @@
-
 import { useEffect, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request } from "./data";
@@ -17,10 +20,29 @@ type Props = {
   askCredential: (host: Host, reason: string | null, paneId: string) => Promise<Auth | undefined>;
   onFocus: (id: string) => void;
   notify: (text: string) => void;
+  reconnect?: () => void;
+  tool?: { action: "search" | "clear"; sequence: string };
 };
 
-export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onFocus, notify }: Props) {
+export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onFocus, notify, reconnect, tool }: Props) {
   const holder = useRef<HTMLDivElement>(null);
+  const term = useRef<Terminal | null>(null);
+  const finder = useRef<SearchAddon | null>(null);
+  const findInput = useRef<HTMLInputElement>(null);
+  const [find, setFind] = useState(false);
+  const [query, setQuery] = useState("");
+  const [matched, setMatched] = useState<boolean>();
+  const [closed, setClosed] = useState(false);
+  useEffect(() => {
+    if (tool?.action === "search") {
+      setFind(true);
+      findInput.current?.focus();
+    } else if (tool?.action === "clear") {
+      term.current?.clear();
+      term.current?.focus();
+    }
+  }, [tool]);
+  useEffect(() => { if (find) findInput.current?.focus(); }, [find]);
   const [status, setStatus] = useState("正在启动终端…");
   useEffect(() => {
     const element = holder.current;
@@ -49,8 +71,32 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.loadAddon(new Unicode11Addon());
+    term.current = terminal;
+    const search = new SearchAddon();
+    finder.current = search;
+    terminal.loadAddon(search);
+    terminal.loadAddon(new WebLinksAddon((event, uri) => {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(uri)) void openUrl(uri).catch((error) => notify(message(error)));
+    }));
+    terminal.attachCustomKeyEventHandler((event) => {
+      if (event.type === "keydown" && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        setFind(true);
+        findInput.current?.focus();
+        return false;
+      }
+      return true;
+    });
     terminal.unicode.activeVersion = "11";
     terminal.open(element);
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      terminal.loadAddon(webgl);
+    } catch {
+      // The DOM renderer remains available on software-only WebViews.
+    }
     fit.fit();
 
     const cwd = terminal.parser.registerOscHandler(7, (data) => {
@@ -89,6 +135,7 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
         if (event.type === "output") terminal.write(Uint8Array.from(event.bytes));
         else {
           ended = true;
+          setClosed(true);
           terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
           onStatus(pane.id, false);
           void request("close_terminal", { id: pane.id });
@@ -112,14 +159,14 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
             if (!mounted) return;
             if (response.type === "unverified") {
               if (!await trust(host, response.fingerprint, pane.id)) {
-                if (mounted) { setStatus("连接已取消"); onStatus(pane.id, false); }
+                if (mounted) { setStatus("连接已取消"); setClosed(true); onStatus(pane.id, false); }
                 return;
               }
               host.fingerprint = response.fingerprint;
             } else {
               const auth = await askCredential(host, response.reason, pane.id);
               if (!auth) {
-                if (mounted) { setStatus("连接已取消"); onStatus(pane.id, false); }
+                if (mounted) { setStatus("连接已取消"); setClosed(true); onStatus(pane.id, false); }
                 return;
               }
               Object.assign(host, auth);
@@ -140,7 +187,7 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
         if (!ended) onStatus(pane.id, true);
         if (element?.offsetWidth) terminal.focus();
       } catch (error) {
-        if (mounted) { setStatus(message(error)); onStatus(pane.id, false); }
+        if (mounted) { setStatus(message(error)); setClosed(true); onStatus(pane.id, false); }
       } finally {
         if (pane.host) delete pane.host.secret;
       }
@@ -153,16 +200,41 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
       stdin.dispose();
       cwd.dispose();
       terminal.dispose();
+      term.current = null;
+      finder.current = null;
       if (opened) void request("close_terminal", { id: pane.id });
     };
   }, [pane, onPath, onStatus, trust, askCredential, notify]);
 
+  function search(value: string, backwards = false) {
+    if (!value) {
+      finder.current?.clearDecorations();
+      setMatched(undefined);
+      return;
+    }
+    setMatched(backwards ? finder.current?.findPrevious(value) : finder.current?.findNext(value));
+  }
+  function hideSearch() {
+    setFind(false);
+    finder.current?.clearDecorations();
+    term.current?.focus();
+  }
   return (
     <div className="terminal-pane" onFocusCapture={() => onFocus(pane.id)} onPointerDown={() => onFocus(pane.id)}>
       <div ref={holder} className="terminal-canvas" aria-label="终端" />
-      {status && <div className="terminal-status" role="status">
+      {find && <form className="terminal-find" onSubmit={(event) => { event.preventDefault(); search(query); }}
+        onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); hideSearch(); } }}>
+        <input ref={findInput} aria-label="查找终端内容" placeholder="查找终端内容" value={query}
+          onChange={(event) => { setQuery(event.target.value); search(event.target.value); }} />
+        {matched === false && <span role="status">无匹配</span>}
+        <button type="button" className="icon" aria-label="查找上一处" onClick={() => search(query, true)}>↑</button>
+        <button className="icon" aria-label="查找下一处">↓</button>
+        <button type="button" className="icon" aria-label="关闭查找" onClick={hideSearch}>×</button>
+      </form>}
+      {(status || (closed && reconnect)) && <div className="terminal-status" role="status">
         {status.startsWith("正在") ? <LoaderCircle className="spin" size={17} /> : <TerminalSquare size={17} />}
-        <span>{status}</span>
+        <span>{status || "SSH 会话已断开"}</span>
+        {closed && reconnect && <button className="pill primary" onClick={reconnect}>重新连接</button>}
       </div>}
     </div>
   );

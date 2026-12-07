@@ -1,49 +1,102 @@
-
-import { useEffect, useState } from "react";
-import { Activity, Box, Cpu, HardDrive, Layers, MemoryStick, Network, RefreshCw, Server } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { Activity, Box, HardDrive, Layers, Network, RefreshCw, Server } from "lucide-react";
 import { bytes, message, request } from "./data";
 import { ActionMenu, Modal } from "./ui";
+import { DockerRun, readLaunchTemplates } from "./DockerRun";
+import type { LaunchForm, LaunchTarget } from "./DockerRun";
 
 type Metrics = {
   cpu: number | null; rxRate: number | null; txRate: number | null;
   memoryUsed: number; memoryTotal: number; diskUsed: number; diskTotal: number;
 };
 
+function Gauge({ label, value, detail, tint }: { label: string; value: number | null | undefined; detail?: string; tint: string }) {
+  const gradient = useId();
+  const fill = Math.max(0, Math.min(100, value ?? 0));
+  return <div className="metric metric-arc">
+    <span>{label}</span>
+    <div className="dial">
+      <svg viewBox="0 0 96 71" aria-hidden="true">
+        <defs><linearGradient id={gradient} x2="1" y2="1"><stop stopColor={tint} /><stop offset="1" stopColor="#38bdf8" /></linearGradient></defs>
+        <path d="M24 64 A34 34 0 1 1 72 64" pathLength="100" fill="none" stroke="var(--track)" strokeWidth="5" strokeLinecap="round" />
+        {fill > 0 && <path d="M24 64 A34 34 0 1 1 72 64" pathLength="100" fill="none"
+          stroke={`url(#${gradient})`} strokeWidth="5" strokeLinecap="round" strokeDasharray={`${fill} 100`} />}
+      </svg>
+      <strong>{value == null ? "—" : Math.round(value) + "%"}</strong>
+    </div>
+    {detail && <span className="mono">{detail}</span>}
+  </div>;
+}
+
+type NetworkPoint = { rx: number; tx: number };
+function NetworkChart({ points }: { points: NetworkPoint[] }) {
+  const rxGradient = useId();
+  const txGradient = useId();
+  const height = 53;
+  const maximum = Math.max(1, ...points.flatMap(({ rx, tx }) => [rx, tx]));
+  function curve(key: "rx" | "tx") {
+    const coords = points.map((point, index) => ({
+      x: 234 - (points.length - 1 - index) * 10,
+      y: height - 4 - (point[key] / maximum) * 43,
+    }));
+    return coords.reduce((path, current, index) => {
+      if (!index) return `M ${current.x} ${current.y}`;
+      const prior = coords[index - 1];
+      const mid = (prior.x + current.x) / 2;
+      return path + ` C ${mid} ${prior.y}, ${mid} ${current.y}, ${current.x} ${current.y}`;
+    }, "");
+  }
+  return <svg className="net-chart" viewBox={`0 0 234 ${height}`} preserveAspectRatio="none" role="img" aria-label="最近 24 次网络收发速率">
+    <defs>{[[rxGradient, "#2dd4bf"], [txGradient, "#818cf8"]].map(([key, color]) => <linearGradient key={key} id={key} x2="0" y2="1">
+      <stop stopColor={color} stopOpacity=".35" /><stop offset="1" stopColor={color} stopOpacity="0" />
+    </linearGradient>)}</defs>
+    <path d="M0 49 H234 M0 25 H234" stroke="var(--edge)" vectorEffect="non-scaling-stroke" />
+    {points.length > 1 && ([[curve("rx"), rxGradient, "#2dd4bf"], [curve("tx"), txGradient, "#818cf8"]] as const).map(([path, gradient, color]) =>
+      <g key={gradient}><path d={path + ` L234 ${height} H${234 - (points.length - 1) * 10} Z`} fill={`url(#${gradient})`} />
+        <path d={path} fill="none" stroke={color} vectorEffect="non-scaling-stroke" strokeWidth="1.5" /></g>)}
+  </svg>;
+}
+
 export function Telemetry({ session }: { session: string | null }) {
-  const [result, setResult] = useState<{ session: string; metrics?: Metrics; error?: string }>();
+  const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; error?: string }>();
   useEffect(() => {
     if (!session) return;
+    const id = session;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    let wait = 400;
+    let points: NetworkPoint[] = [];
     async function sample() {
-      if (!session) return;
       try {
-        const metrics = await request<Metrics>("host_metrics", { id: session });
-        if (active) setResult({ session, metrics });
+        const metrics = await request<Metrics>("host_metrics", { id });
+        if (metrics.rxRate != null && metrics.txRate != null) {
+          points = [...points, { rx: metrics.rxRate, tx: metrics.txRate }].slice(-24);
+        }
+        if (active) setResult({ session: id, metrics, points });
       } catch (error) {
-        if (active) setResult({ session, error: message(error) });
+        if (active) setResult({ session: id, points, error: message(error) });
       }
-      if (active) timer = setTimeout(sample, 3000);
+      if (active) timer = setTimeout(sample, wait);
+      wait = 3000;
     }
     void sample();
     return () => { active = false; clearTimeout(timer); };
   }, [session]);
-  const { metrics, error } = result && result.session === session ? result : {};
+  const { metrics, error, points = [] } = result && result.session === session ? result : {};
   const ram = metrics?.memoryTotal ? metrics.memoryUsed / metrics.memoryTotal * 100 : null;
+  const gib = (value: number) => Number((value / 1024 ** 3).toFixed(1));
+  const ramDetail = metrics ? `${gib(metrics.memoryUsed)} / ${gib(metrics.memoryTotal)} GiB` : undefined;
   const disk = metrics?.diskTotal ? metrics.diskUsed / metrics.diskTotal * 100 : null;
   return <section className="island telemetry">
-    <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : "离线"}</span></header>
+    <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span></header>
     <div className="metrics">
-      <div className="metric-pair">
-        {[{ label: "CPU", icon: Cpu, value: metrics?.cpu }, { label: "内存", icon: MemoryStick, value: ram }].map(({ label, icon: Icon, value }) =>
-          <div className="metric" key={label}><span><Icon size={14} />{label}</span><div className="gauge" style={{ "--fill": `${Math.min(100, value ?? 0)}%` } as React.CSSProperties}><strong>{value == null ? "—" : Math.round(value) + "%"}</strong></div></div>
-        )}
+      <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} tint="#2dd4bf" /><Gauge label="内存" value={ram} detail={ramDetail} tint="#818cf8" /></div>
+      <div className="network-panel">
+        <div className="metric-line"><Network size={15} /><span>网络</span><span className="mono" title="接收 / 发送">{metrics?.rxRate != null ? `${bytes(metrics.rxRate)}/s ↓ ${bytes(metrics.txRate ?? 0)}/s ↑` : "—"}</span></div>
+        <NetworkChart points={points} />
       </div>
-      <div className="metric-line"><Network size={15} /><span>网络</span><span className="mono" title="接收 / 发送">{metrics?.rxRate != null ? `${bytes(metrics.rxRate)}/s ↓ ${bytes(metrics.txRate ?? 0)}/s ↑` : "—"}</span></div>
-      <div className="disk">
-        <div className="metric-line"><HardDrive size={15} /><span>根分区</span><span className="mono">{disk != null ? `${Math.round(disk)}%` : "—"}</span></div>
-        <progress aria-label="根分区用量" max={100} value={disk ?? 0} />
-      </div>
+      <div className="disk"><div className="metric-line"><HardDrive size={15} /><span>根分区</span><span className="mono">{disk != null ? `${Math.round(disk)}%` : "—"}</span></div>
+        <progress aria-label="根分区用量" max={100} value={disk ?? 0} /></div>
       {error && <p className="inline-error">{error}</p>}
       {!session && <p className="muted metric-note">连接 Linux 主机后显示实时指标</p>}
     </div>
@@ -55,7 +108,7 @@ const containerActions = [
   ["shell", "进入命令行"], ["logs", "查看最近日志"], ["inspect", "查看详情"], ["start", "启动"],
   ["stop", "停止"], ["restart", "重启"], ["remove", "删除容器"],
 ];
-const imageActions = [["image-inspect", "查看详情"], ["image-history", "查看镜像历史"], ["image-remove", "删除镜像"]];
+const imageActions = [["run", "配置并启动容器"], ["image-inspect", "查看详情"], ["image-history", "查看镜像历史"], ["image-remove", "删除镜像"]];
 
 export function Docker({ session, compact, openContainer, showOutput, notify }: {
   session: string | null; compact?: boolean;
@@ -64,6 +117,14 @@ export function Docker({ session, compact, openContainer, showOutput, notify }: 
   notify: (text: string) => void;
 }) {
   const [images, setImages] = useState(false);
+  const [launch, setLaunch] = useState<LaunchTarget>();
+  const [templates, setTemplates] = useState(readLaunchTemplates);
+  function saveTemplate(value: LaunchForm) {
+    if (!launch) return;
+    const next = { ...readLaunchTemplates(), [launch.templateKey]: value };
+    localStorage.setItem("kavro-docker-launch", JSON.stringify(next));
+    setTemplates(next);
+  }
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<{ session: string; images: boolean; items: DockerItem[]; error?: string }>();
   const [pending, setPending] = useState(false);
@@ -100,6 +161,10 @@ export function Docker({ session, compact, openContainer, showOutput, notify }: 
   async function action(key: string, label: string, item?: DockerItem) {
     if (!session || acting) return;
     const name = item?.Names || (item?.Repository ? item.Repository + ":" + (item.Tag ?? "<none>") : item?.ID) || "悬空镜像";
+    if (key === "run" && item) {
+      setLaunch({ session, id: item.ID, label: item.Repository && item.Repository !== "<none>" ? name : item.ID, templateKey: item.Repository && item.Repository !== "<none>" ? name : item.ID });
+      return;
+    }
     if (key === "shell" && item) { openContainer(item.ID, name); return; }
     const object = item?.ID ?? "";
     if (!["remove", "image-remove", "prune", "stop", "restart"].includes(key)) {
@@ -147,7 +212,7 @@ export function Docker({ session, compact, openContainer, showOutput, notify }: 
         const name = item.Names ?? `${item.Repository ?? "<none>"}:${item.Tag ?? "<none>"}`;
         return <div className="docker-row" key={item.ID + name} onDoubleClick={() => { if (compact && item.State === "running") openContainer(item.ID, name); }}>
           <span className={item.State === "running" ? "docker-symbol running" : "docker-symbol"}>{images ? <Layers size={16} /> : <Box size={16} />}</span>
-          <div className="docker-name"><strong title={name}>{name}</strong><span className="muted mono">{item.Status || item.Size || item.ID.slice(0, 12)}</span></div>
+          <div className="docker-name"><strong title={name}>{name}{images && (templates[name] || templates[item.ID]) && <small className="template-badge">预设</small>}</strong><span className="muted mono">{item.Status || item.Size || item.ID.slice(0, 12)}</span></div>
           <ActionMenu label={name + " 操作"} disabled={acting}
             items={(images ? imageActions : containerActions).map(([key, label]) => ({
               label, danger: key.endsWith("remove"),
@@ -158,6 +223,12 @@ export function Docker({ session, compact, openContainer, showOutput, notify }: 
         </div>;
       })}
     </div>
+    {launch && launch.session === session && <DockerRun target={launch} template={templates[launch.templateKey]}
+      saveTemplate={saveTemplate} close={() => setLaunch(undefined)} launched={() => {
+        setLaunch(undefined);
+        setRevision((value) => value + 1);
+        notify("容器已启动");
+      }} />}
     {selected && <Modal title={selected.label} dismiss={() => setConfirmation(undefined)}>
       <div className="dialog-content">
         <p>{selected.label}「{selected.name}」？</p>

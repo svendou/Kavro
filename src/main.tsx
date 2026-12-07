@@ -1,7 +1,6 @@
-
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
-import { Activity, Box, ChevronDown, ChevronRight, CircleHelp, Folder, FolderOpen, Laptop, PanelLeft, Plus, Search, Server, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, X } from "lucide-react";
+import type { CSSProperties, FormEvent } from "react";
+import { Activity, Box, Brush, ChevronDown, ChevronRight, CircleHelp, Folder, FolderOpen, Laptop, PanelLeft, Plus, Search, Server, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -10,6 +9,7 @@ import { TerminalPane } from "./TerminalPane";
 import { id, message, readHosts, request } from "./data";
 import type { Auth, Connection, Host, WorkspaceTab } from "./data";
 import { ActionMenu, IconButton, Modal } from "./ui";
+import { Resizer } from "./Resizer";
 import "./style.css";
 
 const localTab = (): WorkspaceTab => {
@@ -139,12 +139,29 @@ function CredentialPrompt({ prompt, done }: { prompt: Extract<Prompt, { kind: "c
   </Modal>;
 }
 
+function readLayout() {
+  const defaults = { left: 235, right: 290, dock: 315 };
+  try {
+    const stored = JSON.parse(localStorage.getItem("kavro-layout") ?? "{}");
+    return {
+      left: Number.isFinite(stored.left) ? Math.min(380, Math.max(175, stored.left)) : defaults.left,
+      right: Number.isFinite(stored.right) ? Math.min(420, Math.max(220, stored.right)) : defaults.right,
+      dock: Number.isFinite(stored.dock) ? Math.min(600, Math.max(170, stored.dock)) : defaults.dock,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 function App() {
   const [hosts, setHosts] = useState(readHosts);
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() => [localTab()]);
   const [active, setActive] = useState(() => tabs[0].id);
   const [page, setPage] = useState<"terminal" | "docker">("terminal");
   const [dock, setDock] = useState<DockMode>("split");
+  const [layout, setLayout] = useState(readLayout);
+  const [tool, setTool] = useState<{ pane: string; action: "search" | "clear"; sequence: string }>();
+  useEffect(() => { localStorage.setItem("kavro-layout", JSON.stringify(layout)); }, [layout]);
   const [showAssets, setShowAssets] = useState(() => window.innerWidth >= 1020);
   const [showMetrics, setShowMetrics] = useState(() => window.innerWidth >= 1150);
   const [paths, setPaths] = useState<Record<string, string>>({});
@@ -241,15 +258,32 @@ function App() {
     setPage("terminal");
     if (dock === "full") setDock("split");
   }
+  function reconnect(entry: WorkspaceTab, host = hosts.find((item) => item.id === entry.host?.id) ?? entry.host, paneId?: string) {
+    if (!host || entry.container) return;
+    const source = entry.panes.find((pane) => online[pane.id] && pane.id !== paneId);
+    const fresh = id();
+    const oldIds = source && paneId ? [paneId] : entry.panes.map((pane) => pane.id);
+    abandonPrompts(oldIds);
+    const panes = source && paneId
+      ? entry.panes.map((pane) => pane.id === paneId ? { id: fresh, source: source.id } : pane)
+      : [{ id: fresh, host }];
+    setTabs((current) => current.map((tab) => tab.id === entry.id ? { ...tab, host, name: host.name, panes, focusedPaneId: fresh } : tab));
+    pickTab(entry.id);
+  }
   function pickHost(host: Host) {
-    const existing = tabs.find((entry) => entry.host?.id === host.id && !entry.container &&
-      entry.host.hostname === host.hostname && entry.host.port === host.port && entry.host.username === host.username &&
+    const candidates = tabs.filter((entry) => entry.host?.id === host.id && !entry.container);
+    const existing = candidates.find((entry) =>
+      entry.host?.hostname === host.hostname && entry.host.port === host.port && entry.host.username === host.username &&
       entry.host.keyFile === host.keyFile && entry.panes.some((pane) => online[pane.id] !== false));
     if (existing) {
       pickTab(existing.id);
       const pane = existing.panes.find((pane) => online[pane.id]);
       if (!online[existing.focusedPaneId] && pane) onFocus(pane.id);
-    } else openSSH(host);
+    } else {
+      const ended = candidates.find((entry) => entry.panes.every((pane) => online[pane.id] === false));
+      if (ended) reconnect(ended, host);
+      else openSSH(host);
+    }
   }
   function closeTab(key: string) {
     const index = tabs.findIndex((value) => value.id === key);
@@ -295,27 +329,32 @@ function App() {
           <IconButton label="主机监控" active={showMetrics} onClick={() => setShowMetrics((value) => !value)}><Activity size={20} /></IconButton></div>
         <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={20} /></IconButton>
       </nav>
-      <div className={`desk ${showAssets ? "with-assets" : ""} ${showMetrics ? "with-inspector" : ""}`}>
+      <div className={`desk ${showAssets ? "with-assets" : ""} ${showMetrics ? "with-inspector" : ""}`}
+        style={{ "--left-width": layout.left + "px", "--right-width": layout.right + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
         {showAssets && <Assets hosts={hosts} selected={tab?.host?.id} connected={connected} onPick={pickHost} edit={setHostDialog}
           clone={(host) => saveHost({ ...host, id: id(), name: host.name + " 副本" })} remove={setRemoval} forget={(host) => void forgetHost(host)}
           add={() => setHostDialog(null)} local={() => activate(localTab())} collapse={() => setShowAssets(false)} />}
+        {showAssets && <Resizer label="调节服务器资产宽度" axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
           <div className="terminal-space" hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区">
               <header className="terminal-tabs">
                 <div role="tablist" aria-label="终端会话" className="tab-list">
-                  {tabs.map((entry) => <div className={entry.id === active ? "tab active" : "tab"} key={entry.id}>
-                    <button role="tab" aria-selected={entry.id === active} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <Box size={15} /> : entry.host ? <Server size={15} /> : <Laptop size={15} />}<span>{entry.name}</span>{entry.host && <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
+                  {tabs.map((entry) => <div className={entry.id === active ? (page === "terminal" ? "tab active" : "tab related") : "tab"} key={entry.id}>
+                    <button role="tab" aria-selected={entry.id === active && page === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <Box size={15} /> : entry.host ? <Server size={15} /> : <Laptop size={15} />}<span>{entry.name}</span>{entry.host && <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
                       aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} />}</button>
                     <IconButton label={`关闭 ${entry.name}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
                   </div>)}
                 </div>
+                {page === "docker" && <div className="tab active docker-active" role="tab" aria-selected="true"><Box size={15} />当前主机 Docker</div>}
                 <IconButton label="新建本地终端" onClick={() => activate(localTab())}><Plus size={17} /></IconButton>
               </header>
               <div className="terminal-toolbar" hidden={page !== "terminal"}>
                 <div className="breadcrumb"><span>{tab?.host?.group ?? "本机"}</span><ChevronRight size={13} /><strong>{tab?.name ?? "终端"}</strong>
                   {session && paths[session] && <><ChevronRight size={13} /><span className="mono">{paths[session]}</span></>}</div>
                 <div className="panel-actions">
+                  <IconButton label="查找终端内容" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() }); }}><Search size={15} /></IconButton>
+                  <IconButton label="清空终端显示" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "clear", sequence: id() }); }}><Brush size={15} /></IconButton>
                   <IconButton label="左右分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("row")}><SplitSquareHorizontal size={16} /></IconButton>
                   <IconButton label="上下分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("column")}><SplitSquareVertical size={16} /></IconButton>
                 </div>
@@ -325,15 +364,19 @@ function App() {
                 {tabs.map((entry) => <div key={entry.id} hidden={entry.id !== active} className={"pane-set " + entry.direction}>
                   {entry.panes.map((pane, index) => <div className={"pane-slot" + (entry.focusedPaneId === pane.id ? " focused" : "")} key={pane.id}>
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
-                    <TerminalPane pane={pane} onPath={onPath} onStatus={onStatus} onFocus={onFocus} trust={trust} askCredential={askCredential} notify={notify} />
+                    <TerminalPane pane={pane} onPath={onPath} onStatus={onStatus} onFocus={onFocus} trust={trust} askCredential={askCredential} notify={notify}
+                      tool={tool?.pane === pane.id ? tool : undefined}
+                      reconnect={entry.host && !entry.container ? () => reconnect(entry, undefined, pane.id) : undefined} />
                   </div>)}
                 </div>)}
               </div>
               {page === "docker" && <Docker session={session} openContainer={openContainer} showOutput={showOutput} notify={notify} />}
             </section>
           </div>
+          {dock === "split" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={170} max={600} reverse onChange={(dock) => setLayout((current) => ({ ...current, dock }))} />}
           <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setDock} session={session} cwd={session ? paths[session] : undefined} /></div>
         </main>
+        {showMetrics && <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />}
         {showMetrics && <aside className="inspector"><Telemetry session={session} /><Docker session={session} compact openContainer={openContainer} showOutput={showOutput} notify={notify} /></aside>}
       </div>
     </div>
@@ -353,7 +396,7 @@ function App() {
     {prompt?.kind === "credential" && <CredentialPrompt key={prompt.paneId} prompt={prompt} done={finishPrompt} />}
     {notice && <div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={() => setNotice("")}><X size={15} /></IconButton></div>}
     {output && <Modal title={output.title} dismiss={() => setOutput(undefined)}><pre className="command-output">{output.content}</pre></Modal>}
-    {help && <Modal title="关于 Kavro" dismiss={() => setHelp(false)}><div className="dialog-content"><p>Kavro v0.1.5</p><p>本地终端与 SSH 工作台，提供 SFTP 文件传输、Linux 主机监控和 Docker 管理。</p></div></Modal>}
+    {help && <Modal title="关于 Kavro" dismiss={() => setHelp(false)}><div className="dialog-content"><p>Kavro v0.1.6</p><p>本地终端与 SSH 工作台，提供 SFTP 文件传输、Linux 主机监控和 Docker 管理。</p></div></Modal>}
   </div>;
 }
 

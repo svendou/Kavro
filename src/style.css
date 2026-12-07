@@ -147,9 +147,6 @@ progress::-moz-progress-bar { background: var(--brand); }
 .metric-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
 .metric { min-width: 0; padding: 7px 4px 5px; border-radius: 8px; background: #151b26; border: 1px solid var(--edge); text-align: center; }
 .metric > span { display: flex; justify-content: center; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
-.gauge { position: relative; height: 55px; width: 62px; margin: 3px auto 0; display: grid; place-items: center; isolation: isolate; }
-.gauge::before { content: ""; position: absolute; width: 54px; height: 54px; border-radius: 50%; background: conic-gradient(var(--accent) var(--fill), var(--track) var(--fill)); mask: radial-gradient(transparent 61%, #000 64%); z-index: -1; }
-.gauge strong { font-size: 14px; font-variant-numeric: tabular-nums; }
 .metric-line { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
 .metric-line span:last-child { margin-left: auto; color: var(--text); overflow-wrap: anywhere; }
 .metric-note { font-size: 11px; line-height: 1.4; }
@@ -234,3 +231,63 @@ progress::-moz-progress-bar { background: var(--brand); }
 .file-actions { flex: none; gap: 2px; }
 .file-dock.collapsed .panel-header { border-bottom: 0; }
 .terminal-island > .docker { border: 0; border-radius: 0; }
+
+/* Workbench separators and file tables */
+.desk.with-assets { grid-template-columns: min(var(--left-width), 31%) 4px minmax(0, 1fr); column-gap: 3px; }
+.desk.with-inspector { grid-template-columns: minmax(0, 1fr) 4px min(var(--right-width), 31%); column-gap: 3px; }
+.desk.with-assets.with-inspector { grid-template-columns: min(var(--left-width), 27%) 4px minmax(0, 1fr) 4px min(var(--right-width), 30%); }
+.resizer { background: transparent; border-radius: 3px; touch-action: none; }
+.resizer:hover, .resizer:focus-visible, .resizer:active { background: var(--blue); }
+.resizer.x { cursor: col-resize; width: 4px; }
+.resizer.y { cursor: row-resize; flex: 0 0 4px; }
+.workbench { gap: 3px; }
+.dock-space.split { flex: 0 0 min(var(--dock-height), 61%); min-height: 170px; }
+.tab.related { background: #202839; }
+.docker-active { gap: 6px; white-space: nowrap; margin-left: auto; padding-inline: 8px; }
+.file-browser { container-type: inline-size; }
+.file-columns, .file-row { grid-template-columns: minmax(0, 1fr) 48px 105px 24px 25px; }
+.file-columns > :nth-child(2), .file-bytes { text-align: right; }
+.file-sort { border: 0; padding: 2px; background: transparent; text-align: left; min-width: 0; color: var(--muted); white-space: nowrap; }
+.file-sort:hover { color: var(--text); }
+.file-sort svg { margin-left: 2px; }
+.file-modified { min-width: 0; color: var(--muted); font-size: 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file-name .file-config { color: #a5b4fc; }
+.file-row > .menu-trigger { width: 24px; height: 24px; }
+.file-row:focus-within, .file-row:hover { background: #202939; }
+@container (max-width: 260px) {
+  .file-columns, .file-row { grid-template-columns: minmax(0, 1fr) 42px 74px 23px 23px; padding-inline: 4px; gap: 2px; }
+  .file-toolbar > .icon { width: 20px; }
+  .file-actions .icon { width: 22px; }
+}
+@container (max-width: 210px) {
+  .file-columns, .file-row { grid-template-columns: minmax(0, 1fr) 42px 23px 23px; }
+  .file-modified { display: none; }
+  .file-toolbar { flex-wrap: wrap; }
+  .file-toolbar > input { min-width: 78px; }
+}
+.file-name-input { display: grid; gap: 5px; }
+.file-name-input input, .launch-form input:not([type=checkbox]), .launch-form select, .launch-form textarea, .terminal-find input {
+  border: 1px solid #435168; border-radius: 6px; padding: 5px 7px; color: var(--text); background: var(--recess); min-width: 0;
+}
+.editor-shell { padding: 10px 12px; display: grid; gap: 8px; }
+.editor-shell .editor-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-editor .cm-editor { height: min(52vh, 410px); min-height: 130px; border: 1px solid var(--edge); border-radius: 6px; }
+.terminal-find { position: absolute; top: 7px; right: 7px; z-index: 3; display: flex; align-items: center; gap: 3px; padding: 4px; border-radius: 7px; border: 1px solid #435168; background: var(--panel); }
+.terminal-find input { width: min(150px, 30vw); }
+.terminal-find span { color: var(--amber); font-size: 11px; }
+.metric-arc { display: flex; flex-direction: column; align-items: center; gap: 2px; justify-content: flex-start; }
+.dial { position: relative; width: min(94px, 100%); aspect-ratio: 96/71; }
+.dial svg { display: block; width: 100%; height: 100%; }
+.dial strong { position: absolute; inset: 0; display: grid; place-items: center; font-variant-numeric: tabular-nums; font-size: 15px; }
+.net-chart { display: block; width: 100%; height: 49px; margin-top: 4px; }
+.network-panel { padding: 5px 6px; border: 1px solid var(--edge); border-radius: 7px; }
+.telemetry { flex: 0 1 auto; overflow: auto; }
+.launch-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 7px; }
+.launch-head label { display: grid; gap: 4px; color: var(--muted); }
+.launch-head textarea { resize: vertical; font-family: "Cascadia Mono", Consolas, monospace; }
+.launch-preview pre { margin: 3px 0 0; padding: 6px; color: var(--accent); background: var(--recess); white-space: pre-wrap; overflow-wrap: anywhere; }
+.template-badge { display: inline-block; margin-inline-start: 6px; color: var(--blue); font-weight: 500; }
+@media (max-width: 790px) {
+  .desk.with-assets, .desk.with-inspector, .desk.with-assets.with-inspector { grid-template-columns: minmax(0, 1fr); }
+  .resizer.x { display: none; }
+}

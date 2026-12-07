@@ -164,6 +164,21 @@ async fn wait_for_ssh_reply(
     Err(rejection.to_owned())
 }
 
+const BASH_CWD_SETUP: &str = r#"
+kavro_report_cwd() {
+  local LC_ALL=C path=$PWD escaped= char hex index
+  for ((index=0; index < ${#path}; index++)); do
+    char=${path:index:1}
+    case "$char" in
+      [a-zA-Z0-9._~/-]) escaped+=$char ;;
+      *) printf -v hex '%%%02X' "'$char"; escaped+=$hex ;;
+    esac
+  done
+  printf '\033]7;file://localhost%s\007' "$escaped"
+}
+kavro_report_cwd
+"#;
+
 pub async fn open_ssh(
     id: &str,
     cols: u16,
@@ -197,6 +212,15 @@ pub async fn open_ssh(
             let command = format!("docker exec -it {container} sh -c 'command -v bash >/dev/null && exec bash; exec sh'");
             channel
                 .exec(true, command)
+                .await
+                .map_err(|error| error.to_string())?;
+        } else if remote.uses_bash().await {
+            let setup = crate::docker::quote(BASH_CWD_SETUP);
+            channel
+                .exec(
+                    true,
+                    format!("export PROMPT_COMMAND={setup}; exec bash -il"),
+                )
                 .await
                 .map_err(|error| error.to_string())?;
         } else {

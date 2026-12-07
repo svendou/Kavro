@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod credentials;
+mod docker;
 mod files;
 mod ssh;
 mod terminal;
@@ -130,6 +131,7 @@ async fn transfer_file(
     remote_dir: String,
     name: String,
     upload: bool,
+    overwrite: bool,
     progress: Channel<files::Progress>,
     state: State<'_, Workspace>,
 ) -> Reply<()> {
@@ -139,7 +141,50 @@ async fn transfer_file(
         &remote_dir,
         &name,
         upload,
+        overwrite,
         progress,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn change_file(
+    id: Option<String>,
+    directory: String,
+    change: files::Change,
+    state: State<'_, Workspace>,
+) -> Reply<()> {
+    match id {
+        Some(id) => files::change(Some(state.remote(&id)?.sftp().await?), &directory, change).await,
+        None => files::change(None, &directory, change).await,
+    }
+}
+
+#[tauri::command]
+async fn read_remote_text(
+    id: String,
+    directory: String,
+    name: String,
+    state: State<'_, Workspace>,
+) -> Reply<String> {
+    files::read_remote_text(state.remote(&id)?.sftp().await?, &directory, &name).await
+}
+
+#[tauri::command]
+async fn save_remote_text(
+    id: String,
+    directory: String,
+    name: String,
+    previous: String,
+    text: String,
+    state: State<'_, Workspace>,
+) -> Reply<()> {
+    files::save_remote_text(
+        state.remote(&id)?.sftp().await?,
+        &directory,
+        &name,
+        &previous,
+        &text,
     )
     .await
 }
@@ -156,6 +201,17 @@ async fn docker_list(
     state: State<'_, Workspace>,
 ) -> Reply<Vec<serde_json::Value>> {
     state.remote(&id)?.docker_list(images).await
+}
+
+#[tauri::command]
+async fn docker_run(
+    id: String,
+    image: String,
+    options: docker::RunOptions,
+    state: State<'_, Workspace>,
+) -> Reply<String> {
+    let command = docker::run_command(&image, options)?;
+    state.remote(&id)?.exec(&command).await
 }
 
 #[tauri::command]
@@ -184,6 +240,7 @@ async fn docker_action(
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .manage(Workspace::default())
         .invoke_handler(tauri::generate_handler![
             open_local,
@@ -195,8 +252,12 @@ fn main() {
             close_terminal,
             list_files,
             transfer_file,
+            change_file,
+            read_remote_text,
+            save_remote_text,
             host_metrics,
             docker_list,
+            docker_run,
             docker_image_users,
             docker_action
         ])

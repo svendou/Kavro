@@ -1,17 +1,10 @@
-## Kavro v0.1.5
+## Kavro v0.1.6
 
-- 启用加密 OpenSSH 私钥解锁，支持使用系统凭据库中的私钥口令重连。
-- 单击服务器可连接或返回已有会话。主机行和终端标签显示连接状态。编辑、复制、清除凭据和移除主机位于主机操作菜单。
-- 可选择在成功认证后，把 SSH 密码或私钥口令存入系统凭据库。Linux 使用桌面提供的 Secret Service。
-- 面包屑和 Xftp 跟随当前焦点分屏。切到 Docker 管理时，终端标签和 Xftp 仍可使用。
-- Docker 容器和镜像改用操作菜单。删除镜像前检查引用，强制删除和清理匿名卷需在确认窗口中明确选择。
-- 压缩顶栏，移除底部通栏，将 Xftp 控件移到远端工具栏，并校准工作台状态配色。
-- Windows x64 和 ARM64 的全新安装默认使用 `C:\Program Files\Kavro`。系统级安装需要管理员权限。
+- 断开的 SSH 会话在原标签重连。Docker 视图使用自己的活动标签。
+- 支持默认 Bash 的 SSH 工作目录自动上报。其他 Shell 可通过自身的 OSC 7 上报工作目录。
+- Xftp 支持修改时间排序、新建目录、重命名、删除确认和同名覆盖。1 MiB 以内的 UTF-8 远端文本可在 CodeMirror 中编辑。
+- Linux 主机监控显示 CPU、内存容量、根分区用量和实时网络曲线。
+- 双侧栏与 Xftp 支持拖动、键盘调节和保存尺寸。终端支持查找、清屏、网页链接和可用时的 WebGL 加速。
+- Docker 镜像可填写端口、挂载、环境变量和启动参数后创建容器。启动模板保存常用参数，环境变量下次手动填写。
 
-| 系统 | 安装包 |
-| --- | --- |
-| Windows 10/11 | 按架构选 x64 或 ARM64 的 NSIS `.exe` |
-| macOS 13+ | M 系列与 Intel 共用 `Kavro_0.1.5_macOS_Apple-Silicon_and_Intel.dmg` |
-| Linux x64 | 按发行版选 `.deb`、`.rpm` 或 `.AppImage` |
-
-`SHA256SUMS.txt` 包含六个安装包的校验值。Windows 安装包尚未签名，macOS DMG 尚未公证。
+Windows x64 和 ARM64 的全新安装默认使用 `C:\Program Files\Kavro`。macOS 13+ 的 DMG 同时支持 Apple Silicon 和 Intel。Linux x64 提供 DEB、RPM 和 AppImage。全部安装包附有 SHA-256 校验值。
