@@ -6,8 +6,8 @@ export const palettes = {
   monokai: {
     name: "Monokai",
     terminal: {
-      background: "#272822", foreground: "#f8f8f2", cursor: "#f8f8f0", selectionBackground: "#49483e",
-      black: "#272822", red: "#f92672", green: "#a6e22e", yellow: "#e6db74", blue: "#66d9ef",
+      background: "#19191c", foreground: "#f8f8f2", cursor: "#f8f8f0", selectionBackground: "#49483e",
+      black: "#242424", red: "#f92672", green: "#a6e22e", yellow: "#e6db74", blue: "#66d9ef",
       magenta: "#ae81ff", cyan: "#a1efe4", white: "#f8f8f2", brightBlack: "#75715e",
       brightRed: "#ff6188", brightGreen: "#b7ed59", brightYellow: "#fcf394", brightBlue: "#78dce8",
       brightMagenta: "#c0a0ff", brightCyan: "#a1efe4", brightWhite: "#ffffff",
@@ -26,10 +26,41 @@ export const terminalFonts = {
   system: 'ui-monospace, "SFMono-Regular", Consolas, "Microsoft YaHei UI", monospace',
 } as const;
 export const shortcuts = [
-  { key: "newHost", name: "新建 SSH 连接", default: "Ctrl+Shift+N" },
-  { key: "find", name: "查找终端内容", default: "Ctrl+F" },
-  { key: "commands", name: "显示快捷指令", default: "Ctrl+Shift+K" },
+  { group: "基础", key: "newHost", name: "新建 SSH 连接", default: "Ctrl+Shift+N" },
+  { group: "基础", key: "find", name: "查找终端内容", default: "Ctrl+F" },
+  { group: "基础", key: "commands", name: "显示快捷指令", default: "Ctrl+Shift+K" },
+  { group: "基础", key: "assets", name: "显示或隐藏资产列表", default: "Ctrl+Shift+B" },
+  { group: "基础", key: "refresh", name: "刷新文件目录", default: "F5" },
+  { group: "窗口", key: "fullscreen", name: "切换全屏", default: "F11" },
+  { group: "窗口", key: "home", name: "返回终端工作台", default: "Alt+Home" },
+  { group: "窗口", key: "newWindow", name: "在新窗口连接当前主机", default: "Ctrl+Shift+H" },
+  { group: "分屏", key: "splitRight", name: "左右分屏", default: "Ctrl+Shift+=" },
+  { group: "分屏", key: "splitDown", name: "上下分屏", default: "Ctrl+Shift+-" },
+  { group: "分屏", key: "focusLeft", name: "聚焦左侧分屏", default: "Ctrl+Shift+ArrowLeft" },
+  { group: "分屏", key: "focusRight", name: "聚焦右侧分屏", default: "Ctrl+Shift+ArrowRight" },
+  { group: "分屏", key: "focusUp", name: "聚焦上方分屏", default: "Ctrl+Shift+ArrowUp" },
+  { group: "分屏", key: "focusDown", name: "聚焦下方分屏", default: "Ctrl+Shift+ArrowDown" },
+  { group: "标签", key: "closeTab", name: "关闭当前标签", default: "Ctrl+W" },
+  { group: "标签", key: "newTab", name: "新建当前主机会话", default: "Ctrl+Shift+T" },
+  { group: "标签", key: "moveLeft", name: "标签左移", default: "Alt+ArrowLeft" },
+  { group: "标签", key: "moveRight", name: "标签右移", default: "Alt+ArrowRight" },
+  { group: "标签", key: "closeOthers", name: "关闭其他标签", default: "Alt+O" },
+  { group: "标签", key: "closeAll", name: "关闭全部标签", default: "Alt+C" },
+  { group: "标签", key: "closeLeft", name: "关闭左侧标签", default: "Alt+L" },
+  { group: "标签", key: "closeRight", name: "关闭右侧标签", default: "Alt+R" },
 ] as const;
+
+export type MouseAction = "none" | "menu" | "copy" | "paste";
+export const terminalDefaults = {
+  copyOnSelect: false, autoReconnect: false, enhanced: true, history: true, webgl: true,
+  bell: false, ctrlV: false, scrollback: 5000, preserveClear: false, logDirectory: "",
+  middleClick: "none" as MouseAction, rightClick: "menu" as MouseAction,
+};
+export const sftpDefaults = {
+  follow: true, hidden: true, layout: "side" as "side" | "stack" | "remote",
+  timeout: 60, localPath: "", openFile: "edit" as "edit" | "download",
+  localColumns: ["bytes", "modified"] as string[], remoteColumns: ["bytes", "modified"] as string[],
+};
 export type Shortcut = (typeof shortcuts)[number]["key"];
 export type Preferences = {
   theme: keyof typeof palettes;
@@ -39,13 +70,23 @@ export type Preferences = {
   wheelZoom: boolean;
   suggest: boolean;
   hotkeys: Record<Shortcut, string>;
+  terminal: typeof terminalDefaults;
+  sftp: typeof sftpDefaults;
 };
 export const defaults: Preferences = {
   theme: "monokai", terminalFont: "jetbrains", uiFont: "jetbrains", size: 13,
   wheelZoom: true, suggest: true,
-  hotkeys: { newHost: "Ctrl+Shift+N", find: "Ctrl+F", commands: "Ctrl+Shift+K" },
+  hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, chord])) as Preferences["hotkeys"],
+  terminal: terminalDefaults,
+  sftp: sftpDefaults,
 };
 export const clampSize = (size: number) => Math.min(28, Math.max(10, Math.round(size)));
+function bounded(value: unknown, fallback: number, max: number) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(0, Math.floor(value))) : fallback;
+}
+function readColumns(value: unknown) {
+  return Array.isArray(value) ? value.filter((column) => ["bytes", "modified", "type"].includes(column)) : ["bytes", "modified"];
+}
 export function readPreferences(): Preferences {
   try {
     const value = JSON.parse(localStorage.getItem(preferenceKey) ?? "null") as Partial<Preferences> | null;
@@ -57,13 +98,21 @@ export function readPreferences(): Preferences {
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
       wheelZoom: value.wheelZoom !== false,
       suggest: value.suggest !== false,
+      terminal: { ...terminalDefaults, ...value.terminal, scrollback: bounded(value.terminal?.scrollback, 5000, 50000),
+        logDirectory: typeof value.terminal?.logDirectory === "string" ? value.terminal.logDirectory : "" },
+      sftp: { ...sftpDefaults, ...value.sftp,
+        timeout: bounded(value.sftp?.timeout, 60, 600),
+        localColumns: readColumns(value.sftp?.localColumns), remoteColumns: readColumns(value.sftp?.remoteColumns),
+      },
       hotkeys: Object.fromEntries(shortcuts.map(({ key, default: original }) =>
         [key, typeof value.hotkeys?.[key] === "string" ? value.hotkeys[key] : original])) as Preferences["hotkeys"],
     };
   } catch { return defaults; }
 }
 export function keyChord(event: KeyboardEvent) {
-  const key = event.key.toUpperCase();
-  if ((!event.ctrlKey && !event.altKey && !event.metaKey) || !/^(?:[A-Z0-9]|F[1-9]|F1[0-2])$/.test(key)) return "";
+  const key = event.code === "Equal" ? "=" : event.code === "Minus" ? "-"
+    : event.key.length === 1 ? event.key.toUpperCase() : event.key;
+  if (!/^(?:[A-Z0-9=-]|F[1-9]|F1[0-2]|Arrow(?:Left|Right|Up|Down)|Home|End)$/.test(key)) return "";
+  if (!event.ctrlKey && !event.altKey && !event.metaKey && !key.startsWith("F")) return "";
   return [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Meta", key].filter(Boolean).join("+");
 }

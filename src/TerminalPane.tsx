@@ -16,6 +16,22 @@ import { palettes, terminalFonts } from "./preferences";
 import type { Preferences } from "./preferences";
 import "@xterm/xterm/css/xterm.css";
 
+let bellAudio: AudioContext | undefined;
+function playBell() {
+  try {
+    const audio = bellAudio ??= new AudioContext();
+    if (audio.state === "suspended") void audio.resume().catch(() => undefined);
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    tone.frequency.value = 740;
+    volume.gain.value = 0.055;
+    tone.connect(volume);
+    volume.connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + 0.09);
+  } catch { /* Audio availability depends on the host WebView. */ }
+}
+
 const commonCommands = ["ls -la", "pwd", "df -h", "du -sh ", "free -h", "docker ps", "docker logs ", "git status", "git pull", "systemctl status ", "journalctl -u "];
 
 type Props = {
@@ -28,8 +44,8 @@ type Props = {
   askCredential: (host: Host, reason: string | null, paneId: string) => Promise<Auth | undefined>;
   onFocus: (id: string) => void;
   notify: (text: string) => void;
-  reconnect?: () => void;
-  tool?: { action: "search" | "clear" | "paste"; sequence: string; text?: string };
+  reconnect?: (automatic?: boolean) => void;
+  tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string };
 };
 
 export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust, askCredential, onFocus, notify, reconnect, tool }: Props) {
@@ -44,7 +60,8 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
   const [query, setQuery] = useState("");
   const [matched, setMatched] = useState<boolean>();
   const [closed, setClosed] = useState(false);
-  const [prediction, setPrediction] = useState<{ text: string; left: number; top: number }>();
+  const [interrupted, setInterrupted] = useState(false);
+  const [prediction, setPrediction] = useState<{ text: string; left: number; top: number; rowHeight: number }>();
   const [fontsReady, setFontsReady] = useState(false);
   useEffect(() => {
     let active = true;
@@ -63,6 +80,8 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
         });
         return !open;
       });
+    } else if (tool?.action === "focus") {
+      term.current?.focus();
     } else if (tool?.action === "clear") {
       term.current?.clear();
       term.current?.focus();
@@ -77,6 +96,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     const terminal = term.current;
     if (!terminal) return;
     terminal.options.theme = palettes[preferences.theme].terminal;
+    terminal.options.scrollback = preferences.terminal.scrollback;
     const font = terminalFonts[preferences.terminalFont];
     if (terminal.options.fontSize !== preferences.size || terminal.options.fontFamily !== font) {
       terminal.options.fontFamily = font;
@@ -122,7 +142,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       fontWeightBold: 600,
       letterSpacing: 0,
       lineHeight: 1.25,
-      scrollback: 5000,
+      scrollback: options.terminal.scrollback,
       theme: palettes[options.theme].terminal,
     });
     const fit = new FitAddon();
@@ -138,39 +158,65 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     }));
     let command: string | undefined;
     let suggestion = "";
+    let predictionVisible = false;
     const history: string[] = [];
+    let inputCell: { x: number; y: number } | undefined;
+    const cursorLayout = terminal.onScroll(() => positionPrediction());
     function positionPrediction() {
+      predictionVisible = false;
       const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
-      if (!suggestion || !screen || !terminal.cols || !terminal.rows || !screen.clientWidth) {
+      if (!currentPreferences.current.suggest || !suggestion || !screen || !terminal.cols || !terminal.rows || !screen.clientWidth) {
         setPrediction(undefined);
         return;
       }
       const bounds = screen.getBoundingClientRect();
       const frame = element?.parentElement?.getBoundingClientRect();
-      if (!frame || terminal.buffer.active.type !== "normal") return;
-      const { cursorX, cursorY } = terminal.buffer.active;
-      if (cursorX >= terminal.cols - 1) { setPrediction(undefined); return; }
+      if (!frame || terminal.buffer.active.type !== "normal") { setPrediction(undefined); return; }
+      const buffer = terminal.buffer.active;
+      const cursorX = buffer.cursorX;
+      const cursorRow = buffer.baseY + buffer.cursorY;
+      const cursorY = cursorRow - buffer.viewportY;
+      if (!inputCell || command === undefined || cursorRow !== inputCell.y || cursorX !== inputCell.x + command.length
+        || buffer.getLine(cursorRow)?.translateToString(false, inputCell.x, cursorX) !== command) {
+        setPrediction(undefined);
+        return;
+      }
+      if (cursorX >= terminal.cols - 1 || cursorY < 0 || cursorY >= terminal.rows || buffer.viewportY !== buffer.baseY) {
+        setPrediction(undefined);
+        return;
+      }
+      predictionVisible = true;
       setPrediction({
-        text: suggestion,
+        text: suggestion.slice(0, terminal.cols - cursorX),
         left: bounds.left - frame.left + cursorX * bounds.width / terminal.cols,
         top: bounds.top - frame.top + cursorY * bounds.height / terminal.rows,
+        rowHeight: bounds.height / terminal.rows,
       });
     }
-    const predictionLayout = terminal.onWriteParsed(() => { if (suggestion) positionPrediction(); });
+    const predictionLayout = terminal.onWriteParsed(() => {
+      if (command === "" && !inputCell) {
+        const buffer = terminal.buffer.active;
+        inputCell = { x: buffer.cursorX, y: buffer.cursorY + buffer.baseY };
+      }
+      positionPrediction();
+    });
     function refreshPrediction() {
       suggestion = currentPreferences.current.suggest && command && command.length >= 2
         ? [...history, ...commonCommands].find((candidate) => candidate.length > command!.length && candidate.startsWith(command!))?.slice(command.length) ?? ""
         : "";
       positionPrediction();
     }
+    const keepClear = terminal.parser.registerCsiHandler({ final: "J" }, (params) =>
+      currentPreferences.current.terminal.preserveClear && params[0] === 3);
     const prompt = terminal.parser.registerOscHandler(133, (data) => {
       if (data !== "kavro-prompt") return false;
       command = "";
+      inputCell = undefined;
       refreshPrediction();
       return true;
     });
     terminal.attachCustomKeyEventHandler((event) => {
-      if (event.type === "keydown" && event.key === "ArrowRight" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && currentPreferences.current.suggest && suggestion) {
+      if (event.type === "keydown" && (event.key === "ArrowRight" || event.key === "Tab") && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && currentPreferences.current.suggest && predictionVisible && suggestion) {
         event.preventDefault();
         terminal.input(suggestion, true);
         return false;
@@ -180,8 +226,9 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
         refreshPrediction();
       }
       const key = event.key.toLowerCase();
-      if (!event.altKey && (/Mac/i.test(navigator.platform) ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && event.shiftKey && !event.metaKey) && (key === "c" || key === "v")) {
+      const clipboardShortcut = /Mac/i.test(navigator.platform) ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey && (event.shiftKey || key === "v" && currentPreferences.current.terminal.ctrlV);
+      if (!event.altKey && clipboardShortcut && (key === "c" || key === "v")) {
         event.preventDefault();
         if (event.type === "keydown") {
           const selection = key === "c" ? terminal.getSelection() : "";
@@ -195,9 +242,11 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     terminal.unicode.activeVersion = "11";
     terminal.open(element);
     try {
-      const webgl = new WebglAddon();
-      webgl.onContextLoss(() => webgl.dispose());
-      terminal.loadAddon(webgl);
+      if (options.terminal.webgl) {
+        const webgl = new WebglAddon();
+        webgl.onContextLoss(() => webgl.dispose());
+        terminal.loadAddon(webgl);
+      }
     } catch {
       // The DOM renderer remains available on software-only WebViews.
     }
@@ -231,7 +280,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     const stdin = terminal.onData((data) => {
       if (!opened || ended) return;
       if (command !== undefined) {
-        if (data === "\r" && command.trim() && !/(password|secret|token|passphrase)/i.test(command)) {
+        if (currentPreferences.current.terminal.history && data === "\r" && command.trim() && !/(password|secret|token|passphrase)/i.test(command)) {
           history.unshift(command);
           if (history.length > 100) history.pop();
         }
@@ -246,12 +295,24 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     function scheduleFit() {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
-        if (mounted && element?.clientWidth && element.clientHeight) fit.fit();
+        if (mounted && element?.clientWidth && element.clientHeight) {
+          fit.fit();
+          positionPrediction();
+        }
       }, 55);
     }
     refit.current = scheduleFit;
     const resize = terminal.onResize(({ cols, rows }) => {
       if (opened && !ended) void request("terminal_resize", { id: pane.id, cols, rows }).catch(() => undefined);
+    });
+    const selection = terminal.onSelectionChange(() => {
+      if (!currentPreferences.current.terminal.copyOnSelect) return;
+      const value = terminal.getSelection();
+      if (value) void writeText(value).catch(() => undefined);
+    });
+    const bell = terminal.onBell(() => {
+      if (!currentPreferences.current.terminal.bell) return;
+      playBell();
     });
     const observer = new ResizeObserver(scheduleFit);
     observer.observe(element);
@@ -261,8 +322,10 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       events.onmessage = (event) => {
         if (!mounted) return;
         if (event.type === "output") terminal.write(Uint8Array.from(event.bytes));
+        else if (event.type === "warning") notify(event.message);
         else {
           ended = true;
+          setInterrupted(!event.normal);
           setClosed(true);
           setPrediction(undefined);
           terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
@@ -274,7 +337,10 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     }
 
     async function open() {
-      const args = { id: pane.id, cols: terminal.cols, rows: terminal.rows };
+      const args = {
+        id: pane.id, cols: terminal.cols, rows: terminal.rows,
+        enhanced: options.terminal.enhanced, logDirectory: options.terminal.logDirectory || null,
+      };
       try {
         if (pane.host) {
           const host = { ...pane.host };
@@ -329,13 +395,34 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       stdin.dispose();
       cwd.dispose();
       prompt.dispose();
+      keepClear.dispose();
       predictionLayout.dispose();
+      cursorLayout.dispose();
+      selection.dispose();
+      bell.dispose();
       terminal.dispose();
       term.current = null;
       finder.current = null;
       if (opened) void request("close_terminal", { id: pane.id });
     };
   }, [pane, onPath, onStatus, trust, askCredential, notify, fontsReady]);
+
+  const retryCount = useRef(0);
+  useEffect(() => {
+    if (!interrupted || !preferences.terminal.autoReconnect || !reconnect) return;
+    if (retryCount.current >= 1) return;
+    const timer = setTimeout(() => { retryCount.current++; reconnect(true); }, 2500);
+    return () => clearTimeout(timer);
+  }, [interrupted, preferences.terminal.autoReconnect, reconnect]);
+
+  function mouseAction(action: Preferences["terminal"]["rightClick"]) {
+    if (action === "copy") {
+      const value = term.current?.getSelection();
+      if (value) void writeText(value).catch((error) => notify(message(error)));
+    } else if (action === "paste" && !closed) {
+      void readText().then((value) => term.current?.paste(value)).catch((error) => notify(message(error)));
+    }
+  }
 
   function search(value: string, backwards = false) {
     if (!value) {
@@ -352,12 +439,20 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
   }
   return (
     <div className="terminal-pane" onFocusCapture={() => onFocus(pane.id)} onPointerDown={() => onFocus(pane.id)}>
-      <div ref={holder} className="terminal-canvas" aria-label="终端" onContextMenu={(event) => {
-        event.preventDefault();
-        setContext({ x: event.clientX, y: event.clientY });
-      }} />
-      {prediction && <code className="terminal-prediction" title="按右方向键接受" aria-hidden="true"
-        style={{ left: prediction.left, top: prediction.top, fontSize: preferences.size, fontFamily: terminalFonts[preferences.terminalFont] }}>{prediction.text}</code>}
+      <div ref={holder} className="terminal-canvas" aria-label="终端"
+        onAuxClick={(event) => {
+          if (event.button !== 1) return;
+          event.preventDefault();
+          if (preferences.terminal.middleClick === "menu") setContext({ x: event.clientX, y: event.clientY });
+          else mouseAction(preferences.terminal.middleClick);
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          if (preferences.terminal.rightClick === "menu") setContext({ x: event.clientX, y: event.clientY });
+          else mouseAction(preferences.terminal.rightClick);
+        }} />
+      {prediction && <code className="terminal-prediction" title="按 Tab 或右方向键接受" aria-hidden="true"
+        style={{ left: prediction.left, top: prediction.top, fontSize: preferences.size, fontFamily: terminalFonts[preferences.terminalFont], lineHeight: prediction.rowHeight + "px" }}>{prediction.text}</code>}
       <ActionMenu label="终端操作" contextOnly context={context} restoreFocus={() => term.current?.focus()} items={[
         { label: "复制", disabled: !term.current?.hasSelection(), action: () => {
           const selection = term.current?.getSelection();
@@ -382,7 +477,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       {(status || (closed && reconnect)) && <div className="terminal-status" role="status">
         {status.startsWith("正在") ? <LoaderCircle className="spin" size={17} /> : <TerminalSquare size={17} />}
         <span>{status || "SSH 会话已断开"}</span>
-        {closed && reconnect && <button className="pill primary" onClick={reconnect}>重新连接</button>}
+        {closed && reconnect && <button className="pill primary" onClick={() => reconnect()}>重新连接</button>}
       </div>}
     </div>
   );

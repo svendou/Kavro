@@ -1,7 +1,7 @@
 use russh::ChannelMsg;
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tokio::sync::mpsc as async_mpsc;
+use tokio::{io::AsyncWriteExt, sync::mpsc as async_mpsc};
 
 use crate::{
     ssh::{docker_id, Remote},
@@ -85,6 +85,8 @@ pub async fn open_ssh(
     cols: u16,
     rows: u16,
     container: Option<String>,
+    enhanced: bool,
+    log_directory: Option<String>,
     events: Channel<TerminalEvent>,
     remote: Arc<Remote>,
     window: &str,
@@ -116,7 +118,7 @@ pub async fn open_ssh(
                 .exec(true, command)
                 .await
                 .map_err(|error| error.to_string())?;
-        } else if remote.uses_bash().await {
+        } else if enhanced && remote.uses_bash().await {
             channel
                 .exec(
                     true,
@@ -156,6 +158,32 @@ pub async fn open_ssh(
         );
     }
     tauri::async_runtime::spawn(async move {
+        let mut log = None;
+        if let Some(directory) = log_directory {
+            let path = std::path::Path::new(&directory);
+            let opened = if path.is_absolute() {
+                let filename = format!("kavro-terminal-{}.log", uuid::Uuid::new_v4());
+                tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path.join(filename))
+                    .await
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "请输入绝对路径",
+                ))
+            };
+            match opened {
+                Ok(file) => log = Some(file),
+                Err(error) => {
+                    let _ = events.send(TerminalEvent::Warning {
+                        message: format!("无法创建终端日志 · {error}"),
+                    });
+                }
+            }
+        }
+        let mut normal = false;
         loop {
             tokio::select! {
                 item = rx.recv() => match item {
@@ -170,14 +198,21 @@ pub async fn open_ssh(
                 message = channel.wait() => match message {
                     Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                         if events.send(TerminalEvent::Output { bytes: data.to_vec() }).is_err() { break; }
+                        if let Some(file) = log.as_mut() {
+                            if let Err(error) = file.write_all(&data).await {
+                                log = None;
+                                let _ = events.send(TerminalEvent::Warning { message: format!("终端日志写入失败 · {error}") });
+                            }
+                        }
                     }
+                    Some(ChannelMsg::ExitStatus { .. }) => normal = true,
                     None | Some(ChannelMsg::Close) => break,
                     _ => {}
                 },
             }
         }
         let _ = channel.close().await;
-        let _ = events.send(TerminalEvent::Exit);
+        let _ = events.send(TerminalEvent::Exit { normal });
     });
     Ok(())
 }

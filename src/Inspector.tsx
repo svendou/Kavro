@@ -1,8 +1,8 @@
 import { useEffect, useId, useState } from "react";
-import { Activity, Box, HardDrive, Layers, Network, RefreshCw, Server } from "lucide-react";
+import { Activity, HardDrive, Layers, Network, RefreshCw, Server } from "lucide-react";
 import { bytes, message, request } from "./data";
 import { updateConfig } from "./settings";
-import { ActionMenu, Modal } from "./ui";
+import { ActionMenu, DockerIcon, Modal } from "./ui";
 import { DockerRun, readLaunchTemplates } from "./DockerRun";
 import type { LaunchForm, LaunchTarget } from "./DockerRun";
 
@@ -198,9 +198,9 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
   const requiresForce = selected && ((selected.refs?.length ?? 0) > 0 || (selected.key === "remove" && selected.running));
   return <section className={compact ? "island docker compact" : "island docker"}>
     <header className={compact ? "panel-header" : "docker-tabs docker-toolbar"}>
-      {compact ? <div className="panel-title"><Box size={16} /><h2>当前容器</h2></div> : <>
+      {compact ? <div className="panel-title"><DockerIcon /><h2>当前容器</h2></div> : <>
         <button className={images ? "selected" : ""} onClick={() => setImages(true)}><Layers size={16} />镜像</button>
-        <button className={!images ? "selected" : ""} onClick={() => setImages(false)}><Box size={16} />容器</button>
+        <button className={!images ? "selected" : ""} onClick={() => setImages(false)}><DockerIcon />容器</button>
       </>}
       <div className="panel-actions">
         {images && session && <button className="pill" disabled={acting} onClick={() => void action("prune", "清理悬空镜像")}>清理悬空镜像</button>}
@@ -209,13 +209,13 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
     </header>
     <div className="docker-body">
       {!session || !data?.items.length ? <div className="inline-empty">
-        {session ? <Box size={22} /> : <Server size={22} />}
+        {session ? <DockerIcon size={22} /> : <Server size={22} />}
         <span>{!session ? "连接 SSH 主机后自动探测 Docker" : pending ? "正在读取 Docker…" : data?.error ? "无法读取 Docker" : images ? "此主机暂无镜像" : "此主机暂无容器"}</span>
         {data?.error && session && <span className="docker-error">{data.error}</span>}
       </div> : data.items.map((item) => {
         const name = item.Names ?? `${item.Repository ?? "<none>"}:${item.Tag ?? "<none>"}`;
         return <div className="docker-row" key={item.ID + name} onDoubleClick={() => { if (compact && item.State === "running") openContainer(item.ID, name); }}>
-          <span className={item.State === "running" ? "docker-symbol running" : "docker-symbol"}>{images ? <Layers size={16} /> : <Box size={16} />}</span>
+          <span className={item.State === "running" ? "docker-symbol running" : "docker-symbol"}>{images ? <Layers size={16} /> : <DockerIcon />}</span>
           <div className="docker-name"><strong title={name}>{name}{images && (templates[name] || templates[item.ID]) && <small className="template-badge">预设</small>}</strong><span className="muted mono">{item.Status || item.Size || item.ID.slice(0, 12)}</span></div>
           <ActionMenu label={name + " 操作"} disabled={acting}
             items={(images ? imageActions : containerActions).map(([key, label]) => ({

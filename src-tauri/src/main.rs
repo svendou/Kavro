@@ -51,7 +51,8 @@ impl Workspace {
 #[serde(tag = "type", rename_all = "camelCase")]
 enum TerminalEvent {
     Output { bytes: Vec<u8> },
-    Exit,
+    Exit { normal: bool },
+    Warning { message: String },
 }
 
 #[tauri::command]
@@ -122,6 +123,8 @@ async fn test_ssh(host: ssh::Connection) -> Reply<ssh::OpenResult> {
 async fn open_ssh(
     id: String,
     host: ssh::Connection,
+    enhanced: Option<bool>,
+    log_directory: Option<String>,
     window: WebviewWindow,
     cols: u16,
     rows: u16,
@@ -135,6 +138,8 @@ async fn open_ssh(
                 cols,
                 rows,
                 None,
+                enhanced.unwrap_or(true),
+                log_directory,
                 events,
                 Arc::new(remote),
                 window.label(),
@@ -156,6 +161,8 @@ async fn forget_ssh_credential(profile: String) -> Reply<()> {
 async fn split_ssh(
     id: String,
     source: String,
+    enhanced: Option<bool>,
+    log_directory: Option<String>,
     window: WebviewWindow,
     cols: u16,
     rows: u16,
@@ -169,6 +176,8 @@ async fn split_ssh(
         cols,
         rows,
         container,
+        enhanced.unwrap_or(true),
+        log_directory,
         events,
         remote,
         window.label(),
@@ -202,11 +211,20 @@ fn close_terminal(id: String, state: State<'_, Workspace>, streams: State<'_, lo
 async fn list_files(
     id: Option<String>,
     path: String,
+    timeout: Option<u16>,
     state: State<'_, Workspace>,
 ) -> Reply<files::Directory> {
-    match id {
-        Some(id) => files::list_remote(state.remote(&id)?.sftp().await?, &path).await,
-        None => files::list_local(&path).await,
+    let read = async {
+        match id {
+            Some(id) => files::list_remote(state.remote(&id)?.sftp().await?, &path).await,
+            None => files::list_local(&path).await,
+        }
+    };
+    match timeout.unwrap_or(60).min(600) {
+        0 => read.await,
+        seconds => tokio::time::timeout(std::time::Duration::from_secs(seconds.into()), read)
+            .await
+            .map_err(|_| "读取文件目录超时".to_owned())?,
     }
 }
 

@@ -27,7 +27,7 @@ export type WorkspaceTab = {
 };
 export type Entry = { name: string; dir: boolean; bytes: number | null; modified: number | null };
 export type Directory = { path: string; parent: string | null; entries: Entry[] };
-export type TerminalEvent = { type: "output"; bytes: number[] } | { type: "exit" };
+export type TerminalEvent = { type: "output"; bytes: number[] } | { type: "exit"; normal: boolean } | { type: "warning"; message: string };
 export type OpenResult =
   | { type: "connected"; credentialWarning: string | null }
   | { type: "unverified"; fingerprint: string }

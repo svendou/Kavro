@@ -3,7 +3,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { Download, RefreshCw } from "lucide-react";
 import { message, request } from "./data";
 import { LogViewer } from "./Inspector";
-import { IconButton, Modal } from "./ui";
+import { IconButton, Modal, SelectField } from "./ui";
 
 export type LogTarget = { session: string; object: string; name: string };
 type LogEvent = { type: "output"; bytes: number[] } | { type: "done" } | { type: "failed"; message: string };
@@ -96,12 +96,12 @@ export function DockerLogs({ target, close }: { target: LogTarget; close: () => 
   return <Modal wide title={target.name + " · 容器日志"} dismiss={close}>
     <div className="log-toolbar">
       <input type="search" placeholder="筛选日志" aria-label="筛选日志" value={query} onChange={(event) => setQuery(event.target.value)} />
-      <select aria-label="日志级别" value={level} onChange={(event) => setLevel(event.target.value)}>
-        <option value="">全部级别</option><option value="error">错误</option><option value="warning">警告</option><option value="info">信息</option>
-      </select>
-      <select aria-label="读取行数" value={lines} onChange={(event) => setLines(Number(event.target.value))}>
-        <option value={200}>最近 200 条</option><option value={1000}>最近 1000 条</option>
-      </select>
+      <SelectField label="日志级别" value={level} change={setLevel} options={[
+        { value: "", label: "全部级别" }, { value: "error", label: "错误" },
+        { value: "warning", label: "警告" }, { value: "info", label: "信息" },
+      ]} />
+      <SelectField label="读取行数" value={String(lines)} change={(value) => setLines(Number(value))}
+        options={[{ value: "200", label: "最近 200 条" }, { value: "1000", label: "最近 1000 条" }]} />
       <button className={follow ? "pill selected" : "pill"} aria-pressed={follow} onClick={() => { setContent(""); setFollow(!follow); }}>实时跟随</button>
       <IconButton label="刷新日志" onClick={() => setRevision((value) => value + 1)}><RefreshCw size={15} /></IconButton>
       <IconButton label="导出日志" disabled={!shown || exporting} onClick={() => void exportLogs()}><Download size={15} /></IconButton>

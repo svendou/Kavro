@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
-import { Activity, Box, Brush, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, Brush, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -11,7 +11,7 @@ import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
 import { groupPrefix, hasDesktop, hostPrefix, id, message, readGroups, readHosts, request, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, WorkspaceTab } from "./data";
-import { ActionMenu, FolderIcon, IconButton, Modal } from "./ui";
+import { ActionMenu, DockerIcon, FolderIcon, IconButton, Modal } from "./ui";
 import { Resizer } from "./Resizer";
 import { PasswordInput } from "./PasswordInput";
 import { QuickCommands } from "./QuickCommands";
@@ -251,8 +251,9 @@ function App() {
   const [active, setActive] = useState(() => tabs[0]?.id ?? "");
   const [page, setPage] = useState<"terminal" | "docker">("terminal");
   const [dock, setDock] = useState<DockMode>("collapsed");
+  const [refreshFiles, setRefreshFiles] = useState(0);
   const [layout, setLayout] = useState(readLayout);
-  const [tool, setTool] = useState<{ pane: string; action: "search" | "clear" | "paste"; sequence: string; text?: string }>();
+  const [tool, setTool] = useState<{ pane: string; action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string }>();
   useEffect(() => {
     const timer = setTimeout(() => updateConfig({ "kavro-layout": layout }), 250);
     return () => clearTimeout(timer);
@@ -261,12 +262,15 @@ function App() {
   const [showMetrics, setShowMetrics] = useState(() => window.innerWidth >= 1150);
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [online, setOnline] = useState<Record<string, boolean>>({});
+  const autoRetried = useRef(new Set<string>());
   const [hostDialog, setHostDialog] = useState<Host | null | undefined>();
   const [newGroup, setNewGroup] = useState<string>();
   const [folderDialog, setFolderDialog] = useState<{ rename?: string }>();
   const [folderError, setFolderError] = useState("");
   const [inspector, setInspector] = useState<"containers" | "commands">("containers");
   const [leftPane, setLeftPane] = useState<"assets" | "commands">("assets");
+  const workspaceView = dock === "full" ? "files" : page === "docker" ? "docker" : leftPane === "commands" ? "commands" : "terminal";
+  const showLeftPane = workspaceView === "commands" || showAssets;
   const [preferences, setPreferences] = useState(readPreferences);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [logs, setLogs] = useState<LogTarget>();
@@ -391,6 +395,7 @@ function App() {
     }
   }
   function activate(tab: WorkspaceTab) {
+    setLeftPane("assets");
     setTabs((current) => [...current, tab]);
     setActive(tab.id);
     setPage("terminal");
@@ -444,7 +449,8 @@ function App() {
   function openWindow(host: Host) {
     void request("open_host_window", { profile: host.id }).catch((error) => notify(message(error)));
   }
-  function pickTab(key: string) {
+  function pickTab(key: string, keepLibrary = false) {
+    if (!keepLibrary) setLeftPane("assets");
     setActive(key);
     setPage("terminal");
     if (dock === "full") setDock("split");
@@ -479,9 +485,38 @@ function App() {
   function closeTab(key: string) {
     const index = tabs.findIndex((value) => value.id === key);
     const remaining = tabs.filter((value) => value.id !== key);
+    autoRetried.current.delete(key);
     abandonPrompts(tabs[index]?.panes.map((pane) => pane.id) ?? []);
     setTabs(remaining);
     if (active === key) setActive(remaining[Math.max(0, index - 1)]?.id ?? "");
+  }
+  function filterTabs(mode: "others" | "all" | "left" | "right") {
+    const index = tabs.findIndex((entry) => entry.id === active);
+    if (index === -1) return;
+    const keep = tabs.filter((_, position) => mode === "others" ? position === index
+      : mode === "left" ? position >= index : mode === "right" && position <= index);
+    const keys = new Set(keep.map((entry) => entry.id));
+    for (const entry of tabs) if (!keys.has(entry.id)) autoRetried.current.delete(entry.id);
+    abandonPrompts(tabs.filter((entry) => !keys.has(entry.id)).flatMap((entry) => entry.panes.map((pane) => pane.id)));
+    setTabs(keep);
+    if (!keys.has(active)) setActive("");
+  }
+  function moveTab(offset: number) {
+    setTabs((current) => {
+      const index = current.findIndex((entry) => entry.id === active);
+      const target = index + offset;
+      if (index < 0 || target < 0 || target >= current.length) return current;
+      const next = [...current];
+      const [entry] = next.splice(index, 1);
+      next.splice(target, 0, entry);
+      return next;
+    });
+  }
+  function focusSplit(direction: "row" | "column", offset: number) {
+    if (!tab || tab.direction !== direction) return;
+    const index = tab.panes.findIndex((pane) => pane.id === tab.focusedPaneId);
+    const next = tab.panes[index + offset];
+    if (next) setTool({ pane: next.id, action: "focus", sequence: id() });
   }
   function split(direction: "row" | "column") {
     if (!tab || !session) return;
@@ -502,14 +537,26 @@ function App() {
     const key = id();
     activate({ id: key, name, host: tab.host, panes: [{ id: key, source: session, container }], direction: "row", focusedPaneId: key, container: true });
   }
-  const switchFiles = () => { setPage("terminal"); setDock((current) => current === "full" ? "split" : "full"); };
+  function navigate(destination: "terminal" | "docker" | "files") {
+    setLeftPane("assets");
+    if (destination === "terminal") setShowAssets(true);
+    setPage(destination === "docker" ? "docker" : "terminal");
+    setDock((current) => destination === "files" && current !== "full" ? "full" : current === "full" ? "split" : current);
+  }
+  function setFileDock(mode: DockMode) {
+    if (mode === "full") {
+      setLeftPane("assets");
+      setPage("terminal");
+    }
+    setDock(mode);
+  }
   const showOutput = (title: string, content: string) => setOutput({ title, content });
   function showLogs(session: string, object: string, name: string) {
     setLogs({ session, object, name });
   }
   function insertCommand(text: string) {
     if (!session) return;
-    pickTab(active);
+    pickTab(active, true);
     setTool({ pane: session, action: "paste", text, sequence: id() });
   }
   function updatePreferences(next: Preferences) {
@@ -526,11 +573,12 @@ function App() {
     }
   }, []);
   function showCommands() {
+    setPage("terminal");
+    setDock((current) => current === "full" ? "split" : current);
     setLeftPane("commands");
-    setShowAssets(true);
   }
   useEffect(() => {
-    document.documentElement.dataset.theme = preferences.theme;
+    document.documentElement.dataset.palette = preferences.theme;
     document.documentElement.dataset.uiFont = preferences.uiFont;
   }, [preferences.theme, preferences.uiFont]);
   useEffect(() => {
@@ -540,17 +588,42 @@ function App() {
       if (!chord) return;
       if (chord === preferences.hotkeys.newHost) addHost();
       else if (chord === preferences.hotkeys.commands) {
-        if (showAssets && leftPane === "commands") setShowAssets(false);
+        if (workspaceView === "commands") setLeftPane("assets");
         else showCommands();
       } else if (chord === preferences.hotkeys.find && page === "terminal" && dock !== "full" && tab) {
         setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() });
+      } else if (chord === preferences.hotkeys.assets) {
+        setLeftPane("assets");
+        setShowAssets(leftPane === "commands" || !showAssets);
+      } else if (chord === preferences.hotkeys.refresh && dock !== "collapsed") {
+        setRefreshFiles((value) => value + 1);
+      } else if (chord === preferences.hotkeys.fullscreen && desktopWindow) {
+        windowAction(async () => desktopWindow.setFullscreen(!await desktopWindow.isFullscreen()));
+      } else if (chord === preferences.hotkeys.home) navigate("terminal");
+      else if (chord === preferences.hotkeys.newWindow && tab?.host) openWindow(tab.host);
+      else if (chord === preferences.hotkeys.splitRight && session) split("row");
+      else if (chord === preferences.hotkeys.splitDown && session) split("column");
+      else if (chord === preferences.hotkeys.focusLeft && tab) focusSplit("row", -1);
+      else if (chord === preferences.hotkeys.focusRight && tab) focusSplit("row", 1);
+      else if (chord === preferences.hotkeys.focusUp && tab) focusSplit("column", -1);
+      else if (chord === preferences.hotkeys.focusDown && tab) focusSplit("column", 1);
+      else if (chord === preferences.hotkeys.closeTab && tab) closeTab(tab.id);
+      else if (chord === preferences.hotkeys.newTab && tab?.host) activate(sshTab(tab.host));
+      else if (chord === preferences.hotkeys.moveLeft && tab) moveTab(-1);
+      else if (chord === preferences.hotkeys.moveRight && tab) moveTab(1);
+      else if (chord === preferences.hotkeys.closeOthers && tab) filterTabs("others");
+      else if (chord === preferences.hotkeys.closeAll && tab) filterTabs("all");
+      else if (chord === preferences.hotkeys.closeLeft && tab) filterTabs("left");
+      else if (chord === preferences.hotkeys.closeRight && tab) filterTabs("right");
+      else if (/^Alt\+[1-9]$/.test(chord) && tabs[Number(chord.slice(-1)) - 1]) {
+        pickTab(tabs[Number(chord.slice(-1)) - 1].id);
       } else return;
       event.preventDefault();
       event.stopImmediatePropagation();
     }
     window.addEventListener("keydown", hotkey, true);
     return () => window.removeEventListener("keydown", hotkey, true);
-  }, [preferences.hotkeys, tab, page, dock, showAssets, leftPane]);
+  }, [preferences.hotkeys, tabs, tab, session, page, dock, showAssets, leftPane, workspaceView]);
   function windowAction(action: () => Promise<void>) {
     void action().catch((error) => notify(message(error)));
   }
@@ -572,41 +645,43 @@ function App() {
     </header>
     <div className="app-body">
       <nav className="rail" aria-label="快捷导航">
-        <div><IconButton label="资产列表" active={showAssets && leftPane === "assets"} onClick={() => {
-          setShowAssets(!showAssets || leftPane !== "assets"); setLeftPane("assets");
+        <div className="rail-main"><IconButton label="资产列表" active={showAssets && workspaceView !== "commands"} onClick={() => {
+          setShowAssets(leftPane === "commands" || !showAssets); setLeftPane("assets");
         }}><PanelLeft size={18} /></IconButton>
-          <IconButton label="终端工作台" active={page === "terminal" && dock !== "full"} onClick={() => { setPage("terminal"); if (dock === "full") setDock("split"); }}><SquareTerminal size={20} /></IconButton>
-          <IconButton label="Xftp 文件传输" active={page === "terminal" && dock === "full"} onClick={switchFiles}><FolderOpen size={20} /></IconButton>
-          <IconButton label="快捷指令" active={showAssets && leftPane === "commands"} onClick={() => {
-            if (showAssets && leftPane === "commands") setShowAssets(false); else showCommands();
+          <div className="rail-divider" aria-hidden="true" />
+          <IconButton label="终端工作台" active={workspaceView === "terminal"} onClick={() => navigate("terminal")}><SquareTerminal size={20} /></IconButton>
+          <IconButton label="Xftp 文件传输" active={workspaceView === "files"} onClick={() => navigate("files")}><FolderOpen size={20} /></IconButton>
+          <IconButton label="快捷指令" active={workspaceView === "commands"} onClick={() => {
+            if (workspaceView === "commands") setLeftPane("assets"); else showCommands();
           }}><Zap size={19} /></IconButton>
-          <IconButton label="Docker" active={page === "docker"} onClick={() => { setPage("docker"); if (dock === "full") setDock("split"); }}><Box size={20} /></IconButton>
+          <IconButton label="Docker" active={workspaceView === "docker"} onClick={() => navigate("docker")}><DockerIcon size={21} /></IconButton>
+          <div className="rail-divider" aria-hidden="true" />
           <IconButton label="主机监控" active={showMetrics} onClick={() => setShowMetrics((value) => !value)}><Activity size={20} /></IconButton></div>
         <div><IconButton label="设置" onClick={() => setSettingsOpen(true)}><Settings size={19} /></IconButton>
           <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={20} /></IconButton></div>
       </nav>
-      <div className={`desk ${showAssets ? "with-assets" : ""} ${showMetrics ? "with-inspector" : ""}`}
+      <div className={`desk ${showLeftPane ? "with-assets" : ""} ${showMetrics ? "with-inspector" : ""}`}
         style={{ "--left-width": layout.left + "px", "--right-width": layout.right + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
-        {showAssets && leftPane === "commands" && <QuickCommands connected={Boolean(session)}
-          insert={insertCommand} collapse={() => setShowAssets(false)} />}
-        {showAssets && leftPane === "assets" && <Assets hosts={hosts} folders={folders} selected={tab?.host.id} connected={connected} onPick={pickHost} edit={setHostDialog}
+        {workspaceView === "commands" && <QuickCommands connected={Boolean(session)}
+          insert={insertCommand} collapse={() => setLeftPane("assets")} />}
+        {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={tab?.host.id} connected={connected} onPick={pickHost} edit={setHostDialog}
           isOpen={(host) => tabs.some((entry) => entry.host.id === host.id && !entry.container)}
           newSession={(host) => activate(sshTab(host))} newWindow={openWindow}
           clone={(host) => saveHost({ ...host, id: id(), name: host.name + " 副本" })} remove={setRemoval} forget={(host) => void forgetHost(host)}
           add={addHost} addFolder={() => editFolder()} renameFolder={editFolder} deleteFolder={deleteFolder} moveHost={moveHost} collapse={() => setShowAssets(false)} />}
-        {showAssets && <Resizer label="调节资产列表宽度" axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
+        {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
           <div className="terminal-space" hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区">
               <header className="terminal-tabs">
                 <div role="tablist" aria-label="终端会话" className="tab-list">
                   {tabs.map((entry) => <div className={entry.id === active ? (page === "terminal" ? "tab active" : "tab related") : "tab"} key={entry.id}>
-                    <button role="tab" aria-selected={entry.id === active && page === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <Box size={15} /> : <Server size={15} />}<span>{entry.name}</span>{entry.host && <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
+                    <button role="tab" aria-selected={entry.id === active && page === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <DockerIcon size={15} /> : <Server size={15} />}<span>{entry.name}</span>{entry.host && <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
                       aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} />}</button>
                     <IconButton label={`关闭 ${entry.name}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
                   </div>)}
                 </div>
-                {page === "docker" && <div className="tab active docker-active" role="tab" aria-selected="true"><Box size={15} />当前主机 Docker</div>}
+                {page === "docker" && <div className="tab active docker-active" role="tab" aria-selected="true"><DockerIcon size={15} />当前主机 Docker</div>}
                 <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>
               </header>
               <div className="terminal-toolbar" hidden={page !== "terminal" || !tab}>
@@ -626,7 +701,12 @@ function App() {
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
                     <TerminalPane pane={pane} preferences={preferences} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onFocus={onFocus} trust={trust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined}
-                      reconnect={entry.host && !entry.container ? () => reconnect(entry, undefined, pane.id) : undefined} />
+                      reconnect={entry.host && !entry.container ? (automatic) => {
+                        if (automatic && autoRetried.current.has(entry.id)) return;
+                        if (automatic) autoRetried.current.add(entry.id);
+                        else autoRetried.current.delete(entry.id);
+                        reconnect(entry, undefined, pane.id);
+                      } : undefined} />
                   </div>)}
                 </div>)}
               </div>
@@ -634,14 +714,14 @@ function App() {
             </section>
           </div>
           {dock === "split" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={170} max={600} reverse onChange={(dock) => setLayout((current) => ({ ...current, dock }))} />}
-          <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setDock} session={session} cwd={session ? paths[session] : undefined} /></div>
+          <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={session} options={preferences.sftp} refreshFiles={refreshFiles} cwd={session ? paths[session] : undefined} /></div>
         </main>
         {showMetrics && <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />}
         {showMetrics && <aside className="inspector">
           <Telemetry session={session} />
           <section className="island inspector-tools">
             <div className="docker-tabs" aria-label="主机工具">
-              {([["containers", "容器"], ["commands", "收藏"]] as const).map(([key, label]) =>
+              {([["containers", "容器"], ["commands", "快捷指令"]] as const).map(([key, label]) =>
                 <button key={key} className={inspector === key ? "selected" : ""} aria-pressed={inspector === key}
                   onClick={() => setInspector(key)}>{label}</button>)}
             </div>

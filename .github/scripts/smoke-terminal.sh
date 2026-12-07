@@ -54,7 +54,21 @@ for _ in $(seq 1 8); do
   xdotool key Return
   if sudo grep -qx KAVRO-SSH-OK /home/kavro-smoke/marker 2>/dev/null; then
     echo 'Packaged application executed a command over SSH.'
-    exit 0
+    type_text 'pw'
+    sleep .3
+    xdotool key Tab
+    sleep .3
+    type_text ' > /home/kavro-smoke/prediction'
+    xdotool key Return
+    for _ in $(seq 1 10); do
+      if sudo grep -qx '/home/kavro-smoke' /home/kavro-smoke/prediction 2>/dev/null; then
+        echo 'Tab accepted the full inline suggestion over SSH.'
+        exit 0
+      fi
+      sleep .3
+    done
+    echo 'Tab did not accept the inline suggestion.' >&2
+    exit 1
   fi
 done
 cat "$test_dir/kavro.log"

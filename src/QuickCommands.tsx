@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, FolderPlus, PanelLeft, Plus, Star, Zap } from "lucide-react";
 import { id } from "./data";
 import { updateConfig } from "./settings";
-import { ActionMenu, FolderIcon, IconButton, Modal } from "./ui";
+import { ActionMenu, FolderIcon, IconButton, Modal, SelectField } from "./ui";
 import { commandParameters, renderCommand } from "./commandParameters";
 
 type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean };
@@ -27,6 +27,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Command>();
+  const [editingFolder, setEditingFolder] = useState("");
   const [folderEdit, setFolderEdit] = useState<Folder>();
   const [remove, setRemove] = useState<{ command?: Command; folder?: Folder }>();
   const [parameters, setParameters] = useState<Command>();
@@ -45,6 +46,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
 
   function edit(command?: Command, folder?: string) {
     setError("");
+    setEditingFolder(command?.folder ?? folder ?? "");
     setEditing(command ?? { id: id(), name: "", text: "", folder });
   }
   function editFolder(folder?: Folder) {
@@ -61,7 +63,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     const data = new FormData(event.currentTarget);
     const name = String(data.get("name") ?? "").trim();
     const text = String(data.get("text") ?? "").replace(/\r\n?/g, "\n").trimEnd();
-    const folder = String(data.get("folder") ?? "") || undefined;
+    const folder = editingFolder || undefined;
     if (!name || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]/.test(text)) {
       setError("请输入名称和有效的命令或脚本。");
       return;
@@ -146,9 +148,8 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     <div className="command-list">
       {favorites ? <>
         {commands.filter((command) => command.favorite).map((command) => row(command))}
-        {!commands.some((command) => command.favorite) && <div className="assets-empty">
-          <Star size={19} /><p>暂无收藏</p>
-          {openLibrary && <button type="button" className="text-action" onClick={openLibrary}>打开指令库</button>}
+        {!commands.some((command) => command.favorite) && <div className="favorites-empty"><p>暂无收藏</p>
+          {openLibrary && <button type="button" className="text-action" onClick={openLibrary}>查看快捷指令</button>}
         </div>}
       </> : <>
         {folders.map((folder) => <section className="command-group" key={folder.id}>
@@ -176,11 +177,11 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
       <form onSubmit={saveCommand}>
         <div className="dialog-content quick-form">
           <label>名称<input name="name" data-modal-focus required maxLength={80} defaultValue={editing.name} placeholder="例如 查看容器日志" /></label>
-          <label>文件夹<select name="folder" defaultValue={editing.folder ?? ""}><option value="">根目录</option>
-            {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>
+          <div className="quick-field"><span>文件夹</span><SelectField label="文件夹" value={editingFolder} change={setEditingFolder}
+            options={[{ value: "", label: "根目录" }, ...folders.map(({ id, name }) => ({ value: id, label: name }))]} /></div>
           <label>命令或 Bash 脚本<textarea name="text" rows={5} required maxLength={32000} defaultValue={editing.text}
             placeholder="docker logs --tail 200 {{容器名}}" /></label>
-          <p className="muted">用 <code>{"{{参数名}}"}</code> 添加运行时参数。</p>
+          <p className="parameter-hint">输入 <code>{"{{参数名}}"}</code>，使用指令时填写参数。</p>
           <label className="checkbox"><input type="checkbox" name="favorite" defaultChecked={editing.favorite} />收藏</label>
           {error && <p role="alert" className="inline-error">{error}</p>}
         </div>
