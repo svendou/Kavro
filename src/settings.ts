@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
-const allowed = (key: string) => ["kavro-hosts", "kavro-layout", "kavro-docker-launch"].includes(key)
-  || ["kavro-host:", "kavro-group:", "kavro-command:"].some((prefix) => key.startsWith(prefix));
+export const syncable = (key: string) => ["kavro-hosts", "kavro-layout", "kavro-docker-launch", "kavro-preferences"].includes(key)
+  || ["kavro-host:", "kavro-group:", "kavro-command:", "kavro-command-folder:"].some((prefix) => key.startsWith(prefix));
+const allowed = (key: string) => syncable(key) || key === "kavro-sync-target";
 let persistent = false;
 let pending = Promise.resolve();
 
@@ -32,3 +33,20 @@ export function updateConfig(changes: Record<string, unknown>, deleted: string[]
 }
 
 export function finishConfigWrites() { return pending; }
+
+export function configSnapshot() {
+  const snapshot: Record<string, unknown> = {};
+  for (const key of Object.keys(localStorage).filter(syncable).sort()) {
+    snapshot[key] = JSON.parse(localStorage.getItem(key) ?? "null");
+  }
+  return snapshot;
+}
+
+export async function replaceSnapshot(snapshot: Record<string, unknown>) {
+  await finishConfigWrites();
+  await invoke("restore_config", { snapshot });
+  const previous = configSnapshot();
+  for (const key of Object.keys(previous)) if (!Object.hasOwn(snapshot, key)) localStorage.removeItem(key);
+  for (const [key, value] of Object.entries(snapshot)) localStorage.setItem(key, JSON.stringify(value));
+  window.dispatchEvent(new Event("kavro-config-restored"));
+}

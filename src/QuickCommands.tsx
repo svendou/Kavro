@@ -1,77 +1,217 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { Plus } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, FolderPlus, PanelLeft, Plus, Star, Zap } from "lucide-react";
 import { id } from "./data";
 import { updateConfig } from "./settings";
-import { IconButton } from "./ui";
+import { ActionMenu, FolderIcon, IconButton, Modal } from "./ui";
+import { commandParameters, renderCommand } from "./commandParameters";
 
-type Command = { id: string; name: string; text: string };
-const prefix = "kavro-command:";
-const readCommands = () => Object.keys(localStorage)
-  .filter((key) => key.startsWith(prefix))
-  .map((key) => JSON.parse(localStorage.getItem(key) ?? "null") as Command | null)
-  .filter((value): value is Command => value !== null);
-
-function shellInput(text: string) {
-  if (!text.includes("\n")) return text;
-  const lines = text.split("\n").map((line) => "'" + line.replaceAll("'", "'\\''") + "'");
-  return "bash -c \"$(printf '%s\\n' " + lines.join(" ") + ")\"";
+type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean };
+type Folder = { id: string; name: string };
+const commandPrefix = "kavro-command:";
+const folderPrefix = "kavro-command-folder:";
+function readItems<T>(prefix: string) {
+  return Object.keys(localStorage).filter((key) => key.startsWith(prefix)).flatMap((key) => {
+    try {
+      const item = JSON.parse(localStorage.getItem(key) ?? "null");
+      return item && typeof item.id === "string" && typeof item.name === "string" ? [item as T] : [];
+    } catch { return []; }
+  }).sort((a, b) => (a as { name: string }).name.localeCompare((b as { name: string }).name));
 }
+const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert }: { connected: boolean; insert: (text: string) => void }) {
-  const [commands, setCommands] = useState(readCommands);
+export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary }: {
+  connected: boolean; insert: (text: string) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void;
+}) {
+  const [commands, setCommands] = useState(() => readItems<Command>(commandPrefix).filter((cmd) => typeof cmd.text === "string"));
+  const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Command>();
+  const [folderEdit, setFolderEdit] = useState<Folder>();
+  const [remove, setRemove] = useState<{ command?: Command; folder?: Folder }>();
+  const [parameters, setParameters] = useState<Command>();
   const [error, setError] = useState("");
   useEffect(() => {
     function sync(event: Event) {
-      if (!(event instanceof StorageEvent) || !event.key || event.key.startsWith(prefix)) setCommands(readCommands());
+      if (event instanceof StorageEvent && event.key && !event.key.startsWith(commandPrefix) && !event.key.startsWith(folderPrefix)) return;
+      setCommands(readItems<Command>(commandPrefix).filter((cmd) => typeof cmd.text === "string"));
+      setFolders(readItems<Folder>(folderPrefix));
     }
-    window.addEventListener("storage", sync);
-    window.addEventListener("kavro-commands", sync);
+    for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.addEventListener(event, sync);
     return () => {
-      window.removeEventListener("storage", sync);
-      window.removeEventListener("kavro-commands", sync);
+      for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.removeEventListener(event, sync);
     };
   }, []);
 
-  function save(event: FormEvent<HTMLFormElement>) {
+  function edit(command?: Command, folder?: string) {
+    setError("");
+    setEditing(command ?? { id: id(), name: "", text: "", folder });
+  }
+  function editFolder(folder?: Folder) {
+    setError("");
+    setFolderEdit(folder ?? { id: id(), name: "" });
+  }
+  function store(command: Command) {
+    updateConfig({ [commandPrefix + command.id]: command });
+    announce();
+  }
+  function saveCommand(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editing) return;
     const data = new FormData(event.currentTarget);
     const name = String(data.get("name") ?? "").trim();
     const text = String(data.get("text") ?? "").replace(/\r\n?/g, "\n").trimEnd();
+    const folder = String(data.get("folder") ?? "") || undefined;
     if (!name || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]/.test(text)) {
       setError("请输入名称和有效的命令或脚本。");
       return;
     }
-    updateConfig({ [prefix + editing.id]: { id: editing.id, name, text } });
-    window.dispatchEvent(new Event("kavro-commands"));
+    try { commandParameters(text); } catch (failure) { setError(String(failure)); return; }
+    store({ ...editing, name, text, folder, favorite: data.has("favorite") });
     setEditing(undefined);
   }
+  function saveFolder(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!folderEdit) return;
+    const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
+    if (!name) return;
+    if (folders.some((folder) => folder.id !== folderEdit.id && folder.name === name)) {
+      setError("已有同名文件夹");
+      return;
+    }
+    updateConfig({ [folderPrefix + folderEdit.id]: { ...folderEdit, name } });
+    announce();
+    setFolderEdit(undefined);
+  }
+  function confirmDelete() {
+    if (remove?.command) updateConfig({}, [commandPrefix + remove.command.id]);
+    if (remove?.folder) {
+      const orphaned = commands.filter((command) => command.folder === remove.folder?.id);
+      updateConfig(Object.fromEntries(orphaned.map((command) => [commandPrefix + command.id, { ...command, folder: undefined }])),
+        [folderPrefix + remove.folder.id]);
+    }
+    announce();
+    setRemove(undefined);
+  }
+  function open(command: Command) {
+    if (!connected) return;
+    try {
+      if (commandParameters(command.text).length) {
+        setError("");
+        setParameters(command);
+      } else insert(renderCommand(command.text, {}));
+    } catch (failure) {
+      setError(String(failure));
+      setParameters(command);
+    }
+  }
+  function fill(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!parameters || !connected) return;
+    const data = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
+    try {
+      insert(renderCommand(parameters.text, data));
+      setParameters(undefined);
+    } catch (failure) { setError(String(failure)); }
+  }
 
-  return <div className="quick-commands">
-    <div className="quick-heading"><strong>命令与脚本</strong><IconButton label="添加快捷指令"
-      onClick={() => { setError(""); setEditing({ id: id(), name: "", text: "" }); }}><Plus size={16} /></IconButton></div>
-    {editing && <form key={editing.id} className="quick-form" onSubmit={save}>
-      <label>名称<input name="name" autoFocus required maxLength={80} defaultValue={editing.name} /></label>
-      <label>命令或 Bash 脚本<textarea name="text" rows={5} required maxLength={32000} defaultValue={editing.text} /></label>
-      {error && <p className="inline-error" role="alert">{error}</p>}
+  function row(command: Command, nested = false) {
+    return <div key={command.id} className={"command-row" + (nested ? " nested" : "")}>
+      <button type="button" className="command-open" disabled={!connected} onClick={() => open(command)}
+        title={connected ? "填入终端" : "请先连接 SSH 主机"}>
+        <Zap size={14} /><span><strong>{command.name}</strong><code>{command.text.split("\n", 1)[0]}</code></span><ArrowRight size={13} />
+      </button>
+      <IconButton label={command.favorite ? "取消收藏" : "收藏"} active={!!command.favorite}
+        onClick={() => store({ ...command, favorite: !command.favorite })}><Star size={15} fill={command.favorite ? "currentColor" : "none"} /></IconButton>
+      {!favorites && <ActionMenu label={command.name + " 操作"} items={[
+        { label: "编辑", action: () => edit(command) },
+        { label: "删除", danger: true, action: () => setRemove({ command }) },
+      ]} />}
+    </div>;
+  }
+  let parameterNames: string[] = [];
+  if (parameters) {
+    try { parameterNames = commandParameters(parameters.text); } catch { /* Show the validation error in the dialog. */ }
+  }
+
+  return <section className={favorites ? "favorite-commands" : "island assets command-library"} aria-label={favorites ? "收藏的快捷指令" : "快捷指令"}>
+    {!favorites && <header className="panel-header">
+      <div className="panel-title"><Zap size={16} /><h2>快捷指令</h2></div>
       <div className="panel-actions">
-        {commands.some((command) => command.id === editing.id) && <button type="button" className="pill danger" onClick={() => {
-          updateConfig({}, [prefix + editing.id]);
-          window.dispatchEvent(new Event("kavro-commands"));
-          setEditing(undefined);
-        }}>删除</button>}
-        <button type="button" className="pill" onClick={() => setEditing(undefined)}>取消</button>
-        <button className="pill primary" type="submit">保存</button>
+        <IconButton label="新建文件夹" onClick={() => editFolder()}><FolderPlus size={16} /></IconButton>
+        <IconButton label="添加快捷指令" onClick={() => edit()}><Plus size={17} /></IconButton>
+        {collapse && <IconButton label="收起快捷指令" onClick={collapse}><PanelLeft size={16} /></IconButton>}
       </div>
-    </form>}
-    {!commands.length && !editing && <p className="quick-empty muted">保存经常使用的命令或脚本</p>}
-    {commands.map((command) => <div className="quick-row" key={command.id}>
-      <div><strong title={command.name}>{command.name}</strong><code title={command.text}>{command.text.split("\n", 1)[0]}</code></div>
-      <button type="button" className="pill" onClick={() => { setError(""); setEditing(command); }}>编辑</button>
-      <button type="button" className="pill" disabled={!connected} title={connected ? "填入终端后按 Enter 执行" : "请先连接 SSH 主机"}
-        onClick={() => insert(shellInput(command.text))}>填入</button>
-    </div>)}
-  </div>;
+    </header>}
+    <div className="command-list">
+      {favorites ? <>
+        {commands.filter((command) => command.favorite).map((command) => row(command))}
+        {!commands.some((command) => command.favorite) && <div className="assets-empty">
+          <Star size={19} /><p>暂无收藏</p>
+          {openLibrary && <button type="button" className="text-action" onClick={openLibrary}>打开指令库</button>}
+        </div>}
+      </> : <>
+        {folders.map((folder) => <section className="command-group" key={folder.id}>
+          <div className="asset-folder">
+            <button className="group-row" type="button" aria-expanded={!collapsed[folder.id]}
+              onClick={() => setCollapsed((state) => ({ ...state, [folder.id]: !state[folder.id] }))}>
+              {collapsed[folder.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+              <FolderIcon /><span className="group-name">{folder.name}</span>
+            </button>
+            <ActionMenu label={folder.name + " 操作"} items={[
+              { label: "在此添加指令", action: () => edit(undefined, folder.id) },
+              { label: "重命名文件夹", action: () => editFolder(folder) },
+              { label: "删除文件夹", danger: true, action: () => setRemove({ folder }) },
+            ]} />
+          </div>
+          {!collapsed[folder.id] && commands.filter((command) => command.folder === folder.id).map((command) => row(command, true))}
+        </section>)}
+        {commands.filter((command) => !folders.some((folder) => folder.id === command.folder)).map((command) => row(command))}
+        {!folders.length && !commands.length && <div className="assets-empty"><Zap size={19} />
+          <button type="button" className="text-action" onClick={() => edit()}>添加快捷指令</button>
+        </div>}
+      </>}
+    </div>
+    {editing && <Modal title={editing.name ? "编辑快捷指令" : "添加快捷指令"} dismiss={() => setEditing(undefined)}>
+      <form onSubmit={saveCommand}>
+        <div className="dialog-content quick-form">
+          <label>名称<input name="name" data-modal-focus required maxLength={80} defaultValue={editing.name} placeholder="例如 查看容器日志" /></label>
+          <label>文件夹<select name="folder" defaultValue={editing.folder ?? ""}><option value="">根目录</option>
+            {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>
+          <label>命令或 Bash 脚本<textarea name="text" rows={5} required maxLength={32000} defaultValue={editing.text}
+            placeholder="docker logs --tail 200 {{容器名}}" /></label>
+          <p className="muted">用 <code>{"{{参数名}}"}</code> 添加运行时参数。</p>
+          <label className="checkbox"><input type="checkbox" name="favorite" defaultChecked={editing.favorite} />收藏</label>
+          {error && <p role="alert" className="inline-error">{error}</p>}
+        </div>
+        <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setEditing(undefined)}>取消</button>
+          <button className="pill primary">保存</button></footer>
+      </form>
+    </Modal>}
+    {folderEdit && <Modal title={folderEdit.name ? "重命名文件夹" : "新建文件夹"} dismiss={() => setFolderEdit(undefined)}>
+      <form className="folder-form" onSubmit={saveFolder}>
+        <div className="dialog-content"><label className="file-name-input">文件夹名称
+          <input name="name" data-modal-focus required maxLength={80} defaultValue={folderEdit.name} /></label>
+          {error && <p className="inline-error" role="alert">{error}</p>}</div>
+        <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setFolderEdit(undefined)}>取消</button>
+          <button className="pill primary">保存</button></footer>
+      </form>
+    </Modal>}
+    {remove && <Modal title={remove.command ? "删除快捷指令" : "删除文件夹"} dismiss={() => setRemove(undefined)}>
+      <div className="dialog-content"><p>删除「{remove.command?.name ?? remove.folder?.name}」？</p>
+        {remove.folder && <p className="muted">文件夹内的指令会移到根目录。</p>}</div>
+      <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setRemove(undefined)}>取消</button>
+        <button type="button" className="pill danger" onClick={confirmDelete}>删除</button></footer>
+    </Modal>}
+    {parameters && <Modal title={parameters.name} dismiss={() => setParameters(undefined)}>
+      <form onSubmit={fill}>
+        <div className="dialog-content quick-form">
+          {parameterNames.map((name, index) => <label key={name}>{name}<input name={name} required data-modal-focus={index === 0 || undefined} maxLength={1024} /></label>)}
+          {error && <p className="inline-error" role="alert">{error}</p>}
+        </div>
+        <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setParameters(undefined)}>取消</button>
+          <button className="pill primary" disabled={!parameterNames.length}>填入终端</button></footer>
+      </form>
+    </Modal>}
+  </section>;
 }

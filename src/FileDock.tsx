@@ -142,8 +142,8 @@ export function FileDock({ mode, setMode, session, cwd }: {
   const [conflict, setConflict] = useState<{ session: string; localDir: string; remoteDir: string; name: string; upload: boolean }>();
   const [job, setJob] = useState<{ name: string; progress?: Progress }>();
   const [result, setResult] = useState<{ text: string; error?: boolean }>();
-  const local = useDirectory(true, null);
-  const remote = useDirectory(Boolean(session), session, follow ? cwd : undefined);
+  const local = useDirectory(mode !== "collapsed", null);
+  const remote = useDirectory(mode !== "collapsed" && Boolean(session), session, follow ? cwd : undefined);
   async function operate(target: NonNullable<typeof conflict>, overwrite = false) {
     const progress = new Channel<Progress>();
     setJob({ name: target.name });

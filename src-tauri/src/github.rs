@@ -1,0 +1,178 @@
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::AppHandle;
+use tauri_plugin_opener::OpenerExt;
+
+use crate::Reply;
+
+const API: &str = "https://api.github.com";
+const MAX_FILE: usize = 720 * 1024;
+
+fn client() -> Reply<Client> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Client::builder()
+        .user_agent("Kavro")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+fn repo_url(repository: &str) -> Reply<String> {
+    let (owner, name) = repository
+        .split_once('/')
+        .ok_or("请输入 owner/repository")?;
+    let valid = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 100
+            && value != "."
+            && value != ".."
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    if !valid(owner) || !valid(name) {
+        return Err("仓库名称无效".into());
+    }
+    Ok(format!("{API}/repos/{owner}/{name}"))
+}
+
+async fn json_response(response: reqwest::Response) -> Reply<Value> {
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("GitHub 请求失败 · HTTP {status}"));
+    }
+    response.json().await.map_err(|error| error.to_string())
+}
+
+async fn private_repository(client: &Client, repository: &str, token: &str) -> Reply<String> {
+    let url = repo_url(repository)?;
+    let repo = json_response(
+        client
+            .get(&url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|error| error.to_string())?,
+    )
+    .await?;
+    if repo["visibility"] != "private" || repo["private"] != true {
+        return Err("请使用私有 GitHub 仓库".into());
+    }
+    Ok(url + "/contents/kavro-sync-v1.json")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    sha: String,
+    content: String,
+}
+
+#[tauri::command]
+pub async fn github_read(repository: String, token: String) -> Reply<Option<Snapshot>> {
+    let client = client()?;
+    let url = private_repository(&client, &repository, &token).await?;
+    let response = client
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let data = json_response(response).await?;
+    let content = data["content"]
+        .as_str()
+        .ok_or("同步文件格式无效")?
+        .split_whitespace()
+        .collect::<String>();
+    if content.len() > MAX_FILE * 4 / 3 + 8 {
+        return Err("同步文件过大".into());
+    }
+    let sha = data["sha"].as_str().ok_or("缺少文件版本")?.to_owned();
+    Ok(Some(Snapshot { sha, content }))
+}
+
+#[tauri::command]
+pub async fn github_write(
+    repository: String,
+    token: String,
+    content: String,
+    sha: Option<String>,
+) -> Reply<()> {
+    if content.len() > MAX_FILE * 4 / 3 + 8 {
+        return Err("加密后的同步文件超过 720 KiB".into());
+    }
+    let client = client()?;
+    let url = private_repository(&client, &repository, &token).await?;
+    let mut data = json!({ "message": "Sync encrypted Kavro settings", "content": content });
+    if let Some(sha) = sha {
+        data["sha"] = Value::String(sha);
+    }
+    let response = client
+        .put(url)
+        .bearer_auth(token)
+        .json(&data)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    if response.status() == StatusCode::CONFLICT
+        || response.status() == StatusCode::UNPROCESSABLE_ENTITY
+    {
+        return Err("远端文件已变化，请重新读取再同步".into());
+    }
+    json_response(response).await?;
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct DeviceCode {
+    device_code: String,
+    user_code: String,
+    interval: u64,
+    expires_in: u64,
+}
+
+#[tauri::command]
+pub async fn github_device_start(app: AppHandle, client_id: String) -> Reply<DeviceCode> {
+    if client_id.len() > 64
+        || client_id.is_empty()
+        || !client_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err("GitHub Client ID 无效".into());
+    }
+    let response = client()?
+        .post("https://github.com/login/device/code")
+        .header("Accept", "application/json")
+        .form(&[("client_id", client_id.as_str()), ("scope", "repo")])
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let code = serde_json::from_value(json_response(response).await?)
+        .map_err(|_| "无法启动 GitHub 设备授权。请确认 Client ID 已启用 Device Flow")?;
+    app.opener()
+        .open_url("https://github.com/login/device", None::<&str>)
+        .map_err(|error| error.to_string())?;
+    Ok(code)
+}
+
+#[tauri::command]
+pub async fn github_device_poll(client_id: String, device_code: String) -> Reply<Value> {
+    let response = client()?
+        .post("https://github.com/login/oauth/access_token")
+        .header("Accept", "application/json")
+        .form(&[
+            ("client_id", client_id.as_str()),
+            ("device_code", device_code.as_str()),
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ])
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    json_response(response).await
+}

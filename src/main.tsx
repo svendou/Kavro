@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
-import { Activity, Box, Brush, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, Box, Brush, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -15,6 +15,10 @@ import { ActionMenu, FolderIcon, IconButton, Modal } from "./ui";
 import { Resizer } from "./Resizer";
 import { PasswordInput } from "./PasswordInput";
 import { QuickCommands } from "./QuickCommands";
+import { AssetsOverview } from "./AssetsOverview";
+import { PreferencesDialog } from "./PreferencesDialog";
+import { clampSize, keyChord, preferenceKey, readPreferences } from "./preferences";
+import type { Preferences } from "./preferences";
 import { Updates, useUpdates } from "./Updates";
 import { initConfig, updateConfig } from "./settings";
 import "@fontsource-variable/jetbrains-mono";
@@ -262,7 +266,9 @@ function App() {
   const [folderDialog, setFolderDialog] = useState<{ rename?: string }>();
   const [folderError, setFolderError] = useState("");
   const [inspector, setInspector] = useState<"containers" | "commands">("containers");
-  const [commandsDialog, setCommandsDialog] = useState(false);
+  const [leftPane, setLeftPane] = useState<"assets" | "commands">("assets");
+  const [preferences, setPreferences] = useState(readPreferences);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [logs, setLogs] = useState<LogTarget>();
   const [output, setOutput] = useState<{ title: string; content: string }>();
   const [prompt, setPrompt] = useState<Prompt>();
@@ -279,8 +285,23 @@ function App() {
       if (!event.key || event.key === "kavro-hosts" || event.key.startsWith(hostPrefix)) setHosts(readHosts());
       if (!event.key || event.key.startsWith(groupPrefix)) setFolders(readGroups());
     }
+    function restore() {
+      setHosts(readHosts());
+      setFolders(readGroups());
+      setPreferences(readPreferences());
+      setLayout(readLayout());
+    }
+    function syncPreferences(event: StorageEvent) {
+      if (event.key === preferenceKey) setPreferences(readPreferences());
+    }
     window.addEventListener("storage", sync);
-    return () => window.removeEventListener("storage", sync);
+    window.addEventListener("storage", syncPreferences);
+    window.addEventListener("kavro-config-restored", restore);
+    return () => {
+      window.removeEventListener("storage", sync);
+      window.removeEventListener("storage", syncPreferences);
+      window.removeEventListener("kavro-config-restored", restore);
+    };
   }, []);
   const onPath = useCallback((key: string, path: string) => setPaths((current) => current[key] === path ? current : { ...current, [key]: path }), []);
   const onStatus = useCallback((key: string, value: boolean) => setOnline((current) => ({ ...current, [key]: value })), []);
@@ -489,9 +510,47 @@ function App() {
   function insertCommand(text: string) {
     if (!session) return;
     pickTab(active);
-    setCommandsDialog(false);
     setTool({ pane: session, action: "paste", text, sequence: id() });
   }
+  function updatePreferences(next: Preferences) {
+    updateConfig({ [preferenceKey]: next });
+    setPreferences(next);
+  }
+  const zoomTerminal = useCallback((delta: number) => {
+    const current = readPreferences();
+    const size = clampSize(current.size + delta);
+    if (size !== current.size) {
+      const next = { ...current, size };
+      updateConfig({ [preferenceKey]: next });
+      setPreferences(next);
+    }
+  }, []);
+  function showCommands() {
+    setLeftPane("commands");
+    setShowAssets(true);
+  }
+  useEffect(() => {
+    document.documentElement.dataset.theme = preferences.theme;
+    document.documentElement.dataset.uiFont = preferences.uiFont;
+  }, [preferences.theme, preferences.uiFont]);
+  useEffect(() => {
+    function hotkey(event: KeyboardEvent) {
+      if (event.isComposing || document.querySelector("dialog[open]")) return;
+      const chord = keyChord(event);
+      if (!chord) return;
+      if (chord === preferences.hotkeys.newHost) addHost();
+      else if (chord === preferences.hotkeys.commands) {
+        if (showAssets && leftPane === "commands") setShowAssets(false);
+        else showCommands();
+      } else if (chord === preferences.hotkeys.find && page === "terminal" && dock !== "full" && tab) {
+        setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() });
+      } else return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    window.addEventListener("keydown", hotkey, true);
+    return () => window.removeEventListener("keydown", hotkey, true);
+  }, [preferences.hotkeys, tab, page, dock, showAssets, leftPane]);
   function windowAction(action: () => Promise<void>) {
     void action().catch((error) => notify(message(error)));
   }
@@ -513,17 +572,24 @@ function App() {
     </header>
     <div className="app-body">
       <nav className="rail" aria-label="快捷导航">
-        <div><IconButton label="资产列表" active={showAssets} onClick={() => setShowAssets((value) => !value)}><PanelLeft size={18} /></IconButton>
+        <div><IconButton label="资产列表" active={showAssets && leftPane === "assets"} onClick={() => {
+          setShowAssets(!showAssets || leftPane !== "assets"); setLeftPane("assets");
+        }}><PanelLeft size={18} /></IconButton>
           <IconButton label="终端工作台" active={page === "terminal" && dock !== "full"} onClick={() => { setPage("terminal"); if (dock === "full") setDock("split"); }}><SquareTerminal size={20} /></IconButton>
           <IconButton label="Xftp 文件传输" active={page === "terminal" && dock === "full"} onClick={switchFiles}><FolderOpen size={20} /></IconButton>
-          <IconButton label="快捷指令" onClick={() => setCommandsDialog(true)}><Zap size={19} /></IconButton>
+          <IconButton label="快捷指令" active={showAssets && leftPane === "commands"} onClick={() => {
+            if (showAssets && leftPane === "commands") setShowAssets(false); else showCommands();
+          }}><Zap size={19} /></IconButton>
           <IconButton label="Docker" active={page === "docker"} onClick={() => { setPage("docker"); if (dock === "full") setDock("split"); }}><Box size={20} /></IconButton>
           <IconButton label="主机监控" active={showMetrics} onClick={() => setShowMetrics((value) => !value)}><Activity size={20} /></IconButton></div>
-        <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={20} /></IconButton>
+        <div><IconButton label="设置" onClick={() => setSettingsOpen(true)}><Settings size={19} /></IconButton>
+          <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={20} /></IconButton></div>
       </nav>
       <div className={`desk ${showAssets ? "with-assets" : ""} ${showMetrics ? "with-inspector" : ""}`}
         style={{ "--left-width": layout.left + "px", "--right-width": layout.right + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
-        {showAssets && <Assets hosts={hosts} folders={folders} selected={tab?.host.id} connected={connected} onPick={pickHost} edit={setHostDialog}
+        {showAssets && leftPane === "commands" && <QuickCommands connected={Boolean(session)}
+          insert={insertCommand} collapse={() => setShowAssets(false)} />}
+        {showAssets && leftPane === "assets" && <Assets hosts={hosts} folders={folders} selected={tab?.host.id} connected={connected} onPick={pickHost} edit={setHostDialog}
           isOpen={(host) => tabs.some((entry) => entry.host.id === host.id && !entry.container)}
           newSession={(host) => activate(sshTab(host))} newWindow={openWindow}
           clone={(host) => saveHost({ ...host, id: id(), name: host.name + " 副本" })} remove={setRemoval} forget={(host) => void forgetHost(host)}
@@ -554,11 +620,11 @@ function App() {
                 </div>
               </div>
               <div className="terminals" hidden={page !== "terminal"}>
-                {!tabs.length && <div className="inline-empty"><SquareTerminal size={24} /><button className="pill primary" onClick={() => addHost()}>新建 SSH 连接</button></div>}
+                {!tabs.length && <AssetsOverview hosts={hosts} folders={folders} connect={pickHost} add={() => addHost()} />}
                 {tabs.map((entry) => <div key={entry.id} hidden={entry.id !== active} className={"pane-set " + entry.direction}>
                   {entry.panes.map((pane, index) => <div className={"pane-slot" + (entry.focusedPaneId === pane.id ? " focused" : "")} key={pane.id}>
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
-                    <TerminalPane pane={pane} onPath={onPath} onStatus={onStatus} onFocus={onFocus} trust={trust} askCredential={askCredential} notify={notify}
+                    <TerminalPane pane={pane} preferences={preferences} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onFocus={onFocus} trust={trust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined}
                       reconnect={entry.host && !entry.container ? () => reconnect(entry, undefined, pane.id) : undefined} />
                   </div>)}
@@ -575,14 +641,14 @@ function App() {
           <Telemetry session={session} />
           <section className="island inspector-tools">
             <div className="docker-tabs" aria-label="主机工具">
-              {([["containers", "容器"], ["commands", "快捷指令"]] as const).map(([key, label]) =>
+              {([["containers", "容器"], ["commands", "收藏"]] as const).map(([key, label]) =>
                 <button key={key} className={inspector === key ? "selected" : ""} aria-pressed={inspector === key}
                   onClick={() => setInspector(key)}>{label}</button>)}
             </div>
             <div className="inspector-content" hidden={inspector !== "containers"}>
               <Docker session={session} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify} />
             </div>
-            {inspector === "commands" && <QuickCommands connected={Boolean(session)} insert={insertCommand} />}
+            {inspector === "commands" && <QuickCommands favorites connected={Boolean(session)} insert={insertCommand} openLibrary={showCommands} />}
           </section>
         </aside>}
       </div>
@@ -597,9 +663,7 @@ function App() {
           <button className="pill primary">{folderDialog.rename ? "保存" : "创建"}</button></footer>
       </form>
     </Modal>}
-    {commandsDialog && <Modal title="快捷指令" dismiss={() => setCommandsDialog(false)}>
-      <QuickCommands connected={Boolean(session)} insert={insertCommand} />
-    </Modal>}
+    {settingsOpen && <PreferencesDialog value={preferences} update={updatePreferences} close={() => setSettingsOpen(false)} />}
     {logs && <DockerLogs target={logs} close={() => setLogs(undefined)} />}
     {removal && <Modal title="移除 SSH 主机" dismiss={() => setRemoval(undefined)}>
       <div className="dialog-content"><p>移除「{removal.name}」的连接配置和已保存的凭据？</p></div>

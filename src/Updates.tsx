@@ -6,6 +6,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { hasDesktop, message, request } from "./data";
 import { finishConfigWrites } from "./settings";
+import notes from "../RELEASE_NOTES.md?raw";
 
 const releases = "https://github.com/svendou/Kavro/releases/latest";
 
@@ -88,16 +89,15 @@ export function useUpdates(automatic: boolean) {
   async function openRelease() {
     try { await openUrl(releases); } catch (error) { setStatus(message(error)); }
   }
-  async function openConfig() {
-    try { await request("reveal_config"); } catch (error) { setStatus(message(error)); }
-  }
-  return { version, available, ready, pending, status, installable, checkForUpdate, install, openRelease, openConfig };
+  return { version, available, ready, pending, status, installable, checkForUpdate, install, openRelease };
 }
 
 export function Updates({ updates, connected }: { updates: ReturnType<typeof useUpdates>; connected: boolean }) {
   return <>
     <div className="dialog-content updates">
-      <p>Kavro {updates.version && "v" + updates.version}</p>
+      <h3>当前版本 {updates.version ? "v" + updates.version : ""}</h3>
+      <ul className="current-notes">{notes.split("\n").filter((line) => line.startsWith("- ")).map((line) =>
+        <li key={line}>{line.slice(2).replaceAll("`", "")}</li>)}</ul>
       {updates.available && <><strong>v{updates.available.version}</strong>
         {updates.available.body && <pre>{updates.available.body}</pre>}
         {updates.ready && connected && <p className="muted">重启会结束当前 SSH 会话。</p>}
@@ -105,7 +105,6 @@ export function Updates({ updates, connected }: { updates: ReturnType<typeof use
       {updates.status && <p role="status">{updates.status}</p>}
     </div>
     <footer className="dialog-actions">
-      <button className="pill" disabled={!hasDesktop} onClick={() => void updates.openConfig()}>配置文件</button>
       <span className="spacer" />
       <button className="pill" disabled={!hasDesktop} onClick={() => void updates.openRelease()}>发布页</button>
       <button className="pill" disabled={!hasDesktop || updates.pending} onClick={() => void updates.checkForUpdate()}>检查更新</button>

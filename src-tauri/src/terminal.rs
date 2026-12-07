@@ -62,6 +62,13 @@ kavro_report_cwd() {
   done
   printf '\033]7;file://localhost%s\007' "$escaped"
   if [[ $PS1 != *kavro-prompt* ]]; then
+    if [[ -z $NO_COLOR && $PS1 != *'\e['* && $PS1 != *'\033['* && $PS1 != *$'\e['* ]]; then
+      if [[ $EUID -eq 0 ]]; then
+        PS1='\[\e[1;35m\]'"$PS1"'\[\e[0m\]'
+      else
+        PS1='\[\e[1;32m\]'"$PS1"'\[\e[0m\]'
+      fi
+    fi
     PS1+='\[\e]133;kavro-prompt\a\]'
   fi
   return "$kavro_status"
@@ -113,7 +120,7 @@ pub async fn open_ssh(
             channel
                 .exec(
                     true,
-                    format!("exec bash --rcfile /dev/fd/3 -i 3<<'KAVRO_BASH_RC'\n{BASH_CWD_SETUP}KAVRO_BASH_RC\n"),
+                    format!("exec bash --rcfile /dev/fd/3 -i 3<<'KAVRO_BASH_RC'\n{BASH_CWD_SETUP}{}\nKAVRO_BASH_RC\n", include_str!("shell-colors.sh")),
                 )
                 .await
                 .map_err(|error| error.to_string())?;

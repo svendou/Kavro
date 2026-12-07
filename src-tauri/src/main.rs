@@ -3,6 +3,7 @@
 mod credentials;
 mod docker;
 mod files;
+mod github;
 mod logs;
 mod settings;
 mod ssh;
@@ -367,6 +368,13 @@ fn main() {
             settings::load_config,
             settings::patch_config,
             settings::reveal_config,
+            settings::config_path,
+            settings::choose_config_location,
+            settings::restore_config,
+            github::github_read,
+            github::github_write,
+            github::github_device_start,
+            github::github_device_poll,
             can_install_update,
             read_ssh_credential,
             has_ssh_credential,

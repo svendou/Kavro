@@ -119,7 +119,7 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
   showLogs: (session: string, object: string, name: string) => void;
   notify: (text: string) => void;
 }) {
-  const [images, setImages] = useState(false);
+  const [images, setImages] = useState(!compact);
   const [launch, setLaunch] = useState<LaunchTarget>();
   const [templates, setTemplates] = useState(readLaunchTemplates);
   function saveTemplate(value: LaunchForm) {
@@ -197,16 +197,16 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
   const canForce = selected && ["remove", "image-remove"].includes(selected.key);
   const requiresForce = selected && ((selected.refs?.length ?? 0) > 0 || (selected.key === "remove" && selected.running));
   return <section className={compact ? "island docker compact" : "island docker"}>
-    <header className="panel-header"><div className="panel-title"><Box size={16} /><h2>{compact ? "当前容器" : "当前主机 Docker"}</h2></div>
+    <header className={compact ? "panel-header" : "docker-tabs docker-toolbar"}>
+      {compact ? <div className="panel-title"><Box size={16} /><h2>当前容器</h2></div> : <>
+        <button className={images ? "selected" : ""} onClick={() => setImages(true)}><Layers size={16} />镜像</button>
+        <button className={!images ? "selected" : ""} onClick={() => setImages(false)}><Box size={16} />容器</button>
+      </>}
       <div className="panel-actions">
         {images && session && <button className="pill" disabled={acting} onClick={() => void action("prune", "清理悬空镜像")}>清理悬空镜像</button>}
         <button className="icon" aria-label="刷新 Docker 列表" title="刷新 Docker 列表" disabled={!session} onClick={() => setRevision((value) => value + 1)}><RefreshCw size={15} className={pending && session ? "spin" : ""} /></button>
       </div>
     </header>
-    {!compact && <div className="docker-tabs">
-      <button className={!images ? "selected" : ""} onClick={() => setImages(false)}><Box size={16} />容器</button>
-      <button className={images ? "selected" : ""} onClick={() => setImages(true)}><Layers size={16} />镜像</button>
-    </div>}
     <div className="docker-body">
       {!session || !data?.items.length ? <div className="inline-empty">
         {session ? <Box size={22} /> : <Server size={22} />}
@@ -268,11 +268,20 @@ export function LogViewer({ content }: { content: string }) {
   let color: string | undefined;
   const clean = content.replace(new RegExp(esc + "\\][^\\x07\\x1b]*(?:\\x07|" + esc + "\\\\)", "g"), "");
   return <pre className="log-content" tabIndex={0} aria-label="容器日志">{clean.trimEnd().split("\n").map((line, index) => {
-    const severity = /\b(error|fatal|panic|critical)\b/i.test(line) ? "error"
-      : /\b(warn|warning)\b/i.test(line) ? "warn"
-      : /\b(info|notice)\b/i.test(line) ? "info" : "";
-    const spans = [];
     let start = 0;
+    const spans = [];
+    if (!color && !line.includes(esc + "[")) {
+      const tokens = /\b(error|fatal|panic|critical|warn|warning|info|notice|debug|trace)\b(?=\s*(?:[:|]|\s))|(?<="\s)\b[1-5]\d{2}\b/gi;
+      for (const match of line.matchAll(tokens)) {
+        spans.push(line.slice(start, match.index));
+        const value = match[0];
+        const tone = /^(?:[5]|error|fatal|panic|critical)/i.test(value) ? "error"
+          : /^(?:[4]|warn)/i.test(value) ? "warn" : /^[123]/.test(value) ? "success" : "info";
+        spans.push(<span className={"log-token " + tone} key={match.index}>{value}</span>);
+        start = match.index + value.length;
+      }
+      return <span key={index}>{spans}{line.slice(start)}{"\n"}</span>;
+    }
     for (const match of line.matchAll(sequences)) {
       spans.push(<span key={start} style={{ color }}>{line.slice(start, match.index)}</span>);
       for (const value of (match[1] || "0").split(";").map(Number)) {
@@ -282,6 +291,6 @@ export function LogViewer({ content }: { content: string }) {
       start = match.index + match[0].length;
     }
     spans.push(<span key={start} style={{ color }}>{line.slice(start)}</span>);
-    return <span key={index} className={"log-line " + severity}>{spans}{"\n"}</span>;
+    return <span key={index} className="log-line">{spans}{"\n"}</span>;
   })}</pre>;
 }
