@@ -38,6 +38,14 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
   const [matched, setMatched] = useState<boolean>();
   const [closed, setClosed] = useState(false);
   const [prediction, setPrediction] = useState("");
+  const [fontsReady, setFontsReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const ready = () => { if (active) setFontsReady(true); };
+    const timer = setTimeout(ready, 1800);
+    void document.fonts.load('13px "JetBrains Mono Variable"').then(ready, ready);
+    return () => { active = false; clearTimeout(timer); };
+  }, []);
   const [context, setContext] = useState<{ x: number; y: number }>();
   useEffect(() => {
     if (tool?.action === "search") {
@@ -55,7 +63,7 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
   const [status, setStatus] = useState("正在启动终端…");
   useEffect(() => {
     const element = holder.current;
-    if (!element) return;
+    if (!element || !fontsReady) return;
     if (!hasDesktop) {
       setStatus("请在 Kavro 桌面应用中打开终端");
       return;
@@ -70,6 +78,9 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
       cursorStyle: "bar",
       fontFamily: '"JetBrains Mono Variable", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace',
       fontSize: 13,
+      fontWeight: 400,
+      fontWeightBold: 600,
+      letterSpacing: 0,
       lineHeight: 1.25,
       scrollback: 5000,
       theme: {
@@ -104,10 +115,14 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
       return true;
     });
     terminal.attachCustomKeyEventHandler((event) => {
-      if (event.type === "keydown" && event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.altKey && suggestion) {
+      if (event.type === "keydown" && event.key === "ArrowRight" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && suggestion) {
         event.preventDefault();
         terminal.input(suggestion, true);
         return false;
+      }
+      if (event.type === "keydown" && event.key === "Escape" && suggestion) {
+        command = undefined;
+        refreshPrediction();
       }
       if (event.type === "keydown" && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
@@ -166,13 +181,6 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
       }, 55);
     });
     observer.observe(element);
-    void document.fonts.load('13px "JetBrains Mono Variable"').then(() => {
-      if (mounted && element.clientWidth) {
-        terminal.clearTextureAtlas();
-        fit.fit();
-        if (opened && !ended) void request("terminal_resize", { id: pane.id, cols: terminal.cols, rows: terminal.rows }).catch(() => undefined);
-      }
-    }).catch(() => undefined);
 
     function terminalEvents() {
       const events = new Channel<TerminalEvent>();
@@ -250,7 +258,7 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
       finder.current = null;
       if (opened) void request("close_terminal", { id: pane.id });
     };
-  }, [pane, onPath, onStatus, trust, askCredential, notify]);
+  }, [pane, onPath, onStatus, trust, askCredential, notify, fontsReady]);
 
   function search(value: string, backwards = false) {
     if (!value) {
@@ -271,7 +279,7 @@ export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onF
         event.preventDefault();
         setContext({ x: event.clientX, y: event.clientY });
       }} />
-      {prediction && <div className="terminal-prediction"><code>{prediction}</code><kbd>Tab</kbd></div>}
+      {prediction && <div className="terminal-prediction"><code>{prediction}</code><kbd>→</kbd></div>}
       <ActionMenu label="终端操作" contextOnly context={context} restoreFocus={() => term.current?.focus()} items={[
         { label: "复制", disabled: !term.current?.hasSelection(), action: () => {
           const selection = term.current?.getSelection();

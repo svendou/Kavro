@@ -10,7 +10,9 @@ pub struct RunOptions {
     ports: Vec<String>,
     mounts: Vec<String>,
     env: Vec<String>,
-    args: Vec<String>,
+    args: String,
+    #[serde(default)]
+    entrypoint: String,
 }
 
 pub fn quote(value: &str) -> String {
@@ -36,8 +38,12 @@ pub fn run_command(image: &str, options: RunOptions) -> Reply<String> {
     ] {
         arguments.extend(values.into_iter().map(|value| flag.to_owned() + &value));
     }
+    if !options.entrypoint.is_empty() {
+        arguments.push("--entrypoint=".to_owned() + &options.entrypoint);
+    }
     arguments.push(image.to_owned());
-    arguments.extend(options.args);
+    let args = shlex::split(&options.args).ok_or("启动参数中的引号未闭合")?;
+    arguments.extend(args);
     if arguments.len() > 160
         || arguments.iter().any(|arg| arg.contains('\0'))
         || arguments.iter().map(String::len).sum::<usize>() > 32 * 1024
@@ -64,10 +70,13 @@ mod tests {
             ports: vec!["8080:80".into()],
             mounts: vec![],
             env: vec!["VALUE=O'Reilly; $(echo hi)".into()],
-            args: vec!["--serve".into()],
+            args: "--serve --port 8080 -g \"daemon off;\"".into(),
+            entrypoint: "/bin/nginx".into(),
         };
         let command = run_command("ab1234567890", options).unwrap();
         assert!(command.contains("'--env=VALUE=O'\\''Reilly; $(echo hi)'"));
-        assert!(command.ends_with("'ab1234567890' '--serve'"));
+        assert!(command.ends_with(
+            "'--entrypoint=/bin/nginx' 'ab1234567890' '--serve' '--port' '8080' '-g' 'daemon off;'"
+        ));
     }
 }

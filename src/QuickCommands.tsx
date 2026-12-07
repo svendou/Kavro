@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Plus } from "lucide-react";
 import { id } from "./data";
+import { updateConfig } from "./settings";
 import { IconButton } from "./ui";
 
 type Command = { id: string; name: string; text: string };
@@ -43,7 +44,7 @@ export function QuickCommands({ connected, insert }: { connected: boolean; inser
       setError("请输入名称和有效的命令或脚本。");
       return;
     }
-    localStorage.setItem(prefix + editing.id, JSON.stringify({ id: editing.id, name, text }));
+    updateConfig({ [prefix + editing.id]: { id: editing.id, name, text } });
     window.dispatchEvent(new Event("kavro-commands"));
     setEditing(undefined);
   }
@@ -57,7 +58,7 @@ export function QuickCommands({ connected, insert }: { connected: boolean; inser
       {error && <p className="inline-error" role="alert">{error}</p>}
       <div className="panel-actions">
         {commands.some((command) => command.id === editing.id) && <button type="button" className="pill danger" onClick={() => {
-          localStorage.removeItem(prefix + editing.id);
+          updateConfig({}, [prefix + editing.id]);
           window.dispatchEvent(new Event("kavro-commands"));
           setEditing(undefined);
         }}>删除</button>}

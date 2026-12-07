@@ -13,7 +13,10 @@ export function IconButton({ label, children, onClick, disabled, active }: {
 export function Modal({ title, children, dismiss, wide }: { title: string; children: ReactNode; dismiss: () => void; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => { ref.current?.showModal(); }, []);
+  useEffect(() => {
+    ref.current?.showModal();
+    ref.current?.querySelector<HTMLElement>("[data-modal-focus]")?.focus();
+  }, []);
   return <dialog ref={ref} className={wide ? "modal wide" : "modal"} aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); dismiss(); }}>
     <header className="panel-header"><h2 id={titleId}>{title}</h2><IconButton label="关闭对话框" onClick={dismiss}><X size={17} /></IconButton></header>
     {children}

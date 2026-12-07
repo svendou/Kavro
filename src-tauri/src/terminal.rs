@@ -45,7 +45,13 @@ async fn wait_for_ssh_reply(
 }
 
 const BASH_CWD_SETUP: &str = r#"
+if [[ -r /etc/profile ]]; then . /etc/profile; fi
+for kavro_profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+  if [[ -r $kavro_profile ]]; then . "$kavro_profile"; break; fi
+done
+unset kavro_profile
 kavro_report_cwd() {
+  local kavro_status=$?
   local LC_ALL=C path=$PWD escaped= char hex index
   for ((index=0; index < ${#path}; index++)); do
     char=${path:index:1}
@@ -55,10 +61,15 @@ kavro_report_cwd() {
     esac
   done
   printf '\033]7;file://localhost%s\007' "$escaped"
+  if [[ $PS1 != *kavro-prompt* ]]; then
+    PS1+='\[\e]133;kavro-prompt\a\]'
+  fi
+  return "$kavro_status"
 }
-kavro_report_cwd
-if [[ $PS1 != *kavro-prompt* ]]; then
-  PS1+='\[\e]133;kavro-prompt\a\]'
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then
+  PROMPT_COMMAND+=(kavro_report_cwd)
+else
+  PROMPT_COMMAND="${PROMPT_COMMAND}"$'\n'kavro_report_cwd
 fi
 "#;
 
@@ -99,11 +110,10 @@ pub async fn open_ssh(
                 .await
                 .map_err(|error| error.to_string())?;
         } else if remote.uses_bash().await {
-            let setup = crate::docker::quote(BASH_CWD_SETUP);
             channel
                 .exec(
                     true,
-                    format!("export PROMPT_COMMAND={setup}; exec bash -il"),
+                    format!("exec bash --rcfile /dev/fd/3 -i 3<<'KAVRO_BASH_RC'\n{BASH_CWD_SETUP}KAVRO_BASH_RC\n"),
                 )
                 .await
                 .map_err(|error| error.to_string())?;

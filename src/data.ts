@@ -1,5 +1,6 @@
 
 import { invoke } from "@tauri-apps/api/core";
+import { updateConfig } from "./settings";
 
 export type Host = {
   id: string;
@@ -56,7 +57,7 @@ export function readHosts(): Host[] {
 }
 
 export function writeHost(profile: string, host: Host | null) {
-  localStorage.setItem(hostPrefix + profile, JSON.stringify(host));
+  updateConfig({ [hostPrefix + profile]: host });
 }
 
 export function readGroups() {

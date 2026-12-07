@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { Activity, Box, HardDrive, Layers, Network, RefreshCw, Server } from "lucide-react";
 import { bytes, message, request } from "./data";
+import { updateConfig } from "./settings";
 import { ActionMenu, Modal } from "./ui";
 import { DockerRun, readLaunchTemplates } from "./DockerRun";
 import type { LaunchForm, LaunchTarget } from "./DockerRun";
@@ -90,7 +91,7 @@ export function Telemetry({ session }: { session: string | null }) {
   return <section className="island telemetry">
     <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span></header>
     <div className="metrics">
-      <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " 逻辑核" : undefined} tint="#2dd4bf" /><Gauge label="内存" value={ram} detail={ramDetail} tint="#818cf8" /></div>
+      <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " C" : undefined} tint="#2dd4bf" /><Gauge label="内存" value={ram} detail={ramDetail} tint="#818cf8" /></div>
       <div className="network-panel">
         <div className="metric-line"><Network size={15} /><span>网络</span><span className="mono" title="接收 / 发送">{metrics?.rxRate != null ? `${bytes(metrics.rxRate)}/s ↓ ${bytes(metrics.txRate ?? 0)}/s ↑` : "—"}</span></div>
         <NetworkChart points={points} />
@@ -115,7 +116,7 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
   session: string | null; compact?: boolean;
   openContainer: (id: string, name: string) => void;
   showOutput: (title: string, content: string) => void;
-  showLogs: (session: string, title: string, content: string) => void;
+  showLogs: (session: string, object: string, name: string) => void;
   notify: (text: string) => void;
 }) {
   const [images, setImages] = useState(false);
@@ -124,7 +125,7 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
   function saveTemplate(value: LaunchForm) {
     if (!launch) return;
     const next = { ...readLaunchTemplates(), [launch.templateKey]: value };
-    localStorage.setItem("kavro-docker-launch", JSON.stringify(next));
+    updateConfig({ "kavro-docker-launch": next });
     setTemplates(next);
   }
   const [revision, setRevision] = useState(0);
@@ -150,9 +151,7 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
     setActing(true);
     try {
       const output = await request<string>("docker_action", { id: target, action: key, object, force, volumes });
-      if (key === "logs") {
-        showLogs(target, name + " · 最近 200 条日志", output);
-      } else if (["inspect", "image-inspect", "image-history", "prune"].includes(key) && output.trim()) {
+      if (["inspect", "image-inspect", "image-history", "prune"].includes(key) && output.trim()) {
         showOutput(label + " · " + name, output);
       } else notify(label + "完成");
       setRevision((value) => value + 1);
@@ -170,6 +169,7 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
       return;
     }
     if (key === "shell" && item) { openContainer(item.ID, name); return; }
+    if (key === "logs" && item) { showLogs(session, item.ID, name); return; }
     const object = item?.ID ?? "";
     if (!["remove", "image-remove", "prune", "stop", "restart"].includes(key)) {
       await execute(session, key, label, name, object);

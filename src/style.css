@@ -5,20 +5,20 @@
   font-family: var(--font-ui);
   font-size: 13px;
   line-height: 1.4;
-  --window: #212121;
-  --panel: #212121;
-  --recess: #191919;
+  --window: #19191b;
+  --panel: #222225;
+  --recess: #19191c;
   --hover: #2f2f2f;
   --edge: #363636;
   --text: #ececec;
   --muted: #b4b4b4;
-  --accent: #ececec;
+  --accent: #8ce4dc;
   --blue: #38bdf8;
   --good: #22c55e;
   --danger: #f87171;
   --amber: #fbbf24;
   --track: #3a3a3a;
-  --brand: #a3aca9;
+  --brand: #70cbbf;
   background: var(--window);
   color: var(--text);
 }
@@ -345,3 +345,23 @@ progress::-moz-progress-bar { background: var(--brand); }
 .file-toolbar input:disabled { opacity: 1; color: var(--muted); }
 .file-browser .inline-empty { font-size: 13px; line-height: 1.55; }
 .editor-shell .cm-scroller { font-family: var(--font-ui); }
+.host-form fieldset { border: 0; min-inline-size: 0; margin: 0; padding: 0; }
+.auth-field { display: grid; gap: 4px; color: var(--muted); }
+.auth-options { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--edge); border-radius: 7px; background: var(--recess); }
+.auth-options label { flex: 1; display: block; cursor: pointer; position: relative; }
+.auth-options input[type="radio"] { opacity: 0; position: absolute; width: 1px; height: 1px; }
+.auth-options span { display: block; text-align: center; white-space: nowrap; padding: 3px 7px; border-radius: 4px; color: var(--muted); }
+.auth-options input:checked + span { background: var(--hover); color: var(--text); }
+.auth-options input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -1px; }
+.connection-feedback { margin: 4px 0 8px; color: var(--good); }
+.connection-feedback.inline-error { color: var(--danger); }
+.folder-form input { width: 100%; min-height: 35px; }
+.log-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--edge); }
+.log-toolbar input, .log-toolbar select { min-height: 30px; min-width: 0; padding: 4px 7px; border: 1px solid var(--edge); border-radius: 6px; color: var(--text); background: var(--recess); }
+.log-toolbar input { flex: 1 1 170px; }
+.log-status { padding: 7px 13px 0; }
+.asset-folder { display: flex; align-items: center; gap: 2px; }
+.asset-folder .group-row { flex: 1; min-width: 0; }
+.asset-folder .group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-folder > .menu-trigger { opacity: 0; }
+.asset-folder:hover > .menu-trigger, .asset-folder:focus-within > .menu-trigger { opacity: 1; }

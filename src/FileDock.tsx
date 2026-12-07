@@ -247,7 +247,6 @@ export function FileDock({ mode, setMode, session, cwd }: {
       </form>
     </Modal>}
     {edit && <FileEditor file={edit} dismiss={() => setEdit(undefined)} saved={() => {
-      setEdit(undefined);
       remote.refresh();
       setResult({ text: "已保存 " + edit.name });
     }} />}

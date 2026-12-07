@@ -110,7 +110,7 @@ impl Remote {
             hostname: hostname.to_owned(),
             port: host.port,
             username: username.to_owned(),
-            fingerprint: host.fingerprint.ok_or("缺少经过验证的主机指纹")?,
+            fingerprint: Some(host.fingerprint.ok_or("缺少经过验证的主机指纹")?),
             key_file: host.key_file.filter(|path| !path.trim().is_empty()),
         };
         let supplied = host.secret.is_some();
@@ -168,7 +168,7 @@ impl Remote {
                 reason: Some(reason),
             }));
         }
-        let warning = if host.remember && supplied {
+        let warning = if (host.remember && supplied) || (!supplied && secret.is_some()) {
             credentials::remember(host.id, identity, secret.unwrap_or_default())
                 .await
                 .err()
@@ -311,7 +311,6 @@ impl Remote {
                 "docker container rm{force_arg}{volumes_arg} {id}",
                 id = docker_id(object)?
             ),
-            "logs" => format!("docker logs --tail 200 {id} 2>&1", id = docker_id(object)?),
             "inspect" => format!("docker inspect {id}", id = docker_id(object)?),
             "image-remove" => {
                 if !force && !self.docker_image_users(object).await?.is_empty() {

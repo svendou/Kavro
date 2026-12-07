@@ -35,7 +35,6 @@ type_text() { xdotool type --clearmodifiers --delay 3 "$1"; }
 click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
 click 243 70
 sleep .5
-click 560 322
 type_text "Integration"
 xdotool key Tab Tab
 type_text "127.0.0.1"
@@ -45,7 +44,7 @@ xdotool key Tab ctrl+a
 type_text "kavro-smoke"
 xdotool key Tab Tab
 type_text "$password"
-xdotool key Tab Tab Tab Tab Return
+xdotool key Tab Tab space Tab Tab Tab Return
 sleep 2
 xdotool key Tab Tab Return
 for _ in $(seq 1 8); do

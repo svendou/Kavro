@@ -3,6 +3,8 @@
 mod credentials;
 mod docker;
 mod files;
+mod logs;
+mod settings;
 mod ssh;
 mod terminal;
 
@@ -90,6 +92,32 @@ async fn read_ssh_credential(
 }
 
 #[tauri::command]
+async fn has_ssh_credential(profile: String, identity: credentials::Identity) -> Reply<bool> {
+    credentials::read(profile, identity)
+        .await
+        .map(|secret| secret.is_some())
+}
+
+#[tauri::command]
+async fn save_ssh_credential(
+    profile: String,
+    identity: credentials::Identity,
+    secret: String,
+) -> Reply<()> {
+    credentials::remember(profile, identity, secret).await
+}
+
+#[tauri::command]
+async fn test_ssh(host: ssh::Connection) -> Reply<ssh::OpenResult> {
+    match ssh::Remote::connect(host).await? {
+        Ok(_) => Ok(ssh::OpenResult::Connected {
+            credential_warning: None,
+        }),
+        Err(result) => Ok(result),
+    }
+}
+
+#[tauri::command]
 async fn open_ssh(
     id: String,
     host: ssh::Connection,
@@ -164,8 +192,9 @@ async fn terminal_resize(
 }
 
 #[tauri::command]
-fn close_terminal(id: String, state: State<'_, Workspace>) {
+fn close_terminal(id: String, state: State<'_, Workspace>, streams: State<'_, logs::Streams>) {
     state.0.lock().unwrap().entries.remove(&id);
+    streams.close_session(&id);
 }
 
 #[tauri::command]
@@ -296,11 +325,23 @@ async fn docker_action(
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            let window = app
+                .get_webview_window("main")
+                .or_else(|| app.webview_windows().into_values().next());
+            if let Some(window) = window {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Workspace::default())
+        .manage(settings::Config::default())
+        .manage(logs::Streams::default())
         .setup(|app| {
             app.state::<Workspace>()
                 .0
@@ -318,12 +359,19 @@ fn main() {
                 sessions
                     .entries
                     .retain(|_, session| session.window != window.label());
+                window.state::<logs::Streams>().close_window(window.label());
             }
         })
         .invoke_handler(tauri::generate_handler![
             open_host_window,
+            settings::load_config,
+            settings::patch_config,
+            settings::reveal_config,
             can_install_update,
             read_ssh_credential,
+            has_ssh_credential,
+            save_ssh_credential,
+            test_ssh,
             open_ssh,
             forget_ssh_credential,
             split_ssh,
@@ -337,6 +385,10 @@ fn main() {
             save_remote_text,
             host_metrics,
             docker_list,
+            logs::docker_logs,
+            logs::follow_docker_logs,
+            logs::stop_docker_logs,
+            logs::export_docker_logs,
             docker_run,
             docker_image_users,
             docker_action

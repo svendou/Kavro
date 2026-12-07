@@ -8,7 +8,7 @@ pub struct Identity {
     pub hostname: String,
     pub port: u16,
     pub username: String,
-    pub fingerprint: String,
+    pub fingerprint: Option<String>,
     #[serde(alias = "key_file")]
     pub key_file: Option<String>,
 }
@@ -32,7 +32,13 @@ pub async fn read(profile: String, identity: Identity) -> Reply<Option<String>> 
         };
         Ok(serde_json::from_str::<Record>(&value)
             .ok()
-            .filter(|record| record.identity == identity)
+            .filter(|record| {
+                let mut expected = record.identity.clone();
+                if expected.fingerprint.is_none() {
+                    expected.fingerprint = identity.fingerprint.clone();
+                }
+                expected == identity
+            })
             .map(|record| record.secret))
     })
     .await
@@ -45,10 +51,10 @@ pub async fn remember(profile: String, identity: Identity, secret: String) -> Re
             .map_err(|_| "无法保存 SSH 凭据".to_owned())?;
         entry(&profile)
             .and_then(|entry| entry.set_password(&value))
-            .map_err(|_| "SSH 已连接。系统凭据库不可用，凭据未保存".to_owned())
+            .map_err(|_| "系统凭据库不可用，凭据未保存".to_owned())
     })
     .await
-    .map_err(|_| "SSH 已连接。系统凭据保存失败".to_owned())?
+    .map_err(|_| "系统凭据保存失败".to_owned())?
 }
 
 pub async fn forget(profile: String) -> Reply<()> {
