@@ -285,7 +285,7 @@ impl Remote {
                         .await
                         .map_err(|error| error.to_string())
                 };
-                tokio::time::timeout(timeout, open)
+                tokio::time::timeout(Duration::from_secs(15), open)
                     .await
                     .map_err(|_| "SFTP 子系统启动超时".to_owned())?
             })

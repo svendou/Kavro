@@ -137,6 +137,18 @@ pub async fn open_ssh(
         .await
         .map_err(|_| "SSH 终端启动超时".to_owned())??;
 
+    let log_host: String = remote
+        .hostname
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
     let (tx, mut rx) = async_mpsc::channel(128);
     {
         let mut sessions = state.0.lock().unwrap();
@@ -155,18 +167,6 @@ pub async fn open_ssh(
             },
         );
     }
-    let log_host: String = remote
-        .hostname
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .take(80)
-        .collect();
     tauri::async_runtime::spawn(async move {
         let mut plain = PlainLog::default();
         let mut log = None;
