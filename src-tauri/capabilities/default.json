@@ -19,6 +19,8 @@
       ]
     },
     "core:app:allow-version",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:resources:allow-close",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",

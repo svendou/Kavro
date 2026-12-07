@@ -12,7 +12,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request } from "./data";
-import type { Auth, Host, OpenResult, Pane, TerminalEvent } from "./data";
+import type { Auth, Connection, Host, OpenResult, Pane, TerminalEvent } from "./data";
 import { ActionMenu } from "./ui";
 import { palettes, terminalFonts } from "./preferences";
 import type { Preferences } from "./preferences";
@@ -40,11 +40,13 @@ const commonCommands = ["ls -la", "pwd", "df -h", "du -sh ", "free -h", "docker 
 
 type Props = {
   pane: Pane;
+  autoFocus: boolean;
   preferences: Preferences;
   zoom: (delta: number) => void;
   onPath: (id: string, path: string) => void;
   onStatus: (id: string, connected: boolean) => void;
   trust: (host: Host, fingerprint: string, paneId: string, changed?: boolean) => Promise<boolean>;
+  saveTrust: (host: Host, fingerprint?: string) => void;
   askCredential: (host: Host, reason: string | null, paneId: string) => Promise<Auth | undefined>;
   onFocus: (id: string) => void;
   notify: (text: string) => void;
@@ -54,8 +56,10 @@ type Props = {
   tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean };
 };
 
-export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool }: Props) {
+export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool }: Props) {
   const holder = useRef<HTMLDivElement>(null);
+  const focusOnOpen = useRef(autoFocus);
+  focusOnOpen.current = autoFocus;
   const term = useRef<Terminal | null>(null);
   const webglAddon = useRef<WebglAddon | undefined>(undefined);
   const refit = useRef<() => void>(undefined);
@@ -396,12 +400,15 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       };
       try {
         if (pane.host) {
-          const host = { ...pane.host, settings: options.ssh };
+          const host: Connection & { settings: Preferences["ssh"] } = { ...pane.host, settings: options.ssh };
           let response: OpenResult | undefined;
           while (mounted) {
             response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
             if (response.type === "connected") {
-              if (response.credentialWarning && mounted) notify(response.credentialWarning);
+              if (mounted) {
+                saveTrust(pane.host, host.fingerprint);
+                if (response.credentialWarning) notify(response.credentialWarning);
+              }
               break;
             }
             if (!mounted) return;
@@ -410,6 +417,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
                 if (mounted) { setStatus("连接已取消"); setClosed(true); onStatus(pane.id, false); }
                 return;
               }
+              if (response.changed) host.previousFingerprint = host.fingerprint;
               host.fingerprint = response.fingerprint;
             } else {
               const auth = await askCredential(host, response.reason, pane.id);
@@ -431,7 +439,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
         }
         setStatus("");
         if (!ended) { onReconnected(); onStatus(pane.id, true); }
-        if (element?.offsetWidth) terminal.focus();
+        if (focusOnOpen.current && element?.offsetWidth) terminal.focus();
       } catch (error) {
         if (mounted) { setStatus(message(error)); setClosed(true); setInterrupted(retry > 0); onStatus(pane.id, false); }
       } finally {
@@ -460,7 +468,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       finder.current = null;
       if (opened) void request("close_terminal", { id: pane.id });
     };
-  }, [pane, onPath, onStatus, trust, askCredential, notify, fontsReady]);
+  }, [pane, onPath, onStatus, trust, saveTrust, askCredential, notify, fontsReady]);
 
   useEffect(() => {
     const terminal = term.current;

@@ -62,8 +62,8 @@ export function DockerRun({ target, template, saveTemplate, close, launched }: {
     }
   }
   return <Modal size="medium" title="从镜像启动容器" dismiss={() => { if (!running) close(); }}>
-    <form onSubmit={(event) => { event.preventDefault(); void start(); }}>
-      <div className="dialog-content launch-form">
+    <form className="fixed-form" onSubmit={(event) => { event.preventDefault(); void start(); }}>
+      <div className="dialog-content launch-form form-contents">
         <p className="mono" title={target.id}>{target.label}</p>
         <div className="launch-head">
           <label>容器名<input value={name} placeholder="自动生成" onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>

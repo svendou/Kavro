@@ -1,5 +1,6 @@
 import type { ITheme } from "@xterm/xterm";
 
+export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 export const preferenceKey = "kavro-preferences";
 
 export const appThemes = {
@@ -78,12 +79,37 @@ export const sftpDefaults = {
   localColumns: ["bytes", "modified"] as string[], remoteColumns: ["bytes", "modified"] as string[],
 };
 export type Shortcut = (typeof shortcuts)[number]["key"];
+const macHotkeys: Partial<Record<Shortcut, string>> = {
+  newHost: "Shift+Meta+N", find: "Meta+F", commands: "Meta+K", assets: "Meta+B",
+  refresh: "Meta+R", fullscreen: "Ctrl+Meta+F", newWindow: "Shift+Meta+H",
+  closeTab: "Meta+W", newTab: "Meta+T", splitRight: "Meta+D", splitDown: "Shift+Meta+D",
+};
+export function defaultHotkey(key: Shortcut, legacy: string, mac = isMac) {
+  const macDefault = mac && macHotkeys[key];
+  if (macDefault) return macDefault;
+  if (key === "find") return "Ctrl+Shift+F";
+  if (key === "closeTab") return "Ctrl+Shift+W";
+  return mac ? legacy.replace(/^Ctrl\+Shift\+/, "Shift+Meta+").replace(/^Ctrl\+/, "Meta+") : legacy;
+}
+
+export function terminalControlKey(event: KeyboardEvent) {
+  return event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && /^[a-z]$/i.test(event.key);
+}
+
+export function shortcutLabel(chord: string) {
+  if (!isMac) return chord;
+  const symbols: Record<string, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Meta: "⌘" };
+  return chord.split("+").map((part) => symbols[part] ?? part).join("");
+}
+
 export type Preferences = {
   appTheme: keyof typeof appThemes;
   terminalPalette: keyof typeof palettes;
   terminalFont: keyof typeof terminalFonts;
   uiFont: "jetbrains" | "system";
   size: number;
+  shortcutClick: "paste" | "execute";
+  hotkeyPlatform: "macos" | "other";
   updatePolicy: "download" | "notify" | "off";
   wheelZoom: boolean;
   suggest: boolean;
@@ -94,8 +120,10 @@ export type Preferences = {
 };
 export const defaults: Preferences = {
   appTheme: "dark", terminalPalette: "monokai", terminalFont: "jetbrains", uiFont: "system", size: 13,
+  shortcutClick: "paste",
+  hotkeyPlatform: isMac ? "macos" : "other",
   updatePolicy: "download", wheelZoom: true, suggest: true,
-  hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, chord])) as Preferences["hotkeys"],
+  hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, defaultHotkey(key, chord)])) as Preferences["hotkeys"],
   terminal: terminalDefaults,
   sftp: sftpDefaults,
   ssh: sshDefaults,
@@ -118,6 +146,8 @@ export function readPreferences(): Preferences {
       terminalFont: value.terminalFont && Object.hasOwn(terminalFonts, value.terminalFont) ? value.terminalFont : defaults.terminalFont,
       uiFont: value.uiFont === "jetbrains" ? "jetbrains" : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
+      shortcutClick: value.shortcutClick === "execute" ? "execute" : defaults.shortcutClick,
+      hotkeyPlatform: defaults.hotkeyPlatform,
       updatePolicy: value.updatePolicy === "notify" || value.updatePolicy === "off" ? value.updatePolicy : defaults.updatePolicy,
       wheelZoom: value.wheelZoom !== false,
       suggest: value.suggest !== false,
@@ -134,8 +164,11 @@ export function readPreferences(): Preferences {
         timeout: bounded(value.sftp?.timeout, 60, 600),
         localColumns: readColumns(value.sftp?.localColumns), remoteColumns: readColumns(value.sftp?.remoteColumns),
       },
-      hotkeys: Object.fromEntries(shortcuts.map(({ key, default: original }) =>
-        [key, typeof value.hotkeys?.[key] === "string" ? value.hotkeys[key] : original])) as Preferences["hotkeys"],
+      hotkeys: Object.fromEntries(shortcuts.map(({ key, default: original }) => {
+        const saved = value.hotkeys?.[key];
+        const previousDefault = value.hotkeyPlatform ? defaultHotkey(key, original, value.hotkeyPlatform === "macos") : original;
+        return [key, typeof saved === "string" && saved !== previousDefault ? saved : defaultHotkey(key, original)];
+      })) as Preferences["hotkeys"],
     };
   } catch { return defaults; }
 }

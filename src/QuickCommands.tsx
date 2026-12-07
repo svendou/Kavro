@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ChevronDown, ChevronRight, FolderPlus, PanelLeft, Plus, Search, Star, Zap } from "lucide-react";
-import { id } from "./data";
+import { ChevronDown, ChevronRight, FolderPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
+import { id, moveItem } from "./data";
 import { updateConfig } from "./settings";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, Modal, SelectField } from "./ui";
 import { commandParameters, renderCommand } from "./commandParameters";
 
-type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean };
+type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean; order?: number; favoriteOrder?: number };
 type Folder = { id: string; name: string };
 const commandPrefix = "kavro-command:";
 const commandDragType = "application/x-kavro-command";
+const favoriteDragType = "application/x-kavro-favorite";
 const folderPrefix = "kavro-command-folder:";
 function readItems<T>(prefix: string) {
   return Object.keys(localStorage).filter((key) => key.startsWith(prefix)).flatMap((key) => {
@@ -25,11 +26,12 @@ export function shortcutSuggestions() {
 }
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary, header }: {
-  connected: boolean; insert: (text: string, execute?: boolean) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
+export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary, header, clickAction }: {
+  connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
 }) {
   const [commands, setCommands] = useState(() => readItems<Command>(commandPrefix).filter((cmd) => typeof cmd.text === "string"));
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
+  const [showRootDrop, setShowRootDrop] = useState(false);
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Command>();
@@ -63,10 +65,28 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     updateConfig({ [commandPrefix + command.id]: command });
     announce();
   }
-  function moveCommand(commandId: string, folder?: string) {
-    const current = readItems<Command>(commandPrefix).find((command) => command.id === commandId);
-    if (current && current.folder !== folder) store({ ...current, folder });
+  function moveCommand(commandId: string, folder?: string, target?: string) {
+    const available = readItems<Command>(commandPrefix).sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
+    const item = available.find((command) => command.id === commandId);
+    if (!item || item.id === target || (!target && item.folder === folder)) return;
+    const siblings = available.filter((command) => command.folder === folder && command.id !== commandId);
+    const reordered = target && item.folder === folder
+      ? moveItem(available.filter((command) => command.folder === folder), commandId, target) : undefined;
+    const position = target ? siblings.findIndex((command) => command.id === target) : -1;
+    siblings.splice(position < 0 ? siblings.length : position, 0, { ...item, folder });
+    updateConfig(Object.fromEntries((reordered ?? siblings).map((command, order) => [commandPrefix + command.id, { ...command, order }])));
     if (folder) setCollapsed((value) => ({ ...value, [folder]: false }));
+    setShowRootDrop(false);
+    announce();
+  }
+
+  function reorderFavorites(commandId: string, target: string) {
+    const current = readItems<Command>(commandPrefix).filter((command) => command.favorite)
+      .sort((a, b) => (a.favoriteOrder ?? Infinity) - (b.favoriteOrder ?? Infinity));
+    const order = moveItem(current, commandId, target);
+    if (!order) return;
+    updateConfig(Object.fromEntries(order.map((command, favoriteOrder) => [commandPrefix + command.id, { ...command, favoriteOrder }])));
+    announce();
   }
 
   function saveCommand(event: FormEvent<HTMLFormElement>) {
@@ -107,9 +127,9 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     announce();
     setRemove(undefined);
   }
-  function open(command: Command) {
+  function open(command: Command, execute = clickAction === "execute") {
     setError("");
-    if (connected && !commandParameters(command.text).length) insert(renderCommand(command.text, {}));
+    if (connected && !commandParameters(command.text).length) insert(renderCommand(command.text, {}), execute);
     else setParameters(command);
   }
   function fill(event: FormEvent<HTMLFormElement>) {
@@ -124,14 +144,20 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
   }
 
   function row(command: Command, nested = false) {
-    return <div key={command.id} className={"command-row" + (nested ? " nested" : "")}>
-      <button type="button" className="command-open" draggable={!favorites} onDragStart={(event) => {
-        if (favorites) return;
-        event.dataTransfer.setData(commandDragType, command.id);
+    const count = commandParameters(command.text).length;
+    const dragType = favorites ? favoriteDragType : commandDragType;
+    return <div key={command.id} className={"command-row" + (nested ? " nested" : "")}
+      {...folderDrop(dragType, (id) => favorites ? reorderFavorites(id, command.id) : moveCommand(id, command.folder, command.id))}>
+      <button type="button" className="command-open" draggable onDragEnd={() => setShowRootDrop(false)} onDragStart={(event) => {
+        if (!favorites && command.folder) setShowRootDrop(true);
+        event.dataTransfer.setData(dragType, command.id);
         event.dataTransfer.effectAllowed = "move";
       }} onClick={() => open(command)} title={command.name}>
         <Zap size={14} /><span><strong>{command.name}</strong></span>
       </button>
+      {count > 0 && <span className="command-count" title={count + " 个参数"}>{count} 参数</span>}
+      {count === 0 && connected && <IconButton label={clickAction === "execute" ? "填入终端" : "执行 " + command.name}
+        onClick={() => open(command, clickAction !== "execute")}><Play size={13} /></IconButton>}
       <IconButton label={command.favorite ? "取消收藏" : "收藏"} active={!!command.favorite}
         onClick={() => store({ ...command, favorite: !command.favorite })}><Star size={15} fill={command.favorite ? "currentColor" : "none"} /></IconButton>
       <ActionMenu label={command.name + " 操作"} items={[
@@ -142,9 +168,11 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     </div>;
   }
   const query = filter.trim().toLocaleLowerCase();
-  const matching = commands.filter(({ name, text }) => name.toLocaleLowerCase().includes(query) || text.toLocaleLowerCase().includes(query));
+  const matching = commands.filter(({ name, text }) => name.toLocaleLowerCase().includes(query) || text.toLocaleLowerCase().includes(query))
+    .sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
   const visibleFolders = folders.filter(({ id }) => !query || matching.some((command) => command.folder === id));
-  const favoriteItems = commands.filter((command) => command.favorite);
+  const favoriteItems = commands.filter((command) => command.favorite)
+    .sort((a, b) => (a.favoriteOrder ?? Infinity) - (b.favoriteOrder ?? Infinity));
   const empty = favorites ? !favoriteItems.length : !folders.length && !commands.length;
   let parameterNames: string[] = [];
   if (parameters) {
@@ -178,7 +206,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
           {openLibrary && <button type="button" className="pill" onClick={openLibrary}>打开指令库</button>}
         </EmptyCard>}
       </> : <>
-        {!empty && <div className="command-root group-row" {...folderDrop(commandDragType, (id) => moveCommand(id))}>根目录</div>}
+        {showRootDrop && <div className="command-root" {...folderDrop(commandDragType, moveCommand)}><FolderIcon />拖到此处移回根目录</div>}
         {visibleFolders.map((folder) => <section className="command-group" key={folder.id}>
           <div className="asset-folder" {...folderDrop(commandDragType, (id) => moveCommand(id, folder.id))}>
             <button className="group-row" type="button" aria-expanded={Boolean(query) || !collapsed[folder.id]}

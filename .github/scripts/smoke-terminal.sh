@@ -94,3 +94,13 @@ type_text ' > native-marker'
 xdotool key Return
 wait_for_output KAVRO-NATIVE-COMPLETION "$fixture_home/work/native-marker"
 echo 'Tab falls through to native Bash completion without an inline suggestion.'
+
+sleep .5
+type_text 'pintf discard'
+xdotool key --clearmodifiers ctrl+w ctrl+a ctrl+f
+type_text 'r'
+xdotool key --clearmodifiers ctrl+e
+type_text '"KAVRO-TERMINAL-KEYS\n" > terminal-keys'
+xdotool key Return
+wait_for_output KAVRO-TERMINAL-KEYS "$fixture_home/work/terminal-keys"
+echo 'Ctrl+W and Ctrl+F reached the remote shell.'

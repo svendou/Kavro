@@ -3,10 +3,10 @@ import type { DragEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react";
 
-export function IconButton({ label, children, onClick, disabled, active }: {
-  label: string; children: ReactNode; onClick: () => void; disabled?: boolean; active?: boolean;
+export function IconButton({ label, children, onClick, disabled, active, variant }: {
+  label: string; children: ReactNode; onClick: () => void; disabled?: boolean; active?: boolean; variant?: "sidebar";
 }) {
-  return <button className={"icon" + (active ? " selected" : "")} type="button" title={label}
+  return <button className={"icon" + (variant === "sidebar" ? " sidebar-toggle" : "") + (active ? " selected" : "")} type="button" title={label}
     aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick}>{children}</button>;
 }
 

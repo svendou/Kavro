@@ -44,3 +44,22 @@ export function splitLayout(root: Split) {
 export function boundsStyle({ left, top, width, height }: Bounds) {
   return { left: left + "%", top: top + "%", width: width + "%", height: height + "%" };
 }
+
+export function remapSplit(node: Split, replacements: ReadonlyMap<string, string>): Split {
+  if (typeof node === "string") return replacements.get(node) ?? node;
+  return { ...node, first: remapSplit(node.first, replacements), second: remapSplit(node.second, replacements) };
+}
+
+export function paneStyle(bounds: Bounds) {
+  const { left, top, width, height } = bounds;
+  const insetLeft = left > 0.001 ? 2 : 0;
+  const insetTop = top > 0.001 ? 2 : 0;
+  const insetRight = left + width < 99.999 ? 2 : 0;
+  const insetBottom = top + height < 99.999 ? 2 : 0;
+  return {
+    left: `calc(${left}% + ${insetLeft}px)`,
+    top: `calc(${top}% + ${insetTop}px)`,
+    width: `max(0px, calc(${width}% - ${insetLeft + insetRight}px))`,
+    height: `max(0px, calc(${height}% - ${insetTop + insetBottom}px))`,
+  };
+}

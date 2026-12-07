@@ -1,0 +1,17 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Kavro",
+        "dragDropEnabled": false,
+        "width": 1440,
+        "height": 860,
+        "minWidth": 820,
+        "minHeight": 570,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ]
+  }
+}

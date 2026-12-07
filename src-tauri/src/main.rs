@@ -7,6 +7,7 @@ mod github;
 mod logs;
 mod settings;
 mod ssh;
+mod ssh_config;
 mod terminal;
 
 use serde::Serialize;
@@ -152,19 +153,90 @@ async fn open_host_window(
     let label = format!("ssh-{}", uuid::Uuid::new_v4());
     let url = WebviewUrl::App("index.html".into());
     state.0.lock().unwrap().windows.insert(label.clone());
-    let result = WebviewWindowBuilder::new(&app, &label, url)
+    let builder = WebviewWindowBuilder::new(&app, &label, url)
         .title("Kavro")
         .initialization_script(format!("window.kavroInitialHost = '{profile}';"))
         .inner_size(1280.0, 800.0)
         .min_inner_size(820.0, 570.0)
         .center()
         .disable_drag_drop_handler()
-        .decorations(!cfg!(target_os = "windows"))
-        .build();
+        .decorations(!cfg!(target_os = "windows"));
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    let result = builder.build();
     if let Err(error) = result {
         state.0.lock().unwrap().windows.remove(&label);
         return Err(error.to_string());
     }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn install_mac_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+    use tauri::Emitter;
+
+    let settings = MenuItem::with_id(app, "kavro-settings", "设置…", true, None::<&str>)?;
+    let close_tab = MenuItem::with_id(app, "kavro-close-tab", "关闭标签", true, None::<&str>)?;
+    let app_items = Submenu::with_items(
+        app,
+        "Kavro",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, None)?,
+            &settings,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, None)?,
+        ],
+    )?;
+    let file = Submenu::with_items(app, "文件", true, &[&close_tab])?;
+    let edit = Submenu::with_items(
+        app,
+        "编辑",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let window = Submenu::with_items(
+        app,
+        "窗口",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+        ],
+    )?;
+    app.set_menu(Menu::with_items(app, &[&app_items, &file, &edit, &window])?)?;
+    app.on_menu_event(|app, event| {
+        let action = match event.id().as_ref() {
+            "kavro-settings" => "settings",
+            "kavro-close-tab" => "close-tab",
+            _ => return,
+        };
+        if let Some(window) = app
+            .webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false))
+        {
+            let _ = window.emit_to(
+                tauri::EventTarget::window(window.label()),
+                "kavro-menu",
+                action,
+            );
+        }
+    });
     Ok(())
 }
 
@@ -455,7 +527,7 @@ async fn save_remote_text(
 }
 
 #[tauri::command]
-async fn host_metrics(id: String, state: State<'_, Workspace>) -> Reply<ssh::Metrics> {
+async fn host_metrics(id: String, state: State<'_, Workspace>) -> Reply<Option<ssh::Metrics>> {
     state.remote(&id)?.metrics().await
 }
 
@@ -530,6 +602,8 @@ fn main() {
         .manage(Transfers::default())
         .manage(DroppedFiles::default())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            install_mac_menu(app.handle())?;
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
                 window.set_decorations(false)?;
@@ -580,6 +654,7 @@ fn main() {
             github::github_device_poll,
             can_install_update,
             pick_local_path,
+            ssh_config::inspect_ssh_config,
             read_ssh_credential,
             has_ssh_credential,
             save_ssh_credential,

@@ -23,6 +23,7 @@ pub struct Connection {
     port: u16,
     username: String,
     fingerprint: Option<String>,
+    previous_fingerprint: Option<String>,
     key_file: Option<String>,
     #[serde(default)]
     agent: bool,
@@ -75,10 +76,15 @@ pub struct Remote {
     pub handle: client::Handle<CheckKey>,
     sftp: OnceCell<SftpSession>,
     bash: OnceCell<bool>,
+    linux: OnceCell<bool>,
     last_sample: Mutex<Option<Sample>>,
 }
 
-async fn authenticate_agent(handle: &mut client::Handle<CheckKey>, username: &str) -> Reply<()> {
+async fn authenticate_agent(
+    handle: &mut client::Handle<CheckKey>,
+    username: &str,
+    key_file: Option<&str>,
+) -> Reply<()> {
     use russh::keys::agent::{client::AgentClient, AgentIdentity};
 
     #[cfg(unix)]
@@ -95,7 +101,19 @@ async fn authenticate_agent(handle: &mut client::Handle<CheckKey>, username: &st
         .request_identities()
         .await
         .map_err(|error| error.to_string())?;
-    for identity in identities {
+
+    let preferred = key_file
+        .map(|path| {
+            russh::keys::load_public_key(crate::files::local_path(path))
+                .map_err(|error| format!("无法读取 Agent 公钥 · {error}"))
+        })
+        .transpose()?;
+    let matching = identities.into_iter().filter(|identity| {
+        preferred
+            .as_ref()
+            .is_none_or(|key| key.key_data() == identity.public_key().key_data())
+    });
+    for identity in matching.take(3) {
         let result = match identity {
             AgentIdentity::PublicKey { key, .. } => {
                 handle
@@ -163,15 +181,19 @@ impl Remote {
         };
         let supplied = host.secret.is_some();
         if host.agent {
-            tokio::time::timeout(timeout, authenticate_agent(&mut handle, username))
-                .await
-                .map_err(|_| "SSH Agent 认证超时".to_owned())??;
+            tokio::time::timeout(
+                timeout,
+                authenticate_agent(&mut handle, username, identity.key_file.as_deref()),
+            )
+            .await
+            .map_err(|_| "SSH Agent 认证超时".to_owned())??;
             return Ok(Ok((
                 Self {
                     hostname: hostname.to_owned(),
                     handle,
                     sftp: OnceCell::new(),
                     bash: OnceCell::new(),
+                    linux: OnceCell::new(),
                     last_sample: Mutex::new(None),
                 },
                 None,
@@ -180,13 +202,26 @@ impl Remote {
         let mut read_error = None;
         let secret = match host.secret {
             Some(secret) => Some(secret),
-            None => match credentials::read(host.id.clone(), identity.clone()).await {
-                Ok(secret) => secret,
-                Err(error) => {
-                    read_error = Some(error);
-                    None
+            None => {
+                let current = credentials::read(host.id.clone(), identity.clone()).await;
+                let result = match (current, host.previous_fingerprint) {
+                    (Ok(None), Some(previous))
+                        if identity.fingerprint.as_ref() != Some(&previous) =>
+                    {
+                        let mut prior_identity = identity.clone();
+                        prior_identity.fingerprint = Some(previous);
+                        credentials::read(host.id.clone(), prior_identity).await
+                    }
+                    (result, _) => result,
+                };
+                match result {
+                    Ok(secret) => secret,
+                    Err(error) => {
+                        read_error = Some(error);
+                        None
+                    }
                 }
-            },
+            }
         };
         if identity.key_file.is_none() && secret.is_none() {
             return Ok(Err(OpenResult::Credential { reason: read_error }));
@@ -244,6 +279,7 @@ impl Remote {
                 handle,
                 sftp: OnceCell::new(),
                 bash: OnceCell::new(),
+                linux: OnceCell::new(),
                 last_sample: Mutex::new(None),
             },
             warning,
@@ -390,7 +426,18 @@ impl Remote {
         self.exec(&command).await
     }
 
-    pub async fn metrics(&self) -> Reply<Metrics> {
+    pub async fn metrics(&self) -> Reply<Option<Metrics>> {
+        let linux = self
+            .linux
+            .get_or_init(|| async {
+                self.exec("uname -s")
+                    .await
+                    .is_ok_and(|name| name.trim() == "Linux")
+            })
+            .await;
+        if !linux {
+            return Ok(None);
+        }
         let command = concat!(
             "awk '/^cpu / {t=0;for(i=2;i<=9&&i<=NF;i++)t+=$i;print t,$5+$6} /^cpu[0-9]+ / {n++} END {print n+0}' /proc/stat && ",
             "awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {print t,a}' /proc/meminfo && ",
@@ -406,7 +453,7 @@ impl Remote {
         let [cpu_total, cpu_idle, cpu_cores, ram_total, ram_available, rx, tx, disk_total, disk_used] =
             values.as_slice()
         else {
-            return Err("当前主机未提供 Linux 遥测数据".into());
+            return Ok(None);
         };
         let sample = Sample {
             timestamp,
@@ -429,7 +476,7 @@ impl Remote {
                         Some(sample.tx.saturating_sub(old.tx) as f64 / elapsed),
                     )
                 });
-        Ok(Metrics {
+        Ok(Some(Metrics {
             cpu,
             cpu_cores: *cpu_cores,
             rx_rate,
@@ -438,7 +485,7 @@ impl Remote {
             memory_total: ram_total * 1024,
             disk_used: disk_used * 1024,
             disk_total: disk_total * 1024,
-        })
+        }))
     }
 }
 

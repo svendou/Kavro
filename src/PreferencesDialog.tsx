@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Copy } from "lucide-react";
-import { appThemes, defaults, keyChord, palettes, shortcuts, terminalFonts } from "./preferences";
+import { appThemes, defaults, keyChord, palettes, shortcutLabel, shortcuts, terminalFonts } from "./preferences";
 import type { Preferences, Shortcut } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
@@ -45,7 +45,7 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
     setCapture(undefined);
     setError("");
   };
-  const sections = [["theme", "外观与字体"], ["ssh", "SSH 连接"], ["terminal", "终端"], ["sftp", "SFTP"], ["keys", "快捷键"], ["sync", "GitHub 同步"], ["config", "配置文件"], ["update", "软件更新"]];
+  const sections = [["theme", "外观与字体"], ["ssh", "SSH 连接"], ["terminal", "终端"], ["sftp", "SFTP"], ["keys", "快捷键"], ["sync", "GitHub 同步"], ["config", "配置文件"]];
 
   return <Modal title="设置" dismiss={close} dismissOnBackdrop={!moving}>
     <div className="settings-layout">
@@ -107,7 +107,7 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
               onChange={(event) => update({ ...value, wheelZoom: event.target.checked })} />Ctrl + 滚轮缩放</label>
             <label className="checkbox"><input type="checkbox" checked={value.suggest}
               onChange={(event) => update({ ...value, suggest: event.target.checked })} />命令建议</label>
-            {([["copyOnSelect", "选中后自动复制"], ["autoReconnect", "意外断开后自动重连"],
+            {([["copyOnSelect", "选中后自动复制"],
               ["enhanced", "Bash 终端增强"], ["history", "使用会话历史提供建议"],
               ["webgl", "WebGL 渲染"], ["bell", "终端提示音"], ["ctrlV", "Ctrl+V 粘贴"],
               ["cursorBlink", "光标闪烁"], ["smartCopy", "选中时 Ctrl+C 复制"], ["plainLogs", "终端日志记录为纯文本"],
@@ -115,6 +115,9 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
               <label key={key} className="checkbox"><input type="checkbox" checked={value.terminal[key]}
                 onChange={(event) => update({ ...value, terminal: { ...value.terminal, [key]: event.target.checked } })} />{name}</label>)}
           </div>
+          <div className="settings-field"><span>单击无参数快捷指令</span><SelectField label="单击无参数快捷指令" value={value.shortcutClick}
+            change={(action) => update({ ...value, shortcutClick: action === "execute" ? "execute" : "paste" })}
+            options={[{ value: "paste", label: "填入终端" }, { value: "execute", label: "直接执行" }]} /></div>
           <p className="muted">Bash 增强在新会话中生效。</p>
           <div className="settings-field"><span>光标形状</span><SelectField label="光标形状" value={value.terminal.cursorStyle}
             change={(cursorStyle) => update({ ...value, terminal: { ...value.terminal, cursorStyle: cursorStyle as Preferences["terminal"]["cursorStyle"] } })}
@@ -172,6 +175,7 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
                 const chord = keyChord(event.nativeEvent);
                 if (!chord) return;
                 if (Object.entries(value.hotkeys).some(([other, bind]) => other !== key && bind === chord)
+                  || ["Ctrl+,", "Meta+,"].includes(chord)
                   || /^Alt\+[1-9]$/.test(chord)
                   || ["Ctrl+Shift+C", "Ctrl+Shift+V", "Meta+C", "Meta+V", "Ctrl+C"].includes(chord)
                   || (value.terminal.ctrlV && chord === "Ctrl+V")) {
@@ -180,7 +184,7 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
                 }
                 update({ ...value, hotkeys: { ...value.hotkeys, [key]: chord } });
                 setCapture(undefined);
-              }}>{capture === key ? "按下组合键" : <kbd>{value.hotkeys[key]}</kbd>}</button>
+              }}>{capture === key ? "按下组合键" : <kbd>{shortcutLabel(value.hotkeys[key])}</kbd>}</button>
           </div>)}
             {group === "标签" && <div className="key-row"><span>切换到指定标签</span><kbd>Alt + 1–9</kbd></div>}
           </section>)}
@@ -189,14 +193,12 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
           <button type="button" className="pill" onClick={() => update({ ...value, hotkeys: defaults.hotkeys })}>恢复默认快捷键</button>
         </>}
         {page === "sync" && <GitHubSync />}
-        {page === "update" && <>
+        {page === "config" && <>
           <h3>软件更新</h3>
           <div className="settings-field"><span>更新策略</span><SelectField label="更新策略" value={value.updatePolicy}
             change={(updatePolicy) => update({ ...value, updatePolicy: updatePolicy as Preferences["updatePolicy"] })}
             options={[{ value: "download", label: "自动检查并下载" }, { value: "notify", label: "仅自动检查" },
               { value: "off", label: "关闭自动检查" }]} /></div>
-        </>}
-        {page === "config" && <>
           <h3>用户数据目录</h3>
           {path && <div className="active-config-path">
             <code>{path}</code>
@@ -222,10 +224,12 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
 }
 
 function DirectoryField({ label, value, change }: { label: string; value: string; change: (path: string) => void }) {
+  const inputId = useId();
   const [error, setError] = useState("");
   return <div className="settings-field">
-    <label>{label}<span className="path-input">
-      <input key={value} defaultValue={value} placeholder="可留空" onBlur={(event) => {
+    <label htmlFor={inputId}>{label}</label>
+    <div className="path-input">
+      <input id={inputId} key={value} defaultValue={value} placeholder="可留空" onBlur={(event) => {
         const path = event.target.value.trim();
         if (path && !/^(?:[A-Za-z]:[\\\\/]|[\\\\]{2}|[~/]$|~[\\\\/]|\/)/.test(path)) {
           setError("请输入绝对路径或以 ~/ 开头的目录。");
@@ -233,8 +237,7 @@ function DirectoryField({ label, value, change }: { label: string; value: string
         }
         setError("");
         if (path !== value) change(path);
-      }} /></span></label>
-    <div className="sync-method">
+      }} />
       <button type="button" className="pill" onClick={() => void request<string | null>("pick_local_path", { directory: true })
         .then((path) => { if (path) { setError(""); change(path); } }).catch((failure) => setError(message(failure)))}>浏览…</button>
       <button type="button" className="pill" disabled={!value} onClick={() => { setError(""); change(""); }}>清空</button>

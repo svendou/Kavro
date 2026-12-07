@@ -594,3 +594,29 @@ progress::-moz-progress-bar { background: var(--brand); }
 .pane-divider.column > .resizer { inset: var(--split-ratio) 0 auto; height: 5px; transform: translateY(-50%); }
 .pane-divider > .resizer:is(:hover, :focus-visible, :active) { background: var(--accent); }
 .file-row.selected { background: var(--surface-selected); box-shadow: inset 0 0 0 1px var(--border-selected); }
+.app-header.mac-title { padding-left: 78px; -webkit-font-smoothing: antialiased; }
+.app-header.mac-title[data-fullscreen="true"] { padding-left: 12px; }
+.app-header .window-host { border-inline-start: 1px solid var(--edge); padding-inline-start: 9px; }
+.rail .sidebar-toggle.selected { background: transparent; border-color: transparent; color: var(--accent); }
+.monitor-strip { border-radius: 12px; }
+.welcome { width: 100%; max-width: 780px; margin-inline: auto; }
+.terminals, .terminal-status { background: var(--terminal-bg, var(--recess)); }
+.terminal-status { color: var(--terminal-fg, var(--text)); }
+.pane-set:has(.pane-divider) .pane-slot.focused { outline: 1px solid var(--accent); outline-offset: -1px; }
+.pane-divider.row > .resizer { width: 4px; }
+.pane-divider.column > .resizer { height: 4px; }
+.trust-details { min-width: 0; }
+.trust-details summary { color: var(--muted); cursor: pointer; }
+.trust-fingerprint { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; margin-top: 7px; }
+.trust-fingerprint > span { grid-column: 1 / -1; }
+.trust-fingerprint code { min-width: 0; font-size: 11px; }
+.command-root { display: flex; align-items: center; gap: 6px; padding: 8px; margin-bottom: 5px; border: 1px dashed var(--edge); border-radius: 7px; color: var(--muted); font-size: 11px; }
+.command-count { white-space: nowrap; color: var(--muted); font-size: 10px; }
+.welcome-actions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.ssh-import-list { max-height: 48dvh; overflow: auto; }
+.ssh-import-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 0; border-block-end: 1px solid var(--edge); }
+.ssh-import-row strong, .ssh-import-row small { display: block; overflow-wrap: anywhere; }
+.modal[open]:has(> .fixed-form) { display: flex; flex-direction: column; overflow: hidden; }
+.modal:has(> .fixed-form) > .panel-header, .fixed-form > .dialog-actions { flex: none; }
+.fixed-form { display: flex; min-height: 0; flex-direction: column; }
+.fixed-form > .form-contents { min-height: 0; overflow-y: auto; }

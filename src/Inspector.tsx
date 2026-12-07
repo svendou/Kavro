@@ -90,23 +90,33 @@ export function Telemetry({ session, expanded, pinned, toggle, togglePinned, chi
       document.removeEventListener("pointerdown", dismiss);
     };
   }, [expanded, pinned, toggle]);
-  const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; error?: string }>();
+  const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; unsupported?: boolean; error?: string }>();
   useEffect(() => {
     if (!session) return;
     const id = session;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     let wait = 400;
+    let failures = 0;
     let points: NetworkPoint[] = [];
     async function sample() {
       try {
-        const metrics = await request<Metrics>("host_metrics", { id });
+        const metrics = await request<Metrics | null>("host_metrics", { id });
+        if (!active) return;
+        if (!metrics) {
+          setResult({ session: id, points: [], unsupported: true });
+          return;
+        }
+        failures = 0;
         if (metrics.rxRate != null && metrics.txRate != null) {
           points = [...points, { rx: metrics.rxRate, tx: metrics.txRate }].slice(-24);
         }
         if (active) setResult({ session: id, metrics, points });
       } catch (error) {
         if (active) setResult({ session: id, points, error: message(error) });
+        failures += 1;
+        if (active && failures < 4) timer = setTimeout(sample, 5000 * 2 ** (failures - 1));
+        return;
       }
       if (active) timer = setTimeout(sample, wait);
       wait = 3000;
@@ -114,7 +124,7 @@ export function Telemetry({ session, expanded, pinned, toggle, togglePinned, chi
     void sample();
     return () => { active = false; clearTimeout(timer); };
   }, [session]);
-  const { metrics, error, points = [] } = result && result.session === session ? result : {};
+  const { metrics, error, unsupported, points = [] } = result && result.session === session ? result : {};
   const ram = metrics?.memoryTotal ? metrics.memoryUsed / metrics.memoryTotal * 100 : null;
   const gib = (value: number) => Number((value / 1024 ** 3).toFixed(1));
   const ramDetail = metrics ? `${gib(metrics.memoryUsed)} / ${gib(metrics.memoryTotal)} GiB` : undefined;
@@ -134,7 +144,7 @@ export function Telemetry({ session, expanded, pinned, toggle, togglePinned, chi
         aria-label="主机监控" title="展开主机监控" onClick={toggle}>
         <Activity size={17} />
       </button>
-      {session ? <>
+      {session && !unsupported ? <>
       <MetricChip label="核心" value={metrics?.cpuCores ? String(metrics.cpuCores) : "—"} tone="cores"
         detail={metrics?.cpuCores ? `CPU 逻辑核心 ${metrics.cpuCores} 核` : undefined} />
       <MetricChip label="上传" value={compactRate(upload)} tone="upload" detail={upload == null ? undefined : `上传 ${bytes(upload)}/s`} />
@@ -143,17 +153,17 @@ export function Telemetry({ session, expanded, pinned, toggle, togglePinned, chi
         detail={metrics?.cpu == null ? undefined : `CPU 使用率 ${metrics.cpu.toFixed(1)}%`} />
       <MetricChip label="内存" value={percent(ram)} tone="memory" detail={ramDetail && `内存用量 ${ramDetail}`} />
       <MetricChip label="磁盘" value={percent(disk)} tone="storage" detail={diskDetail} />
-      </> : <span className="monitor-offline">未连接</span>}
+      </> : <span className="monitor-offline">{session ? "无遥测数据" : "未连接"}</span>}
     </div>}
     {expanded && <aside className="inspector monitor-panel" id="host-monitor" aria-label="主机监控和工具">
       <section className="island telemetry">
         <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div>
-          <div className="panel-actions"><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span>
+          <div className="panel-actions"><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : unsupported ? "不支持" : session && !error ? "采样中" : session ? "采样失败" : "离线"}</span>
             <IconButton label={pinned ? "切换为浮动面板" : "固定停靠"} active={pinned} onClick={togglePinned}><Pin size={14} /></IconButton>
             <IconButton label="收起主机监控" onClick={toggle}><X size={16} /></IconButton>
           </div>
         </header>
-        <div className="metrics">
+        {unsupported ? <p className="dialog-content muted">该主机未提供 Linux 遥测数据。</p> : <div className="metrics">
           <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " 核" : undefined} tint="var(--monitor-rx)" /><Gauge label="内存" value={ram} detail={ramDetail} tint="var(--monitor-tx)" /></div>
           <div className="network-panel">
             <div className="metric-line"><Network size={15} /><span>网络</span><span className="mono" title="接收 / 发送">{metrics?.rxRate != null ? `${bytes(metrics.rxRate)}/s ↓ ${bytes(metrics.txRate ?? 0)}/s ↑` : "—"}</span></div>
@@ -164,7 +174,7 @@ export function Telemetry({ session, expanded, pinned, toggle, togglePinned, chi
             {diskDetail && <div className="disk-capacity mono">{diskDetail.split("\n").slice(1).join(" / ")}</div>}</div>
           {error && <p className="inline-error">{error}</p>}
           {!session && <p className="muted metric-note">连接 Linux 主机后显示实时指标</p>}
-        </div>
+        </div>}
       </section>
       {children}
     </aside>}

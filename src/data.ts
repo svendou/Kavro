@@ -10,14 +10,15 @@ export type Host = {
   port: number;
   username: string;
   group: string;
+  order?: number;
   keyFile?: string;
   agent?: boolean;
   fingerprint?: string;
 };
 
 export type Auth = { secret: string; remember: boolean };
-export type Connection = Host & Partial<Auth>;
-export type Pane = { id: string; source?: string; container?: string; host?: Connection };
+export type Connection = Host & Partial<Auth> & { previousFingerprint?: string };
+export type Pane = { id: string; source?: string; waitingForSource?: boolean; container?: string; host?: Connection };
 export type WorkspaceTab = {
   id: string;
   name: string;
@@ -25,6 +26,7 @@ export type WorkspaceTab = {
   panes: Pane[];
   tree: Split;
   focusedPaneId: string;
+  customName?: boolean;
   container?: boolean;
 };
 export type Entry = { name: string; dir: boolean; bytes: number | null; modified: number | null };
@@ -56,7 +58,17 @@ export function readHosts(): Host[] {
     if (host) hosts.set(host.id, host);
     else hosts.delete(key.slice(hostPrefix.length));
   }
-  return Array.from(hosts.values());
+  return Array.from(hosts.values()).sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
+}
+
+export function moveItem<T extends { id: string }>(items: T[], moved: string, target: string): T[] | undefined {
+  const from = items.findIndex((item) => item.id === moved);
+  const to = items.findIndex((item) => item.id === target);
+  if (from < 0 || to < 0 || from === to) return;
+  const order = [...items];
+  const [item] = order.splice(from, 1);
+  order.splice(to, 0, item);
+  return order;
 }
 
 export function writeHost(profile: string, host: Host | null) {
