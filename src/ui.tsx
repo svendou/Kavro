@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { DragEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react";
 
@@ -30,6 +30,29 @@ export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop 
     <header className="panel-header"><h2 id={titleId}>{title}</h2><IconButton label="关闭对话框" onClick={dismiss}><X size={17} /></IconButton></header>
     {children}
   </dialog>;
+}
+
+export function folderDrop(type: string, move: (id: string) => void) {
+  return {
+    onDragOver(event: DragEvent<HTMLElement>) {
+      if (!event.dataTransfer.types.includes(type)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      event.currentTarget.classList.add("drop-target");
+    },
+    onDragLeave(event: DragEvent<HTMLElement>) {
+      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
+        event.currentTarget.classList.remove("drop-target");
+    },
+    onDrop(event: DragEvent<HTMLElement>) {
+      event.currentTarget.classList.remove("drop-target");
+      const id = event.dataTransfer.getData(type);
+      if (!id) return;
+      event.preventDefault();
+      event.stopPropagation();
+      move(id);
+    },
+  };
 }
 
 export function EmptyCard({ icon, title, text, children }: {

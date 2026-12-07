@@ -43,7 +43,7 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn local_path(path: &str) -> PathBuf {
+pub fn local_path(path: &str) -> PathBuf {
     if path.is_empty() || path == "~" {
         return home();
     }
@@ -54,6 +54,30 @@ fn local_path(path: &str) -> PathBuf {
 }
 
 pub async fn list_local(path: &str) -> Reply<Directory> {
+    #[cfg(target_os = "windows")]
+    if path == "此电脑" {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLogicalDrives() -> u32;
+        }
+        let drives = unsafe { GetLogicalDrives() };
+        if drives == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        return Ok(Directory {
+            path: path.into(),
+            parent: None,
+            entries: (0..26)
+                .filter(|index| drives & (1 << index) != 0)
+                .map(|index| Entry {
+                    name: format!("{}:\\", (b'A' + index as u8) as char),
+                    dir: true,
+                    bytes: None,
+                    modified: None,
+                })
+                .collect(),
+        });
+    }
     let path = tokio::fs::canonicalize(local_path(path))
         .await
         .map_err(|error| error.to_string())?;
@@ -76,7 +100,7 @@ pub async fn list_local(path: &str) -> Reply<Directory> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let Ok(metadata) = entry.metadata().await else {
+        let Ok(metadata) = tokio::fs::symlink_metadata(entry.path()).await else {
             continue;
         };
         if metadata.is_dir() || metadata.is_file() {
@@ -92,11 +116,14 @@ pub async fn list_local(path: &str) -> Reply<Directory> {
             });
         }
     }
+    let parent = display
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned());
+    #[cfg(target_os = "windows")]
+    let parent = parent.or_else(|| Some("此电脑".into()));
     Ok(Directory {
         path: display.to_string_lossy().into_owned(),
-        parent: display
-            .parent()
-            .map(|parent| parent.to_string_lossy().into_owned()),
+        parent,
         entries: sorted(entries),
     })
 }
@@ -149,7 +176,7 @@ pub async fn list_remote(sftp: &SftpSession, path: &str) -> Reply<Directory> {
     })
 }
 
-fn valid_name(name: &str) -> bool {
+pub fn valid_name(name: &str) -> bool {
     if name.contains(['/', '\\', '\0'])
         || name == "."
         || name == ".."
@@ -340,7 +367,7 @@ async fn remote_stage(
 ) -> Reply<(String, russh_sftp::client::fs::File)> {
     let temp = remote_path(dir, &format!(".kavro-{}.part", uuid::Uuid::new_v4()))?;
     let mode = russh_sftp::protocol::FileAttributes {
-        permissions: Some(permissions.unwrap_or(0o600) & 0o777),
+        permissions: permissions.map(|mode| mode & 0o777),
         ..Default::default()
     };
     let file = sftp
@@ -360,10 +387,37 @@ async fn replace_remote(sftp: &SftpSession, staged: &str, destination: &str) -> 
         .await
         .map_err(|error| error.to_string())?
     {
-        Ok(())
-    } else {
-        Err("此 SFTP 服务器不支持原子替换，原文件已保留".into())
+        return Ok(());
     }
+    let Some(existing) = remote_metadata(sftp, destination).await? else {
+        return sftp
+            .rename(staged, destination)
+            .await
+            .map_err(|error| error.to_string());
+    };
+    if !existing.is_regular() {
+        return Err("远端目标不是普通文件".into());
+    }
+    let (directory, _) = destination.rsplit_once('/').ok_or("无效的远端路径")?;
+    let backup = remote_path(
+        if directory.is_empty() { "/" } else { directory },
+        &format!(".kavro-{}.backup", uuid::Uuid::new_v4()),
+    )?;
+    sftp.rename(destination, &backup)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = sftp.rename(staged, destination).await {
+        if remote_metadata(sftp, destination)
+            .await
+            .is_ok_and(|entry| entry.is_none())
+            && sftp.rename(&backup, destination).await.is_ok()
+        {
+            return Err(error.to_string());
+        }
+        return Err(format!("替换失败，原文件保存在 {backup} · {error}"));
+    }
+    let _ = sftp.remove_file(&backup).await;
+    Ok(())
 }
 
 pub async fn save_remote_text(
@@ -407,11 +461,106 @@ pub async fn transfer(
     upload: bool,
     overwrite: bool,
     progress: Channel<Progress>,
+    cancel: &tokio::sync::Notify,
+) -> Reply<()> {
+    let first_remote = remote_path(remote_dir, name)?;
+    let is_directory = if upload {
+        tokio::fs::symlink_metadata(local_path(local_dir).join(name))
+            .await
+            .map_err(|error| error.to_string())?
+            .is_dir()
+    } else {
+        remote_metadata(sftp, &first_remote)
+            .await?
+            .is_some_and(|entry| entry.is_dir())
+    };
+    if !is_directory {
+        return transfer_regular(
+            sftp, local_dir, remote_dir, name, upload, overwrite, progress, cancel,
+        )
+        .await;
+    }
+
+    let mut queue = vec![(
+        local_dir.to_owned(),
+        remote_dir.to_owned(),
+        name.to_owned(),
+        true,
+        0,
+    )];
+    while let Some((local, remote, name, directory, depth)) = queue.pop() {
+        if depth > 64 {
+            return Err("文件夹层级超过 64 层".into());
+        }
+        if !directory {
+            transfer_regular(
+                sftp,
+                &local,
+                &remote,
+                &name,
+                upload,
+                false,
+                progress.clone(),
+                cancel,
+            )
+            .await?;
+            continue;
+        }
+        let next_local = local_path(&local)
+            .join(&name)
+            .to_string_lossy()
+            .into_owned();
+        let next_remote = remote_path(&remote, &name)?;
+        let entries = tokio::select! {
+            biased;
+            _ = cancel.notified() => return Err("传输已取消".into()),
+            result = async {
+                let entries = if upload { list_local(&next_local).await? } else { list_remote(sftp, &next_remote).await? };
+                change(upload.then_some(sftp), if upload { &remote } else { &local }, Change::Create { name }).await?;
+                Ok::<_, String>(entries.entries)
+            } => result?
+        };
+        queue.extend(entries.into_iter().rev().map(|entry| {
+            (
+                next_local.clone(),
+                next_remote.clone(),
+                entry.name,
+                entry.dir,
+                depth + 1,
+            )
+        }));
+    }
+    Ok(())
+}
+
+async fn copy_cancellable(
+    reader: &mut (impl AsyncRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+    total: u64,
+    progress: Channel<Progress>,
+    cancel: &tokio::sync::Notify,
+) -> Reply<()> {
+    tokio::select! {
+        biased;
+        _ = cancel.notified() => Err("传输已取消".into()),
+        result = copy(reader, writer, total, progress) => result.map_err(|error| error.to_string()),
+    }
+}
+
+async fn transfer_regular(
+    sftp: &SftpSession,
+    local_dir: &str,
+    remote_dir: &str,
+    name: &str,
+    upload: bool,
+    overwrite: bool,
+    progress: Channel<Progress>,
+    cancel: &tokio::sync::Notify,
 ) -> Reply<()> {
     let remote = remote_path(remote_dir, name)?;
     let local = local_path(local_dir).join(name);
     if upload {
-        let metadata = tokio::fs::metadata(&local)
+        let metadata = tokio::fs::symlink_metadata(&local)
             .await
             .map_err(|error| error.to_string())?;
         if !metadata.is_file() {
@@ -436,9 +585,7 @@ pub async fn transfer(
         )
         .await?;
         let result = async {
-            copy(&mut source, &mut target, metadata.len(), progress)
-                .await
-                .map_err(|error| error.to_string())?;
+            copy_cancellable(&mut source, &mut target, metadata.len(), progress, cancel).await?;
             if overwrite {
                 replace_remote(sftp, &temp, &remote).await
             } else {
@@ -465,7 +612,7 @@ pub async fn transfer(
         result
     } else {
         let metadata = sftp
-            .metadata(remote.as_str())
+            .symlink_metadata(remote.as_str())
             .await
             .map_err(|error| error.to_string())?;
         if !metadata.is_regular() {
@@ -494,9 +641,7 @@ pub async fn transfer(
             .open(remote.as_str())
             .await
             .map_err(|error| error.to_string())?;
-        copy(&mut source, &mut target, metadata.len(), progress)
-            .await
-            .map_err(|error| error.to_string())?;
+        copy_cancellable(&mut source, &mut target, metadata.len(), progress, cancel).await?;
         drop(target);
         let persisted = if overwrite {
             temp.persist(&local)

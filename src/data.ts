@@ -1,5 +1,6 @@
 
 import { invoke } from "@tauri-apps/api/core";
+import type { Split } from "./splits";
 import { updateConfig } from "./settings";
 
 export type Host = {
@@ -10,6 +11,7 @@ export type Host = {
   username: string;
   group: string;
   keyFile?: string;
+  agent?: boolean;
   fingerprint?: string;
 };
 
@@ -21,7 +23,7 @@ export type WorkspaceTab = {
   name: string;
   host: Host;
   panes: Pane[];
-  direction: "row" | "column";
+  tree: Split;
   focusedPaneId: string;
   container?: boolean;
 };
@@ -30,7 +32,7 @@ export type Directory = { path: string; parent: string | null; entries: Entry[] 
 export type TerminalEvent = { type: "output"; bytes: number[] } | { type: "exit"; normal: boolean } | { type: "warning"; message: string };
 export type OpenResult =
   | { type: "connected"; credentialWarning: string | null }
-  | { type: "unverified"; fingerprint: string }
+  | { type: "unverified"; fingerprint: string; changed: boolean }
   | { type: "credential"; reason: string | null };
 export type Progress = { copied: number; total: number };
 

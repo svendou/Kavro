@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
+import { quoteCommandArgument } from "./commandParameters";
+import { shortcutSuggestions } from "./QuickCommands";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -32,6 +34,8 @@ function playBell() {
   } catch { /* Audio availability depends on the host WebView. */ }
 }
 
+const recentCommands = new Map<string, string[]>();
+const repeatableCommands = /^(?:pwd|ls(?: -[a-zA-Z]+)?|df(?: -h)?|free(?: -h)?|git (?:status|log --oneline)|docker (?:ps(?: -a)?|images))$/;
 const commonCommands = ["ls -la", "pwd", "df -h", "du -sh ", "free -h", "docker ps", "docker logs ", "git status", "git pull", "systemctl status ", "journalctl -u "];
 
 type Props = {
@@ -40,17 +44,20 @@ type Props = {
   zoom: (delta: number) => void;
   onPath: (id: string, path: string) => void;
   onStatus: (id: string, connected: boolean) => void;
-  trust: (host: Host, fingerprint: string, paneId: string) => Promise<boolean>;
+  trust: (host: Host, fingerprint: string, paneId: string, changed?: boolean) => Promise<boolean>;
   askCredential: (host: Host, reason: string | null, paneId: string) => Promise<Auth | undefined>;
   onFocus: (id: string) => void;
   notify: (text: string) => void;
+  retry: number;
+  onReconnected: () => void;
   reconnect?: (automatic?: boolean) => void;
   tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean };
 };
 
-export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust, askCredential, onFocus, notify, reconnect, tool }: Props) {
+export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
+  const webglAddon = useRef<WebglAddon | undefined>(undefined);
   const refit = useRef<() => void>(undefined);
   const currentPreferences = useRef(preferences);
   currentPreferences.current = preferences;
@@ -61,6 +68,10 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
   const [matched, setMatched] = useState<boolean>();
   const [closed, setClosed] = useState(false);
   const [interrupted, setInterrupted] = useState(false);
+  const [cancelledRetry, setCancelledRetry] = useState(false);
+  const [retryIn, setRetryIn] = useState(0);
+  const retryAction = useRef(reconnect);
+  retryAction.current = reconnect;
   const [prediction, setPrediction] = useState<{ text: string; left: number; top: number; rowHeight: number; maxWidth: number }>();
   const [fontsReady, setFontsReady] = useState(false);
   useEffect(() => {
@@ -89,7 +100,8 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       const terminal = term.current;
       if (!terminal) return;
       terminal.focus();
-      terminal.paste(tool.text);
+      const text = tool.text;
+      terminal.paste(text.includes("\n") && !terminal.modes.bracketedPasteMode ? "eval " + quoteCommandArgument(text) : text);
       if (tool.execute) terminal.input("\r", true);
     }
   }, [tool]);
@@ -99,6 +111,8 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     const terminal = term.current;
     if (!terminal) return;
     terminal.options.theme = palettes[preferences.terminalPalette].terminal;
+    terminal.options.cursorStyle = preferences.terminal.cursorStyle;
+    terminal.options.cursorBlink = preferences.terminal.cursorBlink;
     terminal.options.scrollback = preferences.terminal.scrollback;
     const font = terminalFonts[preferences.terminalFont];
     if (terminal.options.fontSize !== preferences.size || terminal.options.fontFamily !== font) {
@@ -144,9 +158,9 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     const options = currentPreferences.current;
     const terminal = new Terminal({
       allowProposedApi: true,
-      cursorBlink: true,
+      cursorBlink: options.terminal.cursorBlink,
       rightClickSelectsWord: false,
-      cursorStyle: "bar",
+      cursorStyle: options.terminal.cursorStyle,
       fontFamily: terminalFonts[options.terminalFont],
       fontSize: options.size,
       fontWeight: 400,
@@ -169,8 +183,13 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     }));
     let command: string | undefined;
     let suggestion = "";
+    let recovering = false;
     let predictionVisible = false;
     const history: string[] = [];
+    const historyKey = pane.host?.id;
+    let favorites = shortcutSuggestions();
+    const updateSuggestions = () => { favorites = shortcutSuggestions(); };
+    for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.addEventListener(event, updateSuggestions);
     let inputCell: { x: number; y: number } | undefined;
     const cursorLayout = terminal.onScroll(() => positionPrediction());
     function positionPrediction() {
@@ -205,10 +224,28 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
         maxWidth: bounds.width * (terminal.cols - cursorX) / terminal.cols,
       });
     }
-    const predictionLayout = terminal.onWriteParsed(positionPrediction);
+    const predictionLayout = terminal.onWriteParsed(() => {
+      if (recovering && inputCell) {
+        const buffer = terminal.buffer.active;
+        const row = buffer.cursorY + buffer.baseY;
+        const line = buffer.getLine(row);
+        if (row !== inputCell.y || buffer.cursorX < inputCell.x || buffer.type !== "normal") {
+          recovering = false;
+        } else if (!line?.translateToString(true, buffer.cursorX).trim()) {
+          const echoed = line?.translateToString(false, inputCell.x, buffer.cursorX);
+          if (echoed !== undefined && /^[ -~]{0,512}$/.test(echoed)) {
+            command = echoed;
+            recovering = false;
+            refreshPrediction();
+            return;
+          }
+        }
+      }
+      positionPrediction();
+    });
     function refreshPrediction() {
       suggestion = currentPreferences.current.suggest && command && command.length >= 2
-        ? [...history, ...commonCommands].find((candidate) => candidate.length > command!.length && candidate.startsWith(command!))?.slice(command.length) ?? ""
+        ? [...history, ...(historyKey && currentPreferences.current.terminal.history ? recentCommands.get(historyKey) ?? [] : []), ...favorites, ...commonCommands].find((candidate) => candidate.length > command!.length && candidate.startsWith(command!))?.slice(command.length) ?? ""
         : "";
       positionPrediction();
     }
@@ -217,6 +254,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     const prompt = terminal.parser.registerOscHandler(133, (data) => {
       if (data !== "kavro-prompt") return false;
       command = "";
+      recovering = false;
       const buffer = terminal.buffer.active;
       inputCell = { x: buffer.cursorX, y: buffer.cursorY + buffer.baseY };
       refreshPrediction();
@@ -230,11 +268,20 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       }
       if (event.type === "keydown" && event.key === "Escape" && suggestion) {
         command = undefined;
+        recovering = false;
         refreshPrediction();
       }
       const key = event.key.toLowerCase();
       const clipboardShortcut = /Mac/i.test(navigator.platform) ? event.metaKey && !event.ctrlKey
         : event.ctrlKey && !event.metaKey && (event.shiftKey || key === "v" && currentPreferences.current.terminal.ctrlV);
+      if (event.type === "keydown" && key === "c" && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey
+        && currentPreferences.current.terminal.smartCopy && terminal.hasSelection()) {
+        event.preventDefault();
+        const selection = terminal.getSelection();
+        terminal.clearSelection();
+        void writeText(selection).catch((error) => notify(message(error)));
+        return false;
+      }
       if (!event.altKey && clipboardShortcut && (key === "c" || key === "v")) {
         event.preventDefault();
         if (event.type === "keydown") {
@@ -248,15 +295,6 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     });
     terminal.unicode.activeVersion = "11";
     terminal.open(element);
-    try {
-      if (options.terminal.webgl) {
-        const webgl = new WebglAddon();
-        webgl.onContextLoss(() => webgl.dispose());
-        terminal.loadAddon(webgl);
-      }
-    } catch {
-      // The DOM renderer remains available on software-only WebViews.
-    }
     fit.fit();
 
     const cwd = terminal.parser.registerOscHandler(7, (data) => {
@@ -290,12 +328,20 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
         if (currentPreferences.current.terminal.history && data === "\r" && command.trim() && !/(password|secret|token|passphrase)/i.test(command)) {
           history.unshift(command);
           if (history.length > 100) history.pop();
+          if (historyKey && repeatableCommands.test(command)) {
+            const previous = recentCommands.get(historyKey) ?? [];
+            recentCommands.set(historyKey, [command, ...previous.filter((entry) => entry !== command)].slice(0, 30));
+          }
         }
         if (data === "\x7f") command = command.slice(0, -1);
         else if (/^[ -~]+$/.test(data) && command.length + data.length <= 512) command += data;
-        else command = undefined;
+        else {
+          recovering = data === "\t" || /^\x1b(?:\[|O)[A-DFH]$/.test(data);
+          command = undefined;
+        }
         refreshPrediction();
       }
+      if (data === "\r" || data === "\x03") recovering = false;
       queuedInput += data;
       if (!transmitting) void flushInput();
     });
@@ -346,11 +392,11 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     async function open() {
       const args = {
         id: pane.id, cols: terminal.cols, rows: terminal.rows,
-        enhanced: options.terminal.enhanced, logDirectory: options.terminal.logDirectory || null,
+        enhanced: options.terminal.enhanced, logDirectory: options.terminal.logDirectory || null, plainLogs: options.terminal.plainLogs,
       };
       try {
         if (pane.host) {
-          const host = { ...pane.host };
+          const host = { ...pane.host, settings: options.ssh };
           let response: OpenResult | undefined;
           while (mounted) {
             response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
@@ -360,7 +406,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
             }
             if (!mounted) return;
             if (response.type === "unverified") {
-              if (!await trust(host, response.fingerprint, pane.id)) {
+              if (!await trust(host, response.fingerprint, pane.id, response.changed)) {
                 if (mounted) { setStatus("连接已取消"); setClosed(true); onStatus(pane.id, false); }
                 return;
               }
@@ -384,10 +430,10 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
           return;
         }
         setStatus("");
-        if (!ended) onStatus(pane.id, true);
+        if (!ended) { onReconnected(); onStatus(pane.id, true); }
         if (element?.offsetWidth) terminal.focus();
       } catch (error) {
-        if (mounted) { setStatus(message(error)); setClosed(true); onStatus(pane.id, false); }
+        if (mounted) { setStatus(message(error)); setClosed(true); setInterrupted(retry > 0); onStatus(pane.id, false); }
       } finally {
         if (pane.host) delete pane.host.secret;
       }
@@ -395,6 +441,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     void open();
     return () => {
       mounted = false;
+      for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.removeEventListener(event, updateSuggestions);
       observer.disconnect();
       resize.dispose();
       refit.current = undefined;
@@ -407,6 +454,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       cursorLayout.dispose();
       selection.dispose();
       bell.dispose();
+      webglAddon.current = undefined;
       terminal.dispose();
       term.current = null;
       finder.current = null;
@@ -414,13 +462,34 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     };
   }, [pane, onPath, onStatus, trust, askCredential, notify, fontsReady]);
 
-  const retryCount = useRef(0);
   useEffect(() => {
-    if (!interrupted || !preferences.terminal.autoReconnect || !reconnect) return;
-    if (retryCount.current >= 1) return;
-    const timer = setTimeout(() => { retryCount.current++; reconnect(true); }, 2500);
-    return () => clearTimeout(timer);
-  }, [interrupted, preferences.terminal.autoReconnect, reconnect]);
+    const terminal = term.current;
+    if (!terminal || !fontsReady) return;
+    if (!preferences.terminal.webgl) {
+      webglAddon.current?.dispose();
+      webglAddon.current = undefined;
+    } else if (!webglAddon.current) {
+      const addon = new WebglAddon();
+      addon.onContextLoss(() => { addon.dispose(); webglAddon.current = undefined; });
+      try {
+        terminal.loadAddon(addon);
+        webglAddon.current = addon;
+      } catch { addon.dispose(); }
+    }
+    refit.current?.();
+  }, [pane, fontsReady, preferences.terminal.webgl]);
+
+  const retryDelay = [3, 6, 12, 20, 30][retry];
+  const retrying = interrupted && preferences.terminal.autoReconnect && Boolean(reconnect) && !cancelledRetry && retryDelay !== undefined;
+  useEffect(() => {
+    if (!retrying) return;
+    const deadline = Date.now() + retryDelay * 1000;
+    const tick = () => setRetryIn(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    tick();
+    const countdown = setInterval(tick, 250);
+    const timer = setTimeout(() => retryAction.current?.(true), retryDelay * 1000);
+    return () => { clearInterval(countdown); clearTimeout(timer); };
+  }, [retrying, retryDelay]);
 
   function mouseAction(action: Preferences["terminal"]["rightClick"]) {
     if (action === "copy") {
@@ -485,7 +554,8 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       </form>}
       {(status || (closed && reconnect)) && <div className="terminal-status" role="status">
         {status.startsWith("正在") ? <LoaderCircle className="spin" size={17} /> : <TerminalSquare size={17} />}
-        <span>{status || "SSH 会话已断开"}</span>
+        <span>{retrying ? "将在 " + retryIn + " 秒后进行第 " + (retry + 1) + "/5 次重连" : status || "SSH 会话已断开"}</span>
+        {retrying && <button type="button" className="pill" onClick={() => setCancelledRetry(true)}>取消重试</button>}
         {closed && reconnect && <button className="pill primary" onClick={() => reconnect()}>重新连接</button>}
       </div>}
     </div>

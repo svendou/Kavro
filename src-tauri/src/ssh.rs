@@ -16,15 +16,27 @@ use crate::{credentials, Reply};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
+    #[serde(default)]
+    settings: ConnectSettings,
     id: String,
     hostname: String,
     port: u16,
     username: String,
     fingerprint: Option<String>,
     key_file: Option<String>,
+    #[serde(default)]
+    agent: bool,
     secret: Option<String>,
     #[serde(default)]
     remember: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectSettings {
+    timeout: Option<u64>,
+    keepalive: Option<u64>,
+    keepalive_failures: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -36,7 +48,7 @@ pub struct Connection {
 pub enum OpenResult {
     Connected { credential_warning: Option<String> },
     Credential { reason: Option<String> },
-    Unverified { fingerprint: String },
+    Unverified { fingerprint: String, changed: bool },
 }
 
 pub struct CheckKey {
@@ -59,10 +71,48 @@ impl client::Handler for CheckKey {
 }
 
 pub struct Remote {
+    pub hostname: String,
     pub handle: client::Handle<CheckKey>,
     sftp: OnceCell<SftpSession>,
     bash: OnceCell<bool>,
     last_sample: Mutex<Option<Sample>>,
+}
+
+async fn authenticate_agent(handle: &mut client::Handle<CheckKey>, username: &str) -> Reply<()> {
+    use russh::keys::agent::{client::AgentClient, AgentIdentity};
+
+    #[cfg(unix)]
+    let agent = AgentClient::connect_env().await;
+    #[cfg(windows)]
+    let agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await;
+    let mut agent = agent.map_err(|error| format!("无法连接本机 SSH Agent · {error}"))?;
+    let hash = handle
+        .best_supported_rsa_hash()
+        .await
+        .map_err(|error| error.to_string())?
+        .flatten();
+    let identities = agent
+        .request_identities()
+        .await
+        .map_err(|error| error.to_string())?;
+    for identity in identities {
+        let result = match identity {
+            AgentIdentity::PublicKey { key, .. } => {
+                handle
+                    .authenticate_publickey_with(username, key, hash, &mut agent)
+                    .await
+            }
+            AgentIdentity::Certificate { certificate, .. } => {
+                handle
+                    .authenticate_certificate_with(username, certificate, hash, &mut agent)
+                    .await
+            }
+        };
+        if result.is_ok_and(|auth| auth.success()) {
+            return Ok(());
+        }
+    }
+    Err("SSH Agent 中的密钥未能通过认证".into())
 }
 
 impl Remote {
@@ -77,13 +127,15 @@ impl Remote {
             expected: host.fingerprint.clone(),
             received: received.clone(),
         };
+        let keepalive = host.settings.keepalive.unwrap_or(20).min(300);
+        let timeout = Duration::from_secs(host.settings.timeout.unwrap_or(15).clamp(5, 120));
         let config = Arc::new(client::Config {
-            keepalive_interval: Some(Duration::from_secs(20)),
-            keepalive_max: 3,
+            keepalive_interval: (keepalive != 0).then(|| Duration::from_secs(keepalive)),
+            keepalive_max: host.settings.keepalive_failures.unwrap_or(3).clamp(1, 20),
             ..Default::default()
         });
         let connection = tokio::time::timeout(
-            Duration::from_secs(15),
+            timeout,
             client::connect(config, (hostname, host.port), verifier),
         )
         .await
@@ -92,13 +144,11 @@ impl Remote {
             Ok(handle) => handle,
             Err(error) => {
                 if let Some(actual) = received.lock().unwrap().clone() {
-                    if host.fingerprint.is_none() {
+                    if host.fingerprint.as_ref() != Some(&actual) {
                         return Ok(Err(OpenResult::Unverified {
                             fingerprint: actual,
+                            changed: host.fingerprint.is_some(),
                         }));
-                    }
-                    if host.fingerprint != Some(actual.clone()) {
-                        return Err("服务器主机密钥发生变化，已停止连接".into());
                     }
                 }
                 return Err(format!("SSH 握手失败 · {error}"));
@@ -112,6 +162,21 @@ impl Remote {
             key_file: host.key_file.filter(|path| !path.trim().is_empty()),
         };
         let supplied = host.secret.is_some();
+        if host.agent {
+            tokio::time::timeout(timeout, authenticate_agent(&mut handle, username))
+                .await
+                .map_err(|_| "SSH Agent 认证超时".to_owned())??;
+            return Ok(Ok((
+                Self {
+                    hostname: hostname.to_owned(),
+                    handle,
+                    sftp: OnceCell::new(),
+                    bash: OnceCell::new(),
+                    last_sample: Mutex::new(None),
+                },
+                None,
+            )));
+        }
         let mut read_error = None;
         let secret = match host.secret {
             Some(secret) => Some(secret),
@@ -129,7 +194,7 @@ impl Remote {
         let auth = async {
             if let Some(path) = &identity.key_file {
                 let password = secret.as_deref().filter(|value| !value.is_empty());
-                let key = match load_secret_key(path, password) {
+                let key = match load_secret_key(crate::files::local_path(path), password) {
                     Ok(key) => key,
                     Err(error) if !supplied => return Ok(Err(error.to_string())),
                     Err(error) => return Err(error.to_string()),
@@ -153,7 +218,7 @@ impl Remote {
             .map(Ok)
             .map_err(|error| error.to_string())
         };
-        let auth = tokio::time::timeout(Duration::from_secs(15), auth)
+        let auth = tokio::time::timeout(timeout, auth)
             .await
             .map_err(|_| "SSH 认证超时".to_owned())??;
         let failure = match auth {
@@ -175,6 +240,7 @@ impl Remote {
         };
         Ok(Ok((
             Self {
+                hostname: hostname.to_owned(),
                 handle,
                 sftp: OnceCell::new(),
                 bash: OnceCell::new(),
@@ -219,7 +285,7 @@ impl Remote {
                         .await
                         .map_err(|error| error.to_string())
                 };
-                tokio::time::timeout(Duration::from_secs(15), open)
+                tokio::time::timeout(timeout, open)
                     .await
                     .map_err(|_| "SFTP 子系统启动超时".to_owned())?
             })

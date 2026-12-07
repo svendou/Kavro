@@ -2,12 +2,27 @@ import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { message, request } from "./data";
 import { PasswordVisibility } from "./PasswordInput";
-import { configSnapshot, replaceSnapshot, updateConfig } from "./settings";
+import { configSnapshot, portableSnapshot, replaceSnapshot, updateConfig } from "./settings";
 import { decryptSnapshot, encryptSnapshot } from "./syncCrypto";
 
 type RemoteSnapshot = { sha: string; content: string };
 type DeviceCode = { device_code: string; user_code: string; interval: number; expires_in: number };
-type RequestState = { direction: "upload" | "download"; before: string; snapshot: Record<string, unknown>; sha?: string };
+type RequestState = {
+  direction: "upload" | "download" | "local"; before: string;
+  snapshot: Record<string, unknown>; remote?: Record<string, unknown>; sha?: string;
+};
+function snapshotCounts(snapshot: Record<string, unknown>) {
+  const legacy = snapshot["kavro-hosts"];
+  const hosts = new Set(Array.isArray(legacy) ? legacy.flatMap((host) => typeof host?.id === "string" ? [host.id] : []) : []);
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (!key.startsWith("kavro-host:")) continue;
+    const id = key.slice("kavro-host:".length);
+    if (value) hosts.add(id); else hosts.delete(id);
+  }
+  const keys = Object.keys(snapshot);
+  return hosts.size + " 台主机 · " + keys.filter((key) => key.startsWith("kavro-group:")).length + " 个分组 · "
+    + keys.filter((key) => key.startsWith("kavro-command:")).length + " 条指令";
+}
 const targetKey = "kavro-sync-target";
 let sessionToken = "";
 
@@ -33,6 +48,17 @@ function SecretField({ label, value, placeholder, disabled, change, hint }: {
 export function GitHubSync() {
   const [repository, setRepository] = useState(readTarget);
   const [token, setToken] = useState(sessionToken);
+  const [saved, setSaved] = useState(false);
+  const touched = useRef(false);
+  useEffect(() => {
+    let mounted = true;
+    void request<string | null>("github_saved_token").then((value) => {
+      if (!mounted || !value) return;
+      setSaved(true);
+      if (!touched.current && !sessionToken) { sessionToken = value; setToken(value); }
+    }).catch(() => undefined);
+    return () => { mounted = false; };
+  }, []);
   const [clientId, setClientId] = useState("");
   const [password, setPassword] = useState("");
   const [method, setMethod] = useState<"token" | "device">("token");
@@ -44,6 +70,7 @@ export function GitHubSync() {
   const inFlight = useRef(false);
 
   function setAccess(value: string) {
+    touched.current = true;
     sessionToken = value;
     setToken(value);
     setPrepared(undefined);
@@ -98,7 +125,7 @@ export function GitHubSync() {
     return () => { active = false; clearTimeout(timer); };
   }, [device]);
 
-  async function prepare(direction: RequestState["direction"]) {
+  async function prepare(direction: "upload" | "download") {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
@@ -111,7 +138,7 @@ export function GitHubSync() {
       if (direction === "download" && !remoteData) throw new Error("仓库中没有同步文件");
       updateConfig({ [targetKey]: endpoint.repository });
       const local = configSnapshot();
-      setPrepared({ direction, before: JSON.stringify(local), snapshot: direction === "download" ? remoteData! : local, sha: remote?.sha });
+      setPrepared({ direction, before: JSON.stringify(local), snapshot: direction === "download" ? remoteData! : portableSnapshot(local), remote: remoteData, sha: remote?.sha });
       report("");
     } catch (error) { report(message(error), true); }
     finally { setBusy(false); inFlight.current = false; }
@@ -123,7 +150,7 @@ export function GitHubSync() {
     setBusy(true);
     try {
       if (JSON.stringify(configSnapshot()) !== prepared.before) throw new Error("本机配置已变化，请重新读取同步状态");
-      if (prepared.direction === "download") {
+      if (prepared.direction !== "upload") {
         await replaceSnapshot(prepared.snapshot);
         report("已恢复到本机");
       } else {
@@ -133,6 +160,21 @@ export function GitHubSync() {
       }
     } catch (error) { report(message(error), true); }
     finally { setBusy(false); inFlight.current = false; setPrepared(undefined); }
+  }
+
+  async function localBackup(save: boolean) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setPrepared(undefined);
+    try {
+      const before = configSnapshot();
+      const content = await request<string | null>("local_backup", { content: save ? await encryptSnapshot(portableSnapshot(before), password) : null });
+      if (content === null) return;
+      if (save) report("已导出加密备份");
+      else setPrepared({ direction: "local", before: JSON.stringify(before), snapshot: await decryptSnapshot(content.trim(), password) });
+    } catch (error) { report(message(error), true); }
+    finally { setBusy(false); inFlight.current = false; }
   }
 
   const enabled = Boolean(repository.trim() && token.trim() && password.length >= 12);
@@ -156,19 +198,36 @@ export function GitHubSync() {
         </div> : <button type="button" className="pill" disabled={busy || !clientId.trim()} onClick={() => void login()}>授权登录</button>}
         {token && <button type="button" className="text-action" onClick={() => { setAccess(""); report("已退出授权"); }}>退出授权</button>}
       </>}
+    <div className="sync-method">
+      <button type="button" className="pill" disabled={busy || !token.trim()} onClick={() => {
+        void request("github_saved_token", { save: token.trim() }).then(() => { setSaved(true); report("令牌已存入系统凭据库"); })
+          .catch((failure) => report(message(failure), true));
+      }}>记住令牌</button>
+      {saved && <button type="button" className="pill" disabled={busy} onClick={() => {
+        void request("github_saved_token", { save: "" }).then(() => { setSaved(false); setAccess(""); report("已清除保存的令牌"); })
+          .catch((failure) => report(message(failure), true));
+      }}>清除已保存令牌</button>}
+    </div>
     <SecretField key="passphrase" label="加密口令" value={password} disabled={busy} placeholder="至少 12 个字符"
       change={(value) => { setPassword(value); setPrepared(undefined); }}
       hint={password.length > 0 && password.length < 12 ? `还需输入 ${12 - password.length} 个字符` : undefined} />
     <p className="muted">在本机加密设置、SSH 主机和快捷指令。其他设备须使用同一口令。系统凭据库中的 SSH 密码与口令独立保存。</p>
     {prepared ? <div className="sync-confirm">
-      <p>{prepared.direction === "download" ? "恢复会替换本机配置，当前配置会先备份。" :
+      <p>本机 · {snapshotCounts(JSON.parse(prepared.before))}</p>
+      <p>{prepared.direction === "local" ? "备份文件" : "远端"} · {prepared.remote || prepared.direction === "local"
+        ? snapshotCounts(prepared.remote ?? prepared.snapshot) : "暂无备份"}</p>
+      <p>{prepared.direction !== "upload" ? "恢复会替换本机配置，当前配置会先备份。" :
         prepared.sha ? "上传会替换仓库中的加密配置。" : "在仓库中创建加密配置文件。"}</p>
       <div className="sync-method"><button type="button" className="pill" disabled={busy} onClick={() => setPrepared(undefined)}>取消</button>
         <button type="button" className="pill primary" disabled={busy} onClick={() => void apply()}>
-          {prepared.direction === "download" ? "确认恢复" : "确认上传"}</button></div>
+          {prepared.direction !== "upload" ? "确认恢复" : "确认上传"}</button></div>
     </div> : <div className="sync-method">
       <button type="button" className="pill" disabled={busy || !enabled} onClick={() => void prepare("download")}>恢复到本机</button>
       <button type="button" className="pill primary" disabled={busy || !enabled} onClick={() => void prepare("upload")}>加密上传</button>
+    </div>}
+    {!prepared && <div className="sync-method">
+      <button type="button" className="pill" disabled={busy || password.length < 12} onClick={() => void localBackup(true)}>导出加密备份</button>
+      <button type="button" className="pill" disabled={busy || password.length < 12} onClick={() => void localBackup(false)}>导入加密备份</button>
     </div>}
     {status && <p role={failure ? "alert" : "status"} className={failure ? "inline-error" : "muted"}>{status}</p>}
   </div>;

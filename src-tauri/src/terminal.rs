@@ -45,11 +45,8 @@ async fn wait_for_ssh_reply(
 }
 
 const BASH_CWD_SETUP: &str = r#"
-if [[ -r /etc/profile ]]; then . /etc/profile; fi
-for kavro_profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
-  if [[ -r $kavro_profile ]]; then . "$kavro_profile"; break; fi
-done
-unset kavro_profile
+if [[ -r /etc/bash.bashrc ]]; then . /etc/bash.bashrc; fi
+if [[ -r "$HOME/.bashrc" ]]; then . "$HOME/.bashrc"; fi
 kavro_report_cwd() {
   local kavro_status=$?
   local LC_ALL=C path=$PWD escaped= char hex index
@@ -87,6 +84,7 @@ pub async fn open_ssh(
     container: Option<String>,
     enhanced: bool,
     log_directory: Option<String>,
+    plain_logs: bool,
     events: Channel<TerminalEvent>,
     remote: Arc<Remote>,
     window: &str,
@@ -157,12 +155,27 @@ pub async fn open_ssh(
             },
         );
     }
+    let log_host: String = remote
+        .hostname
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
     tauri::async_runtime::spawn(async move {
+        let mut plain = PlainLog::default();
         let mut log = None;
         if let Some(directory) = log_directory {
-            let path = std::path::Path::new(&directory);
+            let path = crate::files::local_path(&directory);
             let opened = if path.is_absolute() {
-                let filename = format!("kavro-terminal-{}.log", uuid::Uuid::new_v4());
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                let suffix = uuid::Uuid::new_v4().to_string();
+                let filename = format!("{stamp}_{log_host}_{}.log", &suffix[..8]);
                 tokio::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -199,7 +212,9 @@ pub async fn open_ssh(
                     Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                         if events.send(TerminalEvent::Output { bytes: data.to_vec() }).is_err() { break; }
                         if let Some(file) = log.as_mut() {
-                            if let Err(error) = file.write_all(&data).await {
+                            let cleaned;
+                            let bytes = if plain_logs { cleaned = plain.strip(&data); cleaned.as_slice() } else { &data };
+                            if let Err(error) = file.write_all(bytes).await {
                                 log = None;
                                 let _ = events.send(TerminalEvent::Warning { message: format!("终端日志写入失败 · {error}") });
                             }
@@ -215,4 +230,65 @@ pub async fn open_ssh(
         let _ = events.send(TerminalEvent::Exit { normal });
     });
     Ok(())
+}
+
+#[derive(Default)]
+enum PlainLog {
+    #[default]
+    Text,
+    Escape,
+    Csi,
+    String,
+    StringEscape,
+    Intermediate,
+}
+
+impl PlainLog {
+    fn strip(&mut self, data: &[u8]) -> Vec<u8> {
+        let mut text = Vec::with_capacity(data.len());
+        for &byte in data {
+            *self = match self {
+                Self::Text if byte == 27 => Self::Escape,
+                Self::Text => {
+                    if byte >= 32 && byte != 127 || matches!(byte, b'\r' | b'\n' | b'\t') {
+                        text.push(byte);
+                    }
+                    Self::Text
+                }
+                Self::Escape => match byte {
+                    b'[' => Self::Csi,
+                    b']' | b'P' | b'X' | b'^' | b'_' => Self::String,
+                    0x20..=0x2f => Self::Intermediate,
+                    _ => Self::Text,
+                },
+                Self::Csi if (0x40..=0x7e).contains(&byte) => Self::Text,
+                Self::Csi => Self::Csi,
+                Self::String if byte == 7 => Self::Text,
+                Self::String if byte == 27 => Self::StringEscape,
+                Self::String => Self::String,
+                Self::StringEscape if byte == b'\\' => Self::Text,
+                Self::StringEscape => Self::String,
+                Self::Intermediate if (0x30..=0x7e).contains(&byte) => Self::Text,
+                Self::Intermediate => Self::Intermediate,
+            };
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlainLog;
+
+    #[test]
+    fn text_logging_preserves_utf8_and_strips_split_control_sequences() {
+        let mut log = PlainLog::default();
+        assert_eq!(log.strip(b"ok\x1b[3"), b"ok");
+        assert_eq!(
+            log.strip("1m红色\x1b]7;file:///tmp".as_bytes()),
+            "红色".as_bytes()
+        );
+        assert_eq!(log.strip(b"\x1b"), b"");
+        assert_eq!(log.strip(b"\\done\r\n"), b"done\r\n");
+    }
 }

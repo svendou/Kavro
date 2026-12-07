@@ -67,20 +67,19 @@ function MetricChip({ label, value, detail, tone }: { label: string; value: stri
   </div>;
 }
 
-export function Telemetry({ session, expanded, toggle, children }: {
-  session: string | null; expanded: boolean; toggle: () => void; children: ReactNode;
+export function Telemetry({ session, expanded, pinned, toggle, togglePinned, children }: {
+  session: string | null; expanded: boolean; pinned: boolean; toggle: () => void; togglePinned: () => void; children: ReactNode;
 }) {
-  const [pinned, setPinned] = useState(true);
   const dock = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded || pinned) return;
     function dismiss(event: KeyboardEvent | PointerEvent) {
       if (document.querySelector("dialog[open]")) return;
       if (event instanceof KeyboardEvent) {
         if (event.key !== "Escape" || event.defaultPrevented) return;
       } else {
         const target = event.target;
-        if (pinned || !(target instanceof Element) || dock.current?.contains(target) || target.closest(".action-menu")) return;
+        if (!(target instanceof Element) || dock.current?.contains(target) || target.closest(".action-menu")) return;
       }
       toggle();
     }
@@ -150,7 +149,7 @@ export function Telemetry({ session, expanded, toggle, children }: {
       <section className="island telemetry">
         <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div>
           <div className="panel-actions"><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span>
-            <IconButton label={pinned ? "切换为浮动面板" : "固定停靠"} active={pinned} onClick={() => setPinned(!pinned)}><Pin size={14} /></IconButton>
+            <IconButton label={pinned ? "切换为浮动面板" : "固定停靠"} active={pinned} onClick={togglePinned}><Pin size={14} /></IconButton>
             <IconButton label="收起主机监控" onClick={toggle}><X size={16} /></IconButton>
           </div>
         </header>
@@ -294,7 +293,7 @@ export function Docker({ session, compact, compactHeader, tools, openContainer, 
         {data?.error && session && <span className="docker-error">{data.error}</span>}
       </div> : data.items.map((item) => {
         const name = item.Names ?? `${item.Repository ?? "<none>"}:${item.Tag ?? "<none>"}`;
-        return <div className={"docker-row" + (!compact && !images ? " container-details-row" : "")} key={item.ID + name} onDoubleClick={() => { if (compact && item.State === "running") openContainer(item.ID, name); }}>
+        return <div className={"docker-row" + (!compact && !images ? " container-details-row" : "")} key={item.ID + name} onDoubleClick={() => { if (!images && item.State === "running") openContainer(item.ID, name); }}>
           <span className={item.State === "running" ? "docker-symbol running" : "docker-symbol"}>{images ? <Layers size={16} /> : <DockerIcon />}</span>
           <div className="docker-name"><strong title={name}>{name}{images && (templates[name] || templates[item.ID]) && <small className="template-badge">预设</small>}</strong><span className="muted mono">{item.Status || item.Size || item.ID.slice(0, 12)}</span></div>
           {!compact && !images && <div className="container-details">
@@ -372,7 +371,7 @@ export function LogViewer({ content }: { content: string }) {
       spans.push(<span key={start} style={{ color }}>{line.slice(start, match.index)}</span>);
       for (const value of (match[1] || "0").split(";").map(Number)) {
         if (value === 0 || value === 39) color = undefined;
-        else if (logColors[value]) color = logColors[value];
+        else if (logColors[value]) color = `var(--ansi-${value}, ${logColors[value]})`;
       }
       start = match.index + match[0].length;
     }

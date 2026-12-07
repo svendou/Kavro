@@ -21,3 +21,12 @@ npm run tauri dev
 ```
 
 发布工作流由 `v*` 标签触发。GitHub Actions 按平台编译并在全部任务通过后上传安装包和校验文件。应用通过签名校验安装更新。
+
+### Homebrew（macOS）
+
+```sh
+brew tap svendou/kavro https://github.com/svendou/Kavro
+brew install --cask svendou/kavro/kavro
+```
+
+Homebrew 会选择对应 Apple Silicon 或 Intel 的安装包并校验 SHA-256。使用 `brew upgrade --cask svendou/kavro/kavro` 更新。

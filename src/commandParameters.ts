@@ -1,5 +1,5 @@
 const pattern = /\{\{\s*([\p{L}_][\p{L}\p{N}_-]{0,39})\s*\}\}/gu;
-const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+export const quoteCommandArgument = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
 export function commandParameters(text: string) {
   return [...new Set(Array.from(text.matchAll(pattern), (match) => match[1]))];
@@ -20,12 +20,9 @@ export function renderCommand(text: string, values: Record<string, string>) {
     const value = Object.hasOwn(values, match[1]) ? values[match[1]] : undefined;
     if (value === undefined || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value)) throw new Error("参数必须是单行文本");
     const replacement = state === "'" ? value.replaceAll("'", "'\\''")
-      : state === '"' ? value.replace(/[\\$"\x60]/g, "\\$&") : quote(value);
+      : state === '"' ? value.replace(/[\\$"\x60]/g, "\\$&") : quoteCommandArgument(value);
     result += part + replacement;
     from = match.index + match[0].length;
   }
-  result += text.slice(from);
-  if (!result.includes("\n")) return result;
-  const lines = result.split("\n").map(quote);
-  return "bash -c \"$(printf '%s\\n' " + lines.join(" ") + ")\"";
+  return result + text.slice(from);
 }

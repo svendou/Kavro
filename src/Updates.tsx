@@ -10,7 +10,7 @@ import notes from "../RELEASE_NOTES.md?raw";
 
 const releases = "https://github.com/svendou/Kavro/releases/latest";
 
-export function useUpdates(automatic: boolean) {
+export function useUpdates(automatic: boolean, policy: "download" | "notify" | "off") {
   const [version, setVersion] = useState("");
   const [available, setAvailable] = useState<Update>();
   const [ready, setReady] = useState(false);
@@ -21,6 +21,30 @@ export function useUpdates(automatic: boolean) {
   const busy = useRef(false);
   const resource = useRef<Update | undefined>(undefined);
   const downloaded = useRef<Update | undefined>(undefined);
+
+  async function download(next: Update) {
+    setStatus("正在下载更新…");
+    setProgress({ received: 0 });
+    await next.download((event) => {
+      if (event.event === "Started") setProgress({ received: 0, total: event.data.contentLength });
+      if (event.event === "Progress") {
+        const { chunkLength } = event.data;
+        setProgress((prior) => prior ? { ...prior, received: prior.received + chunkLength } : prior);
+      }
+    }, { timeout: 120000 });
+    downloaded.current = next;
+    setReady(true);
+    setStatus("更新已就绪");
+  }
+
+  async function downloadAvailable() {
+    if (!available || busy.current || ready) return;
+    busy.current = true;
+    setPending(true);
+    try { await download(available); }
+    catch (error) { setStatus("下载失败 · " + message(error)); }
+    finally { busy.current = false; setPending(false); setProgress(undefined); }
+  }
 
   async function checkForUpdate(manual = true) {
     if (!hasDesktop || busy.current) return;
@@ -41,21 +65,12 @@ export function useUpdates(automatic: boolean) {
       setReady(false);
       if (!next) {
         setStatus(manual ? "当前已是最新版本" : "");
-      } else if (await request<boolean>("can_install_update")) {
-        setStatus("正在后台下载更新…");
-        setProgress({ received: 0 });
-        await next.download((event) => {
-          if (event.event === "Started") setProgress({ received: 0, total: event.data.contentLength });
-          if (event.event === "Progress") {
-            const { chunkLength } = event.data;
-            setProgress((prior) => prior ? { ...prior, received: prior.received + chunkLength } : prior);
-          }
-        }, { timeout: 120000 });
-        downloaded.current = next;
-        setReady(true);
-        setStatus("更新已就绪");
       } else {
-        setStatus("可从发布页获取新版本");
+        const supported = await request<boolean>("can_install_update");
+        setInstallable(supported);
+        if (!supported) setStatus("请在发布页选择对应安装包。");
+        else if (policy === "download") await download(next);
+        else setStatus("有新版本可下载");
       }
     } catch (error) {
       setStatus(manual || resource.current ? "更新检查或下载失败 · " + message(error) : "");
@@ -70,11 +85,11 @@ export function useUpdates(automatic: boolean) {
     if (!hasDesktop) return;
     void getVersion().then(setVersion).catch(() => undefined);
     void request<boolean>("can_install_update").then(setInstallable).catch(() => setInstallable(false));
-    if (!automatic) return;
+    if (!automatic || policy === "off") return;
     const first = setTimeout(() => void checkForUpdate(false), 3000);
     const repeat = setInterval(() => void checkForUpdate(false), 4 * 60 * 60 * 1000);
     return () => { clearTimeout(first); clearInterval(repeat); };
-  }, [automatic]);
+  }, [automatic, policy]);
 
   async function install() {
     const next = downloaded.current;
@@ -98,34 +113,45 @@ export function useUpdates(automatic: boolean) {
   async function openRelease() {
     try { await openUrl(releases); } catch (error) { setStatus(message(error)); }
   }
-  return { version, available, ready, pending, status, progress, installable, checkForUpdate, install, openRelease };
+  return { version, available, ready, pending, status, progress, installable, checkForUpdate, downloadAvailable, install, openRelease };
 }
 
 export function Updates({ updates, connected }: { updates: ReturnType<typeof useUpdates>; connected: boolean }) {
   const progress = updates.progress;
   const percent = progress?.total ? Math.min(100, Math.floor(progress.received * 100 / progress.total)) : undefined;
-  return <>
-    <div className="dialog-content updates">
-      <h3>当前版本 {updates.version ? "v" + updates.version : ""}</h3>
+  const [showCurrent, setShowCurrent] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (body.current) body.current.scrollTop = 0; }, [showCurrent, updates.available?.version]);
+  const displayed = updates.available && !showCurrent ? updates.available.body ?? "" : notes;
+  const version = (value: string) => value ? "v" + value.replace(/^v/i, "") : "";
+  const entries = displayed.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+  return <div className="update-dialog">
+    <div ref={body} className="dialog-content updates">
+      <div className="update-versions"><strong>当前版本 {version(updates.version)}</strong>
+        {updates.available && <strong>可用版本 {version(updates.available.version)}</strong>}
+      </div>
       {updates.status && <p role="status">{updates.status}</p>}
       {progress && <div className="update-progress">
         <progress aria-label="更新下载进度" max={100} value={percent} />
         <div><span>{bytes(progress.received)}{progress.total ? ` / ${bytes(progress.total)}` : ""}</span>
           {percent !== undefined && <strong>{percent}%</strong>}</div>
       </div>}
-      <ul className="current-notes">{notes.split("\n").filter((line) => line.startsWith("- ")).map((line) =>
-        <li key={line}>{line.slice(2).replaceAll("`", "")}</li>)}</ul>
-      {updates.available && <><strong>v{updates.available.version}</strong>
-        {updates.available.body && <pre>{updates.available.body}</pre>}
-        {updates.ready && connected && <p className="muted">重启会结束当前 SSH 会话。</p>}
-        {!updates.installable && <p className="muted">请在发布页选择对应安装包。</p>}</>}
+      {updates.available && <div className="update-notes-tabs">
+        <button type="button" className={!showCurrent ? "pill selected" : "pill"} aria-pressed={!showCurrent} onClick={() => setShowCurrent(false)}>新版改动</button>
+        <button type="button" className={showCurrent ? "pill selected" : "pill"} aria-pressed={showCurrent} onClick={() => setShowCurrent(true)}>当前版本改动</button>
+      </div>}
+      {entries.length ? <ul className="current-notes">{entries.map((line, index) =>
+        <li key={index}>{line.replace(/^[-*]\s+/, "").replaceAll("`", "")}</li>)}</ul> : <p className="muted">发布说明可在发布页查看。</p>}
+      {updates.ready && connected && <p className="muted">重启会结束当前 SSH 会话。</p>}
 
     </div>
     <footer className="dialog-actions">
       <span className="spacer" />
       <button className="pill" disabled={!hasDesktop} onClick={() => void updates.openRelease()}>发布页</button>
       <button className="pill" disabled={!hasDesktop || updates.pending} onClick={() => void updates.checkForUpdate()}>检查更新</button>
+      {updates.available && updates.installable && !updates.ready && !updates.progress && <button className="pill primary"
+        disabled={updates.pending} onClick={() => void updates.downloadAvailable()}>下载更新</button>}
       {updates.ready && <button className="pill primary" disabled={updates.pending} onClick={() => void updates.install()}>重启更新</button>}
     </footer>
-  </>;
+  </div>;
 }

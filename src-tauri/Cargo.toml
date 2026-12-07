@@ -1,12 +1,13 @@
 [package]
 name = "kavro"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2" }
 
 [dependencies]
+chrono = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "form"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa", "key-encryption"] }
 russh-sftp = "4"

@@ -3,12 +3,13 @@ import type { FormEvent, ReactNode } from "react";
 import { ChevronDown, ChevronRight, FolderPlus, PanelLeft, Plus, Search, Star, Zap } from "lucide-react";
 import { id } from "./data";
 import { updateConfig } from "./settings";
-import { ActionMenu, EmptyCard, FolderIcon, IconButton, Modal, SelectField } from "./ui";
+import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, Modal, SelectField } from "./ui";
 import { commandParameters, renderCommand } from "./commandParameters";
 
 type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean };
 type Folder = { id: string; name: string };
 const commandPrefix = "kavro-command:";
+const commandDragType = "application/x-kavro-command";
 const folderPrefix = "kavro-command-folder:";
 function readItems<T>(prefix: string) {
   return Object.keys(localStorage).filter((key) => key.startsWith(prefix)).flatMap((key) => {
@@ -17,6 +18,10 @@ function readItems<T>(prefix: string) {
       return item && typeof item.id === "string" && typeof item.name === "string" ? [item as T] : [];
     } catch { return []; }
   }).sort((a, b) => (a as { name: string }).name.localeCompare((b as { name: string }).name));
+}
+export function shortcutSuggestions() {
+  return readItems<Command>(commandPrefix).filter((command) => command.favorite && typeof command.text === "string"
+    && /^[ -~]{2,512}$/.test(command.text) && !commandParameters(command.text).length).map((command) => command.text.trim());
 }
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
@@ -58,6 +63,12 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     updateConfig({ [commandPrefix + command.id]: command });
     announce();
   }
+  function moveCommand(commandId: string, folder?: string) {
+    const current = readItems<Command>(commandPrefix).find((command) => command.id === commandId);
+    if (current && current.folder !== folder) store({ ...current, folder });
+    if (folder) setCollapsed((value) => ({ ...value, [folder]: false }));
+  }
+
   function saveCommand(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editing) return;
@@ -98,7 +109,8 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
   }
   function open(command: Command) {
     setError("");
-    setParameters(command);
+    if (connected && !commandParameters(command.text).length) insert(renderCommand(command.text, {}));
+    else setParameters(command);
   }
   function fill(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -113,15 +125,20 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
 
   function row(command: Command, nested = false) {
     return <div key={command.id} className={"command-row" + (nested ? " nested" : "")}>
-      <button type="button" className="command-open" onClick={() => open(command)} title={command.name}>
-        <Zap size={14} /><span><strong>{command.name}</strong><code>{command.text.split("\n", 1)[0]}</code></span>
+      <button type="button" className="command-open" draggable={!favorites} onDragStart={(event) => {
+        if (favorites) return;
+        event.dataTransfer.setData(commandDragType, command.id);
+        event.dataTransfer.effectAllowed = "move";
+      }} onClick={() => open(command)} title={command.name}>
+        <Zap size={14} /><span><strong>{command.name}</strong></span>
       </button>
       <IconButton label={command.favorite ? "取消收藏" : "收藏"} active={!!command.favorite}
         onClick={() => store({ ...command, favorite: !command.favorite })}><Star size={15} fill={command.favorite ? "currentColor" : "none"} /></IconButton>
-      {!favorites && <ActionMenu label={command.name + " 操作"} items={[
+      <ActionMenu label={command.name + " 操作"} items={[
         { label: "编辑", action: () => edit(command) },
+        { label: "预览", action: () => { setError(""); setParameters(command); } },
         { label: "删除", danger: true, action: () => setRemove({ command }) },
-      ]} />}
+      ]} />
     </div>;
   }
   const query = filter.trim().toLocaleLowerCase();
@@ -161,8 +178,9 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
           {openLibrary && <button type="button" className="pill" onClick={openLibrary}>打开指令库</button>}
         </EmptyCard>}
       </> : <>
+        {!empty && <div className="command-root group-row" {...folderDrop(commandDragType, (id) => moveCommand(id))}>根目录</div>}
         {visibleFolders.map((folder) => <section className="command-group" key={folder.id}>
-          <div className="asset-folder">
+          <div className="asset-folder" {...folderDrop(commandDragType, (id) => moveCommand(id, folder.id))}>
             <button className="group-row" type="button" aria-expanded={Boolean(query) || !collapsed[folder.id]}
               onClick={() => setCollapsed((state) => ({ ...state, [folder.id]: !state[folder.id] }))}>
               {!query && collapsed[folder.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}

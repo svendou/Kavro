@@ -35,6 +35,93 @@ struct SessionRegistry {
 #[derive(Default)]
 struct Workspace(Mutex<SessionRegistry>);
 
+#[derive(Default)]
+struct Transfers(Mutex<HashMap<String, ActiveTransfer>>);
+
+struct ActiveTransfer {
+    window: String,
+    cancel: Arc<tokio::sync::Notify>,
+}
+
+struct DroppedFile {
+    window: String,
+    name: String,
+    file: std::fs::File,
+    folder: tempfile::TempDir,
+}
+
+#[derive(Default)]
+struct DroppedFiles(Mutex<HashMap<String, DroppedFile>>);
+
+#[tauri::command]
+fn start_dropped_file(
+    name: String,
+    window: WebviewWindow,
+    files: State<'_, DroppedFiles>,
+) -> Reply<String> {
+    if !files::valid_name(&name) {
+        return Err("无效的文件名".into());
+    }
+    let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let file =
+        std::fs::File::create(folder.path().join(&name)).map_err(|error| error.to_string())?;
+    let token = uuid::Uuid::new_v4().to_string();
+    files.0.lock().unwrap().insert(
+        token.clone(),
+        DroppedFile {
+            window: window.label().into(),
+            name,
+            folder,
+            file,
+        },
+    );
+    Ok(token)
+}
+
+#[tauri::command]
+fn append_dropped_file(
+    token: String,
+    chunk: Vec<u8>,
+    window: WebviewWindow,
+    files: State<'_, DroppedFiles>,
+) -> Reply<()> {
+    use std::io::Write;
+    if chunk.len() > 256 * 1024 {
+        return Err("文件分块超过限制".into());
+    }
+    let mut stages = files.0.lock().unwrap();
+    let stage = stages
+        .get_mut(&token)
+        .filter(|stage| stage.window == window.label())
+        .ok_or("上传已取消")?;
+    stage
+        .file
+        .write_all(&chunk)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn discard_dropped_file(token: String, window: WebviewWindow, files: State<'_, DroppedFiles>) {
+    let mut stages = files.0.lock().unwrap();
+    if stages
+        .get(&token)
+        .is_some_and(|stage| stage.window == window.label())
+    {
+        stages.remove(&token);
+    }
+}
+
+#[tauri::command]
+fn cancel_transfer(token: String, window: WebviewWindow, transfers: State<'_, Transfers>) {
+    let active = transfers.0.lock().unwrap();
+    if let Some(transfer) = active
+        .get(&token)
+        .filter(|transfer| transfer.window == window.label())
+    {
+        transfer.cancel.notify_one();
+    }
+}
+
 impl Workspace {
     fn remote(&self, id: &str) -> Reply<Arc<ssh::Remote>> {
         self.0
@@ -71,6 +158,7 @@ async fn open_host_window(
         .inner_size(1280.0, 800.0)
         .min_inner_size(820.0, 570.0)
         .center()
+        .disable_drag_drop_handler()
         .decorations(!cfg!(target_os = "windows"))
         .build();
     if let Err(error) = result {
@@ -78,6 +166,30 @@ async fn open_host_window(
         return Err(error.to_string());
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn pick_local_path(app: AppHandle, directory: bool) -> Reply<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let callback = move |path| {
+        let _ = send.send(path);
+    };
+    let picker = app.dialog().file();
+    if directory {
+        picker.pick_folder(callback);
+    } else {
+        picker.pick_file(callback);
+    }
+    receive
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|path| {
+            path.into_path()
+                .map(|path| path.to_string_lossy().into_owned())
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
 }
 
 #[tauri::command]
@@ -125,6 +237,7 @@ async fn open_ssh(
     host: ssh::Connection,
     enhanced: Option<bool>,
     log_directory: Option<String>,
+    plain_logs: Option<bool>,
     window: WebviewWindow,
     cols: u16,
     rows: u16,
@@ -140,6 +253,7 @@ async fn open_ssh(
                 None,
                 enhanced.unwrap_or(true),
                 log_directory,
+                plain_logs.unwrap_or(true),
                 events,
                 Arc::new(remote),
                 window.label(),
@@ -163,6 +277,7 @@ async fn split_ssh(
     source: String,
     enhanced: Option<bool>,
     log_directory: Option<String>,
+    plain_logs: Option<bool>,
     window: WebviewWindow,
     cols: u16,
     rows: u16,
@@ -178,6 +293,7 @@ async fn split_ssh(
         container,
         enhanced.unwrap_or(true),
         log_directory,
+        plain_logs.unwrap_or(true),
         events,
         remote,
         window.label(),
@@ -236,19 +352,64 @@ async fn transfer_file(
     name: String,
     upload: bool,
     overwrite: bool,
+    token: String,
+    staged: Option<String>,
+    window: WebviewWindow,
+    files: State<'_, DroppedFiles>,
     progress: Channel<files::Progress>,
     state: State<'_, Workspace>,
+    transfers: State<'_, Transfers>,
 ) -> Reply<()> {
-    files::transfer(
-        state.remote(&id)?.sftp().await?,
-        &local_dir,
-        &remote_dir,
-        &name,
-        upload,
-        overwrite,
-        progress,
-    )
-    .await
+    let stage = if let Some(staged) = staged {
+        let mut stages = files.0.lock().unwrap();
+        if !upload
+            || !stages
+                .get(&staged)
+                .is_some_and(|file| file.window == window.label() && file.name == name)
+        {
+            return Err("找不到暂存的上传文件".into());
+        }
+        let DroppedFile { folder, file, .. } = stages.remove(&staged).ok_or("上传已取消")?;
+        drop(file);
+        Some(folder)
+    } else {
+        None
+    };
+    let local_dir = stage
+        .as_ref()
+        .map(|folder| folder.path().to_string_lossy().into_owned())
+        .unwrap_or(local_dir);
+    let remote = state.remote(&id)?;
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut active = transfers.0.lock().unwrap();
+        if active.contains_key(&token) {
+            return Err("传输已在进行".into());
+        }
+        active.insert(
+            token.clone(),
+            ActiveTransfer {
+                window: window.label().to_owned(),
+                cancel: cancel.clone(),
+            },
+        );
+    }
+    let result = async {
+        files::transfer(
+            remote.sftp().await?,
+            &local_dir,
+            &remote_dir,
+            &name,
+            upload,
+            overwrite,
+            progress,
+            &cancel,
+        )
+        .await
+    }
+    .await;
+    transfers.0.lock().unwrap().remove(&token);
+    result
 }
 
 #[tauri::command]
@@ -366,7 +527,13 @@ fn main() {
         .manage(Workspace::default())
         .manage(settings::Config::default())
         .manage(logs::Streams::default())
+        .manage(Transfers::default())
+        .manage(DroppedFiles::default())
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_decorations(false)?;
+            }
             app.state::<Workspace>()
                 .0
                 .lock()
@@ -384,6 +551,17 @@ fn main() {
                     .entries
                     .retain(|_, session| session.window != window.label());
                 window.state::<logs::Streams>().close_window(window.label());
+                for transfer in window.state::<Transfers>().0.lock().unwrap().values() {
+                    if transfer.window == window.label() {
+                        transfer.cancel.notify_one();
+                    }
+                }
+                window
+                    .state::<DroppedFiles>()
+                    .0
+                    .lock()
+                    .unwrap()
+                    .retain(|_, file| file.window != window.label());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -394,11 +572,14 @@ fn main() {
             settings::config_path,
             settings::choose_config_location,
             settings::restore_config,
+            settings::local_backup,
             github::github_read,
+            github::github_saved_token,
             github::github_write,
             github::github_device_start,
             github::github_device_poll,
             can_install_update,
+            pick_local_path,
             read_ssh_credential,
             has_ssh_credential,
             save_ssh_credential,
@@ -411,6 +592,10 @@ fn main() {
             close_terminal,
             list_files,
             transfer_file,
+            cancel_transfer,
+            start_dropped_file,
+            append_dropped_file,
+            discard_dropped_file,
             change_file,
             read_remote_text,
             save_remote_text,

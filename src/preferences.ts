@@ -18,6 +18,14 @@ export const palettes = {
       brightMagenta: "#c0a0ff", brightCyan: "#a1efe4", brightWhite: "#ffffff",
     },
   },
+  light: {
+    name: "浅色终端",
+    terminal: { background: "#f7f8fa", foreground: "#24292f", cursor: "#24292f", selectionBackground: "#b6d2ef",
+      black: "#24292f", red: "#b42334", green: "#216e39", yellow: "#725200", blue: "#1756a9",
+      magenta: "#7438a2", cyan: "#11686e", white: "#465262", brightBlack: "#57606a", brightRed: "#ab273b",
+      brightGreen: "#277741", brightYellow: "#765504", brightBlue: "#185db1", brightMagenta: "#793ca2",
+      brightCyan: "#146b73", brightWhite: "#39424e" },
+  },
   graphite: {
     name: "深灰",
     terminal: { background: "#19191c", foreground: "#ececec", cursor: "#ececec",
@@ -60,9 +68,10 @@ export const shortcuts = [
 export type MouseAction = "none" | "menu" | "copy" | "paste";
 export const terminalDefaults = {
   copyOnSelect: true, autoReconnect: false, enhanced: true, history: true, webgl: true,
-  bell: false, ctrlV: false, scrollback: 5000, preserveClear: false, logDirectory: "",
+  bell: false, ctrlV: false, smartCopy: false, plainLogs: true, cursorBlink: true, cursorStyle: "bar" as "bar" | "block" | "underline", scrollback: 5000, preserveClear: false, logDirectory: "",
   middleClick: "none" as MouseAction, rightClick: "paste" as MouseAction,
 };
+export const sshDefaults = { username: "root", port: 22, timeout: 15, keepalive: 20, keepaliveFailures: 3 };
 export const sftpDefaults = {
   follow: true, hidden: true, layout: "side" as "side" | "stack" | "remote",
   timeout: 60, localPath: "", openFile: "edit" as "edit" | "download",
@@ -75,18 +84,21 @@ export type Preferences = {
   terminalFont: keyof typeof terminalFonts;
   uiFont: "jetbrains" | "system";
   size: number;
+  updatePolicy: "download" | "notify" | "off";
   wheelZoom: boolean;
   suggest: boolean;
   hotkeys: Record<Shortcut, string>;
   terminal: typeof terminalDefaults;
   sftp: typeof sftpDefaults;
+  ssh: typeof sshDefaults;
 };
 export const defaults: Preferences = {
   appTheme: "dark", terminalPalette: "monokai", terminalFont: "jetbrains", uiFont: "system", size: 13,
-  wheelZoom: true, suggest: true,
+  updatePolicy: "download", wheelZoom: true, suggest: true,
   hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, chord])) as Preferences["hotkeys"],
   terminal: terminalDefaults,
   sftp: sftpDefaults,
+  ssh: sshDefaults,
 };
 export const clampSize = (size: number) => Math.min(28, Math.max(10, Math.round(size)));
 function bounded(value: unknown, fallback: number, max: number) {
@@ -106,10 +118,18 @@ export function readPreferences(): Preferences {
       terminalFont: value.terminalFont && Object.hasOwn(terminalFonts, value.terminalFont) ? value.terminalFont : defaults.terminalFont,
       uiFont: value.uiFont === "jetbrains" ? "jetbrains" : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
+      updatePolicy: value.updatePolicy === "notify" || value.updatePolicy === "off" ? value.updatePolicy : defaults.updatePolicy,
       wheelZoom: value.wheelZoom !== false,
       suggest: value.suggest !== false,
       terminal: { ...terminalDefaults, ...value.terminal, scrollback: bounded(value.terminal?.scrollback, 5000, 50000),
         logDirectory: typeof value.terminal?.logDirectory === "string" ? value.terminal.logDirectory : "" },
+      ssh: {
+        username: typeof value.ssh?.username === "string" && value.ssh.username.trim() ? value.ssh.username.trim() : "root",
+        port: Math.max(1, bounded(value.ssh?.port, 22, 65535)),
+        timeout: Math.max(5, bounded(value.ssh?.timeout, 15, 120)),
+        keepalive: bounded(value.ssh?.keepalive, 20, 300),
+        keepaliveFailures: Math.max(1, bounded(value.ssh?.keepaliveFailures, 3, 20)),
+      },
       sftp: { ...sftpDefaults, ...value.sftp,
         timeout: bounded(value.sftp?.timeout, 60, 600),
         localColumns: readColumns(value.sftp?.localColumns), remoteColumns: readColumns(value.sftp?.remoteColumns),

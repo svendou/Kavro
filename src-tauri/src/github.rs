@@ -57,8 +57,8 @@ async fn private_repository(client: &Client, repository: &str, token: &str) -> R
             .map_err(|error| error.to_string())?,
     )
     .await?;
-    if repo["visibility"] != "private" || repo["private"] != true {
-        return Err("请使用私有 GitHub 仓库".into());
+    if repo["private"] != true && repo["visibility"] != "internal" {
+        return Err("请使用私有或组织内部 GitHub 仓库".into());
     }
     Ok(url + "/contents/kavro-sync-v1.json")
 }
@@ -175,4 +175,31 @@ pub async fn github_device_poll(client_id: String, device_code: String) -> Reply
         .await
         .map_err(|error| error.to_string())?;
     json_response(response).await
+}
+
+#[tauri::command]
+pub async fn github_saved_token(save: Option<String>) -> Reply<Option<String>> {
+    tokio::task::spawn_blocking(move || {
+        let entry = keyring::Entry::new("com.svendou.kavro.sync", "github")
+            .map_err(|_| "无法访问系统凭据库")?;
+        if let Some(value) = save {
+            if value.is_empty() {
+                match entry.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => return Ok(None),
+                    Err(_) => return Err("无法清除 GitHub 令牌".into()),
+                }
+            }
+            entry
+                .set_password(&value)
+                .map_err(|_| "无法保存 GitHub 令牌")?;
+            return Ok(Some(value));
+        }
+        match entry.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("无法读取已保存的 GitHub 令牌".into()),
+        }
+    })
+    .await
+    .map_err(|_| "系统凭据库操作失败".to_owned())?
 }

@@ -181,36 +181,80 @@ pub fn config_path(state: tauri::State<'_, Config>) -> Reply<String> {
 pub async fn choose_config_location(
     app: AppHandle,
     state: tauri::State<'_, Config>,
+    reset: Option<bool>,
 ) -> Reply<Option<String>> {
-    use tauri_plugin_dialog::DialogExt;
-    let (send, received) = tokio::sync::oneshot::channel();
-    app.dialog().file().pick_folder(move |folder| {
-        let _ = send.send(folder);
-    });
-    let Some(folder) = received.await.map_err(|error| error.to_string())? else {
-        return Ok(None);
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+    let fallback = user_file(&app)?;
+    let target = if reset.unwrap_or(false) {
+        writable_install_config().unwrap_or(fallback.clone())
+    } else {
+        let (send, received) = tokio::sync::oneshot::channel();
+        app.dialog().file().pick_folder(move |folder| {
+            let _ = send.send(folder);
+        });
+        let Some(folder) = received.await.map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
+        let folder = folder.into_path().map_err(|error| error.to_string())?;
+        fs::canonicalize(folder)
+            .map_err(|error| error.to_string())?
+            .join("config.json")
     };
-    let folder = folder.into_path().map_err(|error| error.to_string())?;
-    let folder = fs::canonicalize(folder).map_err(|error| error.to_string())?;
-    let mut selected = state.0.lock().unwrap();
-    let source = selected.as_ref().ok_or("配置文件尚未初始化")?;
-    let target = folder.join("config.json");
-    if fs::canonicalize(source)
-        .ok()
-        .is_some_and(|path| path == target)
+    let source = state
+        .0
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("配置文件尚未初始化")?;
+    if source == target
+        || fs::canonicalize(&source)
+            .ok()
+            .is_some_and(|path| path == target)
     {
         return Ok(Some(source.to_string_lossy().into_owned()));
     }
-    let current = read(source)?.ok_or("找不到当前配置文件")?;
-    if let Some(existing) = read(&target)? {
-        if current != existing {
-            return Err("该目录已有不同的 config.json，请选择其他目录".into());
+    let before = read(&source)?.ok_or("找不到当前配置文件")?;
+    let existing = read(&target)?;
+    let mut overwrite = false;
+    if existing.as_ref().is_some_and(|values| *values != before) {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .message("目标目录已有配置。请选择加载该配置，或先备份再用当前配置覆盖。")
+            .title("选择用户数据目录")
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                "加载已有配置".into(),
+                "备份并覆盖".into(),
+                "取消".into(),
+            ))
+            .show_with_result(move |result| {
+                let _ = send.send(result);
+            });
+        match receive.await.map_err(|error| error.to_string())? {
+            MessageDialogResult::Yes => {}
+            MessageDialogResult::No => overwrite = true,
+            MessageDialogResult::Custom(label) if label == "加载已有配置" => {}
+            MessageDialogResult::Custom(label) if label == "备份并覆盖" => overwrite = true,
+            _ => return Ok(None),
         }
-        tempfile::NamedTempFile::new_in(&folder).map_err(|error| error.to_string())?;
-    } else {
-        write(&target, &current)?;
     }
-    let location = user_file(&app)?.with_file_name("config-location.json");
+    let mut selected = state.0.lock().unwrap();
+    if selected.as_ref() != Some(&source) || read(&target)? != existing {
+        return Err("配置目录已变化，请重新选择".into());
+    }
+    let current = read(&source)?.ok_or("找不到当前配置文件")?;
+    if overwrite {
+        write(
+            &target.with_file_name(format!("config.backup-{}.json", uuid::Uuid::new_v4())),
+            &existing,
+        )?;
+    }
+    if overwrite || existing.is_none() {
+        write(&target, &current)?;
+    } else {
+        let folder = target.parent().ok_or("无效的配置目录")?;
+        tempfile::NamedTempFile::new_in(folder).map_err(|error| error.to_string())?;
+    }
+    let location = fallback.with_file_name("config-location.json");
     write(&location, &target)?;
     let text = target.to_string_lossy().into_owned();
     *selected = Some(target);
@@ -229,4 +273,55 @@ pub fn reveal_config(app: AppHandle, state: tauri::State<'_, Config>) -> Reply<(
     app.opener()
         .reveal_item_in_dir(path)
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn local_backup(app: AppHandle, content: Option<String>) -> Reply<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let picker = app.dialog().file().add_filter("Kavro 加密备份", &["kavro"]);
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let callback = move |path| {
+        let _ = send.send(path);
+    };
+    if content.is_some() {
+        picker
+            .set_file_name("Kavro-backup.kavro")
+            .save_file(callback);
+    } else {
+        picker.pick_file(callback);
+    }
+    let Some(path) = receive.await.map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|error| error.to_string())?;
+    if let Some(content) = content {
+        if content.len() as u64 > LIMIT {
+            return Err("备份超过 8 MiB".into());
+        }
+        let folder = path.parent().ok_or("找不到备份目录")?;
+        let mut stage =
+            tempfile::NamedTempFile::new_in(folder).map_err(|error| error.to_string())?;
+        stage
+            .write_all(content.as_bytes())
+            .map_err(|error| error.to_string())?;
+        stage
+            .as_file()
+            .sync_all()
+            .map_err(|error| error.to_string())?;
+        stage.persist(path).map_err(|error| error.to_string())?;
+        Ok(Some(String::new()))
+    } else {
+        use std::io::Read;
+        let mut data = String::new();
+        fs::File::open(path)
+            .map_err(|error| error.to_string())?
+            .take(LIMIT + 1)
+            .read_to_string(&mut data)
+            .map_err(|error| error.to_string())?;
+        if data.len() as u64 > LIMIT {
+            return Err("备份超过 8 MiB".into());
+        }
+        Ok(Some(data))
+    }
 }

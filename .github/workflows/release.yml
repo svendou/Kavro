@@ -29,11 +29,20 @@ jobs:
             rust_targets: aarch64-pc-windows-msvc
             target: aarch64-pc-windows-msvc
             bundles: nsis
-          - name: macos-universal
+          - name: macos-apple-silicon
             os: macos-15
-            rust_targets: x86_64-apple-darwin,aarch64-apple-darwin
-            target: universal-apple-darwin
+            rust_targets: aarch64-apple-darwin
+            target: aarch64-apple-darwin
             bundles: app,dmg
+            mac_arch: arm64
+            mac_label: Apple-Silicon
+          - name: macos-intel
+            os: macos-15
+            rust_targets: x86_64-apple-darwin
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+            mac_arch: x86_64
+            mac_label: Intel
           - name: linux-x64
             os: ubuntu-22.04
             rust_targets: x86_64-unknown-linux-gnu
@@ -98,22 +107,25 @@ jobs:
           if ($link.TargetPath -ne $installed -or $link.IconLocation.Split(',')[0] -ne $icon) { throw "Unexpected icon or target for $shortcut" }
           Write-Output "Verified $installed, its configuration directory, and desktop icon"
       - name: Name and verify the Mac installer
-        if: matrix.name == 'macos-universal'
+        if: runner.os == 'macOS'
         shell: bash
-        working-directory: src-tauri/target/universal-apple-darwin/release/bundle
+        working-directory: src-tauri/target/${{ matrix.target }}/release/bundle
         run: |
           test -s macos/Kavro.app.tar.gz.sig
-          installer=(dmg/Kavro_*_universal.dmg)
+          installer=(dmg/Kavro_*.dmg)
+          [[ ${#installer[@]} -eq 1 ]]
           mountpoint="$(mktemp -d)"
           hdiutil attach "${installer[0]}" -mountpoint "$mountpoint" -nobrowse -readonly -quiet
           trap 'hdiutil detach "$mountpoint" -quiet' EXIT
           contents="$mountpoint/Kavro.app/Contents"
           executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$contents/Info.plist")"
-          lipo "$contents/MacOS/$executable" -verify_arch arm64 x86_64
-          lipo -archs "$contents/MacOS/$executable"
+          [[ "$(lipo -archs "$contents/MacOS/$executable")" == "${{ matrix.mac_arch }}" ]]
           hdiutil detach "$mountpoint" -quiet
           trap - EXIT
-          mv "${installer[0]}" "${installer[0]%_universal.dmg}_macOS_Apple-Silicon_and_Intel.dmg"
+          version="$(node -p "require('${GITHUB_WORKSPACE}/package.json').version")"
+          mv "${installer[0]}" "dmg/Kavro_${version}_macOS_${{ matrix.mac_label }}.dmg"
+          mv macos/Kavro.app.tar.gz "macos/Kavro_${{ matrix.mac_arch }}.app.tar.gz"
+          mv macos/Kavro.app.tar.gz.sig "macos/Kavro_${{ matrix.mac_arch }}.app.tar.gz.sig"
       - name: Run Rust tests
         if: matrix.name == 'linux-x64'
         run: cargo test --locked --release --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml
@@ -129,8 +141,8 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/bundle/appimage/Kavro_*.AppImage
             src-tauri/target/${{ matrix.target }}/release/bundle/appimage/Kavro_*.AppImage.sig
             src-tauri/target/${{ matrix.target }}/release/bundle/nsis/Kavro_*.exe.sig
-            src-tauri/target/${{ matrix.target }}/release/bundle/macos/Kavro.app.tar.gz
-            src-tauri/target/${{ matrix.target }}/release/bundle/macos/Kavro.app.tar.gz.sig
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/Kavro_*.app.tar.gz
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/Kavro_*.app.tar.gz.sig
       - name: Verify packaged Linux terminal
         if: matrix.name == 'linux-x64'
         shell: bash
@@ -161,8 +173,10 @@ jobs:
           appimage=(*.AppImage)
           printf 'Release candidates:\n'
           printf '%s\n' *
-          [[ ${#windows[@]} -eq 2 && ${#macos[@]} -eq 1 && ${#deb[@]} -eq 1 && ${#rpm[@]} -eq 1 && ${#appimage[@]} -eq 1 ]]
+          [[ ${#windows[@]} -eq 2 && ${#macos[@]} -eq 2 && ${#deb[@]} -eq 1 && ${#rpm[@]} -eq 1 && ${#appimage[@]} -eq 1 ]]
           python3 ../.github/scripts/updater-manifest.py
+          python3 ../.github/scripts/homebrew-cask.py
+          ruby -c kavro.rb
           sha256sum -- * > SHA256SUMS.txt
       - name: Publish release
         env:
@@ -174,3 +188,19 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" release/* --verify-tag --latest --title "Kavro $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
           fi
+
+      - name: Update the Homebrew tap
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git switch --discard-changes --detach FETCH_HEAD
+            [[ "$(node -p "require('./package.json').version")" == "${GITHUB_REF_NAME#v}" ]] || exit 0
+            cp release/kavro.rb Casks/kavro.rb
+            if git diff --quiet -- Casks/kavro.rb; then exit 0; fi
+            git add Casks/kavro.rb
+            git commit -m "Update Kavro Homebrew Cask to $GITHUB_REF_NAME"
+            if git push origin HEAD:main; then exit 0; fi
+          done
+          exit 1

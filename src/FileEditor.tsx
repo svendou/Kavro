@@ -9,17 +9,17 @@ import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { nginx } from "@codemirror/legacy-modes/mode/nginx";
 import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
-import { syntaxHighlighting } from "@codemirror/language";
+import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { message, request } from "./data";
 import { Modal } from "./ui";
 
-const editorTheme = EditorView.theme({
+const editorTheme = (dark: boolean) => EditorView.theme({
   "&": { color: "var(--text)", backgroundColor: "var(--recess)" },
   ".cm-scroller": { fontFamily: "var(--font-code)" },
   ".cm-gutters": { color: "var(--muted)", backgroundColor: "var(--surface-toolbar)", borderColor: "var(--edge)" },
   ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--surface-selected)" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
-}, { dark: true });
+}, { dark });
 
 export type EditFile = { session: string; directory: string; name: string; previous: string };
 
@@ -32,8 +32,8 @@ function languageFor(name: string) {
   return [];
 }
 
-export function FileEditor({ file, dismiss, saved }: {
-  file: EditFile; dismiss: () => void; saved: () => void;
+export function FileEditor({ file, dismiss, saved, dark }: {
+  file: EditFile; dark: boolean; dismiss: () => void; saved: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
@@ -49,7 +49,7 @@ export function FileEditor({ file, dismiss, saved }: {
     const view = new EditorView({
       parent: root.current,
       doc: file.previous,
-      extensions: [basicSetup, editorTheme, syntaxHighlighting(oneDarkHighlightStyle), languageFor(`${file.directory}/${file.name}`), EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
+      extensions: [basicSetup, editorTheme(dark), syntaxHighlighting(dark ? oneDarkHighlightStyle : defaultHighlightStyle), languageFor(`${file.directory}/${file.name}`), EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
         Prec.highest(keymap.of([{ key: "Mod-s", run: () => { void save(); return true; }, preventDefault: true }])),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {

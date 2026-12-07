@@ -8,6 +8,7 @@
       {
         "label": "main",
         "title": "Kavro",
+        "dragDropEnabled": false,
         "width": 1440,
         "height": 860,
         "minWidth": 820,
