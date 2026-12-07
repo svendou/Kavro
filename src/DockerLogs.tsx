@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { Download, RefreshCw } from "lucide-react";
 import { message, request } from "./data";
@@ -21,6 +21,11 @@ export function DockerLogs({ target, close }: { target: LogTarget; close: () => 
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
   const view = useRef<HTMLDivElement>(null);
+  const [pinned, setPinned] = useState(true);
+  function showLatest() {
+    if (view.current) view.current.scrollTop = view.current.scrollHeight;
+    setPinned(true);
+  }
 
   useEffect(() => {
     let mounted = true;
@@ -72,15 +77,15 @@ export function DockerLogs({ target, close }: { target: LogTarget; close: () => 
     };
   }, [target, lines, follow, revision]);
 
-  useEffect(() => {
-    if (follow && view.current) view.current.scrollTop = view.current.scrollHeight;
-  }, [content, follow]);
-
   const queryText = query.trim().toLowerCase();
   const shown = level || queryText ? content.split("\n").filter((line) => {
     const text = line.replaceAll(escapeCodes, "");
     return (!level || severities[level]?.test(text)) && text.toLowerCase().includes(queryText);
   }).join("\n") : content;
+
+  useLayoutEffect(() => {
+    if (follow && pinned && view.current) view.current.scrollTop = view.current.scrollHeight;
+  }, [shown, follow, pinned]);
 
   async function exportLogs() {
     setExporting(true);
@@ -93,7 +98,7 @@ export function DockerLogs({ target, close }: { target: LogTarget; close: () => 
     }
   }
 
-  return <Modal wide title={target.name + " · 容器日志"} dismiss={close}>
+  return <Modal wide dismissOnBackdrop title={target.name + " · 容器日志"} dismiss={close}>
     <div className="log-toolbar">
       <input type="search" placeholder="筛选日志" aria-label="筛选日志" value={query} onChange={(event) => setQuery(event.target.value)} />
       <SelectField label="日志级别" value={level} change={setLevel} options={[
@@ -102,14 +107,21 @@ export function DockerLogs({ target, close }: { target: LogTarget; close: () => 
       ]} />
       <SelectField label="读取行数" value={String(lines)} change={(value) => setLines(Number(value))}
         options={[{ value: "200", label: "最近 200 条" }, { value: "1000", label: "最近 1000 条" }]} />
-      <button className={follow ? "pill selected" : "pill"} aria-pressed={follow} onClick={() => { setContent(""); setFollow(!follow); }}>实时跟随</button>
+      <button className={follow ? "pill selected" : "pill"} aria-pressed={follow} onClick={() => { setContent(""); setPinned(true); setFollow(!follow); }}>实时跟随</button>
       <IconButton label="刷新日志" onClick={() => setRevision((value) => value + 1)}><RefreshCw size={15} /></IconButton>
       <IconButton label="导出日志" disabled={!shown || exporting} onClick={() => void exportLogs()}><Download size={15} /></IconButton>
+      <span className="log-stream-state muted" role="status">{status}</span>
     </div>
-    <div className="log-modal" ref={view}>
-      {error && <p className="log-status inline-error" role="alert">{error}</p>}
-      {status && <p className="log-status muted" role="status">{status}</p>}
-      {shown ? <LogViewer content={shown} /> : !status && !error && <p className="inline-empty">没有匹配的日志</p>}
+    {error && <p className="log-status inline-error" role="alert">{error}</p>}
+    <div className="log-view">
+      <div className="log-modal" ref={view} onScroll={(event) => {
+        if (!follow) return;
+        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+        setPinned(scrollHeight - scrollTop - clientHeight < 36);
+      }}>
+        {shown ? <LogViewer content={shown} /> : !status && !error && <p className="inline-empty">没有匹配的日志</p>}
+      </div>
+      {follow && !pinned && <button type="button" className="pill log-latest" onClick={showLatest}>↓ 回到最新</button>}
     </div>
   </Modal>;
 }

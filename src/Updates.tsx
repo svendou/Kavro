@@ -4,7 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import type { Update } from "@tauri-apps/plugin-updater";
-import { hasDesktop, message, request } from "./data";
+import { bytes, hasDesktop, message, request } from "./data";
 import { finishConfigWrites } from "./settings";
 import notes from "../RELEASE_NOTES.md?raw";
 
@@ -17,6 +17,7 @@ export function useUpdates(automatic: boolean) {
   const [pending, setPending] = useState(false);
   const [installable, setInstallable] = useState(true);
   const [status, setStatus] = useState("");
+  const [progress, setProgress] = useState<{ received: number; total?: number }>();
   const busy = useRef(false);
   const resource = useRef<Update | undefined>(undefined);
   const downloaded = useRef<Update | undefined>(undefined);
@@ -42,7 +43,14 @@ export function useUpdates(automatic: boolean) {
         setStatus(manual ? "当前已是最新版本" : "");
       } else if (await request<boolean>("can_install_update")) {
         setStatus("正在后台下载更新…");
-        await next.download(undefined, { timeout: 120000 });
+        setProgress({ received: 0 });
+        await next.download((event) => {
+          if (event.event === "Started") setProgress({ received: 0, total: event.data.contentLength });
+          if (event.event === "Progress") {
+            const { chunkLength } = event.data;
+            setProgress((prior) => prior ? { ...prior, received: prior.received + chunkLength } : prior);
+          }
+        }, { timeout: 120000 });
         downloaded.current = next;
         setReady(true);
         setStatus("更新已就绪");
@@ -54,6 +62,7 @@ export function useUpdates(automatic: boolean) {
     } finally {
       busy.current = false;
       setPending(false);
+      setProgress(undefined);
     }
   }
 
@@ -89,20 +98,28 @@ export function useUpdates(automatic: boolean) {
   async function openRelease() {
     try { await openUrl(releases); } catch (error) { setStatus(message(error)); }
   }
-  return { version, available, ready, pending, status, installable, checkForUpdate, install, openRelease };
+  return { version, available, ready, pending, status, progress, installable, checkForUpdate, install, openRelease };
 }
 
 export function Updates({ updates, connected }: { updates: ReturnType<typeof useUpdates>; connected: boolean }) {
+  const progress = updates.progress;
+  const percent = progress?.total ? Math.min(100, Math.floor(progress.received * 100 / progress.total)) : undefined;
   return <>
     <div className="dialog-content updates">
       <h3>当前版本 {updates.version ? "v" + updates.version : ""}</h3>
+      {updates.status && <p role="status">{updates.status}</p>}
+      {progress && <div className="update-progress">
+        <progress aria-label="更新下载进度" max={100} value={percent} />
+        <div><span>{bytes(progress.received)}{progress.total ? ` / ${bytes(progress.total)}` : ""}</span>
+          {percent !== undefined && <strong>{percent}%</strong>}</div>
+      </div>}
       <ul className="current-notes">{notes.split("\n").filter((line) => line.startsWith("- ")).map((line) =>
         <li key={line}>{line.slice(2).replaceAll("`", "")}</li>)}</ul>
       {updates.available && <><strong>v{updates.available.version}</strong>
         {updates.available.body && <pre>{updates.available.body}</pre>}
         {updates.ready && connected && <p className="muted">重启会结束当前 SSH 会话。</p>}
         {!updates.installable && <p className="muted">请在发布页选择对应安装包。</p>}</>}
-      {updates.status && <p role="status">{updates.status}</p>}
+
     </div>
     <footer className="dialog-actions">
       <span className="spacer" />

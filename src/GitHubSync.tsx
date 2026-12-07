@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { message, request } from "./data";
+import { PasswordVisibility } from "./PasswordInput";
 import { configSnapshot, replaceSnapshot, updateConfig } from "./settings";
 import { decryptSnapshot, encryptSnapshot } from "./syncCrypto";
 
@@ -13,6 +14,20 @@ let sessionToken = "";
 function readTarget() {
   try { return JSON.parse(localStorage.getItem(targetKey) ?? '""') as string; }
   catch { return ""; }
+}
+
+function SecretField({ label, value, placeholder, disabled, change, hint }: {
+  label: string; value: string; placeholder: string; disabled: boolean; change: (value: string) => void; hint?: string;
+}) {
+  const [visible, setVisible] = useState(false);
+  return <div>
+    <label>{label}<span className="password-control">
+      <input type={visible ? "text" : "password"} autoComplete="off" spellCheck={false}
+        value={value} disabled={disabled} placeholder={placeholder} onChange={(event) => change(event.target.value)} />
+      <PasswordVisibility label={label} visible={visible} toggle={() => setVisible(!visible)} />
+    </span></label>
+    {hint && <p className="secret-hint muted" role="status">{hint}</p>}
+  </div>;
 }
 
 export function GitHubSync() {
@@ -125,12 +140,12 @@ export function GitHubSync() {
     <h3>GitHub 同步</h3>
     <label>私有仓库<input value={repository} onChange={(event) => { setRepository(event.target.value); setPrepared(undefined); }}
       placeholder="owner/repository" disabled={busy} /></label>
-    <div className="sync-method">
-      <button type="button" className={method === "token" ? "pill selected" : "pill"} onClick={() => { setMethod("token"); setDevice(undefined); }}>令牌</button>
-      <button type="button" className={method === "device" ? "pill selected" : "pill"} onClick={() => setMethod("device")}>GitHub 登录</button>
-    </div>
-    {method === "token" ? <label>仓库令牌<input type="password" autoComplete="off" value={token} disabled={busy}
-      placeholder="细粒度令牌，需 Contents 读写权限" onChange={(event) => setAccess(event.target.value)} /></label>
+    <fieldset className="auth-options" aria-label="GitHub 授权方式">
+      <label><input type="radio" checked={method === "token"} disabled={busy} name="github-auth" onChange={() => { setMethod("token"); setDevice(undefined); }} /><span>令牌</span></label>
+      <label><input type="radio" checked={method === "device"} disabled={busy} name="github-auth" onChange={() => setMethod("device")} /><span>GitHub 登录</span></label>
+    </fieldset>
+    {method === "token" ? <SecretField key="token" label="仓库令牌" value={token} disabled={busy}
+      placeholder="细粒度令牌，需 Contents 读写权限" change={setAccess} />
       : <>
         <label>OAuth Client ID<input autoComplete="off" value={clientId} disabled={busy || !!device}
           placeholder="启用 Device Flow 的 GitHub OAuth App" onChange={(event) => setClientId(event.target.value)} /></label>
@@ -141,8 +156,9 @@ export function GitHubSync() {
         </div> : <button type="button" className="pill" disabled={busy || !clientId.trim()} onClick={() => void login()}>授权登录</button>}
         {token && <button type="button" className="text-action" onClick={() => { setAccess(""); report("已退出授权"); }}>退出授权</button>}
       </>}
-    <label>加密口令<input type="password" autoComplete="off" value={password} disabled={busy} placeholder="至少 12 个字符"
-      onChange={(event) => { setPassword(event.target.value); setPrepared(undefined); }} /></label>
+    <SecretField key="passphrase" label="加密口令" value={password} disabled={busy} placeholder="至少 12 个字符"
+      change={(value) => { setPassword(value); setPrepared(undefined); }}
+      hint={password.length > 0 && password.length < 12 ? `还需输入 ${12 - password.length} 个字符` : undefined} />
     <p className="muted">在本机加密设置、SSH 主机和快捷指令。其他设备须使用同一口令。系统凭据库中的 SSH 密码与口令独立保存。</p>
     {prepared ? <div className="sync-confirm">
       <p>{prepared.direction === "download" ? "恢复会替换本机配置，当前配置会先备份。" :

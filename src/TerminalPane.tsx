@@ -45,7 +45,7 @@ type Props = {
   onFocus: (id: string) => void;
   notify: (text: string) => void;
   reconnect?: (automatic?: boolean) => void;
-  tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string };
+  tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean };
 };
 
 export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust, askCredential, onFocus, notify, reconnect, tool }: Props) {
@@ -61,13 +61,13 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
   const [matched, setMatched] = useState<boolean>();
   const [closed, setClosed] = useState(false);
   const [interrupted, setInterrupted] = useState(false);
-  const [prediction, setPrediction] = useState<{ text: string; left: number; top: number; rowHeight: number }>();
+  const [prediction, setPrediction] = useState<{ text: string; left: number; top: number; rowHeight: number; maxWidth: number }>();
   const [fontsReady, setFontsReady] = useState(false);
   useEffect(() => {
     let active = true;
     const ready = () => { if (active) setFontsReady(true); };
     const timer = setTimeout(ready, 1800);
-    void document.fonts.load('13px "JetBrains Mono Variable"').then(ready, ready);
+    void document.fonts.load(`13px ${terminalFonts[currentPreferences.current.terminalFont].split(",")[0]}`).then(ready, ready);
     return () => { active = false; clearTimeout(timer); };
   }, []);
   const [context, setContext] = useState<{ x: number; y: number }>();
@@ -86,11 +86,14 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
       term.current?.clear();
       term.current?.focus();
     } else if (tool?.action === "paste" && tool.text) {
-      term.current?.focus();
-      term.current?.paste(tool.text);
+      const terminal = term.current;
+      if (!terminal) return;
+      terminal.focus();
+      terminal.paste(tool.text);
+      if (tool.execute) terminal.input("\r", true);
     }
   }, [tool]);
-  useEffect(() => { if (find) findInput.current?.focus(); }, [find]);
+  useEffect(() => { if (find) { findInput.current?.focus(); search(query); } }, [find]);
   const [status, setStatus] = useState("正在启动终端…");
   useEffect(() => {
     const terminal = term.current;
@@ -99,9 +102,16 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     terminal.options.scrollback = preferences.terminal.scrollback;
     const font = terminalFonts[preferences.terminalFont];
     if (terminal.options.fontSize !== preferences.size || terminal.options.fontFamily !== font) {
-      terminal.options.fontFamily = font;
       terminal.options.fontSize = preferences.size;
       refit.current?.();
+      if (terminal.options.fontFamily !== font) {
+        const updateFont = () => {
+          if (term.current !== terminal || terminalFonts[currentPreferences.current.terminalFont] !== font) return;
+          terminal.options.fontFamily = font;
+          refit.current?.();
+        };
+        void document.fonts.load(`${preferences.size}px ${font.split(",")[0]}`).then(updateFont, updateFont);
+      }
     }
     if (!preferences.suggest) setPrediction(undefined);
   }, [preferences]);
@@ -135,6 +145,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     const terminal = new Terminal({
       allowProposedApi: true,
       cursorBlink: true,
+      rightClickSelectsWord: false,
       cursorStyle: "bar",
       fontFamily: terminalFonts[options.terminalFont],
       fontSize: options.size,
@@ -191,15 +202,10 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
         left: bounds.left - frame.left + cursorX * bounds.width / terminal.cols,
         top: bounds.top - frame.top + cursorY * bounds.height / terminal.rows,
         rowHeight: bounds.height / terminal.rows,
+        maxWidth: bounds.width * (terminal.cols - cursorX) / terminal.cols,
       });
     }
-    const predictionLayout = terminal.onWriteParsed(() => {
-      if (command === "" && !inputCell) {
-        const buffer = terminal.buffer.active;
-        inputCell = { x: buffer.cursorX, y: buffer.cursorY + buffer.baseY };
-      }
-      positionPrediction();
-    });
+    const predictionLayout = terminal.onWriteParsed(positionPrediction);
     function refreshPrediction() {
       suggestion = currentPreferences.current.suggest && command && command.length >= 2
         ? [...history, ...commonCommands].find((candidate) => candidate.length > command!.length && candidate.startsWith(command!))?.slice(command.length) ?? ""
@@ -211,7 +217,8 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
     const prompt = terminal.parser.registerOscHandler(133, (data) => {
       if (data !== "kavro-prompt") return false;
       command = "";
-      inputCell = undefined;
+      const buffer = terminal.buffer.active;
+      inputCell = { x: buffer.cursorX, y: buffer.cursorY + buffer.baseY };
       refreshPrediction();
       return true;
     });
@@ -452,7 +459,7 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
           else mouseAction(preferences.terminal.rightClick);
         }} />
       {prediction && <code className="terminal-prediction" title="按 Tab 或右方向键接受" aria-hidden="true"
-        style={{ left: prediction.left, top: prediction.top, fontSize: preferences.size, fontFamily: terminalFonts[preferences.terminalFont], lineHeight: prediction.rowHeight + "px" }}>{prediction.text}</code>}
+        style={{ left: prediction.left, top: prediction.top, fontSize: preferences.size, fontFamily: terminalFonts[preferences.terminalFont], height: prediction.rowHeight, maxWidth: prediction.maxWidth, lineHeight: prediction.rowHeight + "px" }}>{prediction.text}</code>}
       <ActionMenu label="终端操作" contextOnly context={context} restoreFocus={() => term.current?.focus()} items={[
         { label: "复制", disabled: !term.current?.hasSelection(), action: () => {
           const selection = term.current?.getSelection();
@@ -469,9 +476,11 @@ export function TerminalPane({ pane, preferences, zoom, onPath, onStatus, trust,
         onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); hideSearch(); } }}>
         <input ref={findInput} aria-label="查找终端内容" placeholder="查找终端内容" value={query}
           onChange={(event) => { setQuery(event.target.value); search(event.target.value); }} />
-        {matched === false && <span role="status">无匹配</span>}
-        <button type="button" className="icon" aria-label="查找上一处" onClick={() => search(query, true)}>↑</button>
-        <button className="icon" aria-label="查找下一处">↓</button>
+        <span className={matched === false ? "no-match" : ""} role="status">
+          {matched === undefined ? "" : matched ? "已匹配" : "无匹配"}
+        </span>
+        <button type="button" className="icon" aria-label="查找上一处" disabled={!matched} onClick={() => search(query, true)}>↑</button>
+        <button className="icon" aria-label="查找下一处" disabled={!matched}>↓</button>
         <button type="button" className="icon" aria-label="关闭查找" onClick={hideSearch}>×</button>
       </form>}
       {(status || (closed && reconnect)) && <div className="terminal-status" role="status">

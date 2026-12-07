@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { Copy } from "lucide-react";
 import { defaults, keyChord, palettes, shortcuts, terminalFonts } from "./preferences";
 import type { Preferences, Shortcut } from "./preferences";
-import { Modal, SelectField } from "./ui";
+import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
 import { message, request } from "./data";
 import { finishConfigWrites } from "./settings";
@@ -12,6 +14,7 @@ export function PreferencesDialog({ value, update, close }: {
   const [page, setPage] = useState("theme");
   const [capture, setCapture] = useState<Shortcut>();
   const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
   const [path, setPath] = useState("");
   const [moving, setMoving] = useState(false);
   useEffect(() => {
@@ -24,7 +27,7 @@ export function PreferencesDialog({ value, update, close }: {
     try {
       await finishConfigWrites();
       const selected = await request<string | null>("choose_config_location");
-      if (selected) setPath(selected);
+      if (selected) { setPath(selected); setCopied(false); }
     } catch (failure) {
       setError(message(failure));
     } finally {
@@ -33,12 +36,13 @@ export function PreferencesDialog({ value, update, close }: {
   }
   const mountedTab = (key: string) => {
     setPage(key);
+    setCopied(false);
     setCapture(undefined);
     setError("");
   };
   const sections = [["theme", "内容配色"], ["font", "字体"], ["terminal", "终端"], ["sftp", "SFTP"], ["keys", "快捷键"], ["sync", "GitHub 同步"], ["config", "配置文件"]];
 
-  return <Modal title="设置" dismiss={close}>
+  return <Modal title="设置" dismiss={close} dismissOnBackdrop={!moving}>
     <div className="settings-layout">
       <nav className="settings-tabs" aria-label="设置分类">{sections.map(([key, label]) =>
         <button type="button" key={key} className={page === key ? "selected" : ""} aria-pressed={page === key}
@@ -61,7 +65,9 @@ export function PreferencesDialog({ value, update, close }: {
             options={[{ value: "jetbrains", label: "JetBrains Mono" }, { value: "system", label: "系统字体" }]} /></div>
           <div className="settings-field"><span>终端字体</span><SelectField label="终端字体" value={value.terminalFont}
             change={(terminalFont) => update({ ...value, terminalFont: terminalFont as keyof typeof terminalFonts })}
-            options={[{ value: "jetbrains", label: "JetBrains Mono" }, { value: "cascadia", label: "Cascadia Mono / Consolas" }, { value: "system", label: "系统等宽字体" }]} /></div>
+            options={[{ value: "jetbrains", label: "JetBrains Mono" }, { value: "fira", label: "Fira Code" },
+              { value: "plex", label: "IBM Plex Mono" }, { value: "cascadia", label: "Cascadia Mono / Consolas" },
+              { value: "system", label: "系统等宽字体" }]} /></div>
           <label>终端字号 <output>{value.size} px</output>
             <input type="range" min={10} max={28} value={value.size} onChange={(event) => update({ ...value, size: Number(event.target.value) })} /></label>
         </>}
@@ -126,7 +132,7 @@ export function PreferencesDialog({ value, update, close }: {
             {group === "基础" && <div className="key-row"><span>保存文件编辑</span><kbd>Ctrl / ⌘ + S</kbd></div>}
             {group === "窗口" && <div className="key-row"><span>关闭弹窗</span><kbd>Esc</kbd></div>}
             {shortcuts.filter((shortcut) => shortcut.group === group).map(({ key, name }) => <div key={key} className="key-row"><span>{name}</span>
-            <button type="button" className="pill" aria-label={name + "快捷键"}
+            <button type="button" className={capture === key ? "pill key-binding recording" : "pill key-binding"} aria-label={name + "快捷键"}
               onClick={() => { setCapture(key); setError(""); }} onBlur={() => setCapture(undefined)}
               onKeyDown={(event) => {
                 if (capture !== key || event.key === "Tab") return;
@@ -143,7 +149,7 @@ export function PreferencesDialog({ value, update, close }: {
                 }
                 update({ ...value, hotkeys: { ...value.hotkeys, [key]: chord } });
                 setCapture(undefined);
-              }}>{capture === key ? "按下组合键" : value.hotkeys[key]}</button>
+              }}>{capture === key ? "按下组合键" : <kbd>{value.hotkeys[key]}</kbd>}</button>
           </div>)}
             {group === "标签" && <div className="key-row"><span>切换到指定标签</span><kbd>Alt + 1–9</kbd></div>}
           </section>)}
@@ -154,12 +160,21 @@ export function PreferencesDialog({ value, update, close }: {
         {page === "sync" && <GitHubSync />}
         {page === "config" && <>
           <h3>用户数据目录</h3>
-          {path && <code className="active-config-path">{path}</code>}
-          <button type="button" className="pill primary" disabled={moving} onClick={() => void chooseFolder()}>选择文件夹</button>
-          <button type="button" className="pill" onClick={() => {
-            setError("");
-            void request("reveal_config").catch((failure) => setError(message(failure)));
-          }}>打开配置文件位置</button>
+          {path && <div className="active-config-path">
+            <code>{path}</code>
+            <IconButton label="复制路径" onClick={() => {
+              setError("");
+              void writeText(path).then(() => setCopied(true)).catch((failure) => setError(message(failure)));
+            }}><Copy size={15} /></IconButton>
+          </div>}
+          <div className="sync-method">
+            <button type="button" className="pill primary" disabled={moving} onClick={() => void chooseFolder()}>选择文件夹</button>
+            <button type="button" className="pill" disabled={moving} onClick={() => {
+              setError("");
+              void request("reveal_config").catch((failure) => setError(message(failure)));
+            }}>打开配置文件位置</button>
+          </div>
+          {copied && <p className="muted" role="status">路径已复制</p>}
           {error && <p className="inline-error" role="alert">{error}</p>}
         </>}
       </section>

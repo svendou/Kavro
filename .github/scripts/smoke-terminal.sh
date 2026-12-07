@@ -13,6 +13,15 @@ trap cleanup EXIT
 
 password="$(openssl rand -hex 16)"
 sudo useradd -m -s /bin/bash kavro-smoke
+fixture_home=/home/kavro-smoke
+sudo install -d -o kavro-smoke -g kavro-smoke "$fixture_home/bin" "$fixture_home/work"
+sudo -u kavro-smoke tee "$fixture_home/bin/docker" >/dev/null <<'FIXTURE'
+#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = "ps" ] || exit 64
+printf 'KAVRO-DOCKER-PS\n'
+FIXTURE
+sudo chmod 755 "$fixture_home/bin/docker"
+printf 'KAVRO-NATIVE-COMPLETION\n' | sudo -u kavro-smoke tee "$fixture_home/work/kavro-native-fixture" >/dev/null
 printf 'kavro-smoke:%s\n' "$password" | sudo chpasswd
 ssh-keygen -q -t ed25519 -N '' -f "$test_dir/host-key"
 sudo mkdir -p /run/sshd
@@ -33,7 +42,7 @@ sleep 2
 
 type_text() { xdotool type --clearmodifiers --delay 3 "$1"; }
 click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
-click 243 70
+xdotool key ctrl+shift+n
 sleep .5
 type_text "Integration"
 xdotool key Tab Tab
@@ -47,30 +56,41 @@ type_text "$password"
 xdotool key Tab Tab space Tab Tab Tab Return
 sleep 2
 xdotool key Tab Tab Return
-for _ in $(seq 1 8); do
-  sleep 1
-  click 470 180
-  type_text "printf KAVRO-SSH-OK > /home/kavro-smoke/marker"
-  xdotool key Return
-  if sudo grep -qx KAVRO-SSH-OK /home/kavro-smoke/marker 2>/dev/null; then
-    echo 'Packaged application executed a command over SSH.'
-    type_text 'pw'
-    sleep .3
-    xdotool key Tab
-    sleep .3
-    type_text ' > /home/kavro-smoke/prediction'
-    xdotool key Return
-    for _ in $(seq 1 10); do
-      if sudo grep -qx '/home/kavro-smoke' /home/kavro-smoke/prediction 2>/dev/null; then
-        echo 'Tab accepted the full inline suggestion over SSH.'
-        exit 0
-      fi
-      sleep .3
-    done
-    echo 'Tab did not accept the inline suggestion.' >&2
-    exit 1
-  fi
-done
-cat "$test_dir/kavro.log"
-echo 'Packaged application did not execute the SSH command.' >&2
-exit 1
+wait_for_output() {
+  local expected="$1" file="$2"
+  for _ in $(seq 1 35); do
+    if sudo grep -Fxq -- "$expected" "$file" 2>/dev/null; then return; fi
+    sleep .2
+  done
+  printf 'Expected %s in %s\n' "$expected" "$file" >&2
+  sudo cat "$file" 2>/dev/null || true
+  cat "$test_dir/kavro.log"
+  return 1
+}
+sleep 3
+click 470 180
+type_text 'cd "$HOME/work" && export PATH="$HOME/bin:$PATH" && printf "KAVRO-SSH-OK\n" > ssh-marker'
+xdotool key Return
+wait_for_output KAVRO-SSH-OK "$fixture_home/work/ssh-marker"
+echo 'Packaged application executed a command over SSH.'
+
+# Allow the prompt and remote echo to render before testing the inline suggestion.
+sleep .5
+type_text 'dock'
+sleep .5
+xdotool key --clearmodifiers Tab
+sleep .3
+type_text ' > docker-marker'
+xdotool key Return
+wait_for_output KAVRO-DOCKER-PS "$fixture_home/work/docker-marker"
+echo 'Tab accepted the full docker ps suggestion over SSH.'
+
+sleep .5
+type_text 'cat ./kavro-native-'
+sleep .5
+xdotool key --clearmodifiers Tab
+sleep .3
+type_text ' > native-marker'
+xdotool key Return
+wait_for_output KAVRO-NATIVE-COMPLETION "$fixture_home/work/native-marker"
+echo 'Tab falls through to native Bash completion without an inline suggestion.'

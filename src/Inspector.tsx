@@ -18,7 +18,7 @@ function Gauge({ label, value, detail, tint }: { label: string; value: number | 
     <span>{label}</span>
     <div className="dial">
       <svg viewBox="0 0 96 71" aria-hidden="true">
-        <defs><linearGradient id={gradient} x2="1" y2="1"><stop stopColor={tint} /><stop offset="1" stopColor="#38bdf8" /></linearGradient></defs>
+        <defs><linearGradient id={gradient} x2="1" y2="1"><stop stopColor={tint} /><stop offset="1" stopColor="var(--monitor-tail)" /></linearGradient></defs>
         <path d="M24 64 A34 34 0 1 1 72 64" pathLength="100" fill="none" stroke="var(--track)" strokeWidth="5" strokeLinecap="round" />
         {fill > 0 && <path d="M24 64 A34 34 0 1 1 72 64" pathLength="100" fill="none"
           stroke={`url(#${gradient})`} strokeWidth="5" strokeLinecap="round" strokeDasharray={`${fill} 100`} />}
@@ -48,11 +48,11 @@ function NetworkChart({ points }: { points: NetworkPoint[] }) {
     }, "");
   }
   return <svg className="net-chart" viewBox={`0 0 234 ${height}`} preserveAspectRatio="none" role="img" aria-label="最近 24 次网络收发速率">
-    <defs>{[[rxGradient, "#2dd4bf"], [txGradient, "#818cf8"]].map(([key, color]) => <linearGradient key={key} id={key} x2="0" y2="1">
+    <defs>{[[rxGradient, "var(--monitor-rx)"], [txGradient, "var(--monitor-tx)"]].map(([key, color]) => <linearGradient key={key} id={key} x2="0" y2="1">
       <stop stopColor={color} stopOpacity=".35" /><stop offset="1" stopColor={color} stopOpacity="0" />
     </linearGradient>)}</defs>
     <path d="M0 49 H234 M0 25 H234" stroke="var(--edge)" vectorEffect="non-scaling-stroke" />
-    {points.length > 1 && ([[curve("rx"), rxGradient, "#2dd4bf"], [curve("tx"), txGradient, "#818cf8"]] as const).map(([path, gradient, color]) =>
+    {points.length > 1 && ([[curve("rx"), rxGradient, "var(--monitor-rx)"], [curve("tx"), txGradient, "var(--monitor-tx)"]] as const).map(([path, gradient, color]) =>
       <g key={gradient}><path d={path + ` L234 ${height} H${234 - (points.length - 1) * 10} Z`} fill={`url(#${gradient})`} />
         <path d={path} fill="none" stroke={color} vectorEffect="non-scaling-stroke" strokeWidth="1.5" /></g>)}
   </svg>;
@@ -91,7 +91,7 @@ export function Telemetry({ session }: { session: string | null }) {
   return <section className="island telemetry">
     <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : session && !error ? "采样中" : "离线"}</span></header>
     <div className="metrics">
-      <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " C" : undefined} tint="#2dd4bf" /><Gauge label="内存" value={ram} detail={ramDetail} tint="#818cf8" /></div>
+      <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " 核" : undefined} tint="var(--monitor-rx)" /><Gauge label="内存" value={ram} detail={ramDetail} tint="var(--monitor-tx)" /></div>
       <div className="network-panel">
         <div className="metric-line"><Network size={15} /><span>网络</span><span className="mono" title="接收 / 发送">{metrics?.rxRate != null ? `${bytes(metrics.rxRate)}/s ↓ ${bytes(metrics.txRate ?? 0)}/s ↑` : "—"}</span></div>
         <NetworkChart points={points} />
@@ -105,7 +105,7 @@ export function Telemetry({ session }: { session: string | null }) {
   </section>;
 }
 
-type DockerItem = { ID: string; Names?: string; Image?: string; State?: string; Status?: string; Repository?: string; Tag?: string; Size?: string };
+type DockerItem = { ID: string; Names?: string; Image?: string; Ports?: string; State?: string; Status?: string; Repository?: string; Tag?: string; Size?: string };
 const containerActions = [
   ["shell", "进入命令行"], ["logs", "查看日志"], ["inspect", "查看详情"], ["start", "启动"],
   ["stop", "停止"], ["restart", "重启"], ["remove", "删除容器"],
@@ -119,7 +119,7 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
   showLogs: (session: string, object: string, name: string) => void;
   notify: (text: string) => void;
 }) {
-  const [images, setImages] = useState(!compact);
+  const [images, setImages] = useState(false);
   const [launch, setLaunch] = useState<LaunchTarget>();
   const [templates, setTemplates] = useState(readLaunchTemplates);
   function saveTemplate(value: LaunchForm) {
@@ -129,8 +129,8 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
     setTemplates(next);
   }
   const [revision, setRevision] = useState(0);
-  const [snapshot, setSnapshot] = useState<{ session: string; images: boolean; items: DockerItem[]; error?: string }>();
-  const [pending, setPending] = useState(false);
+  type Listing = { items: DockerItem[]; error?: string };
+  const [snapshot, setSnapshot] = useState<{ session: string; revision: number; containers?: Listing; images?: Listing }>();
   const [acting, setActing] = useState(false);
   const [confirmation, setConfirmation] = useState<{ session: string; key: string; label: string; name: string; id: string; running: boolean; refs?: string[] }>();
   const [force, setForce] = useState(false);
@@ -138,15 +138,25 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
   useEffect(() => {
     if (!session) return;
     let current = true;
-    setPending(true);
-    void request<DockerItem[]>("docker_list", { id: session, images }).then((items) => {
-      if (current) setSnapshot({ session, images, items });
-    }).catch((error) => {
-      if (current) setSnapshot({ session, images, items: [], error: message(error) });
-    }).finally(() => { if (current) setPending(false); });
+    const previous = { session, revision };
+    async function list(images: boolean) {
+      let listing: Listing;
+      try {
+        listing = { items: await request<DockerItem[]>("docker_list", { id: session, images }) };
+      } catch (error) {
+        listing = { items: [], error: message(error) };
+      }
+      if (current) setSnapshot((prior) => ({
+        ...(prior?.session === session ? prior : previous), ...previous, [images ? "images" : "containers"]: listing,
+      }));
+    }
+    void list(false);
+    if (!compact) void list(true);
     return () => { current = false; };
-  }, [session, images, revision]);
-  const data = snapshot?.session === session && snapshot?.images === images ? snapshot : undefined;
+  }, [session, compact, revision]);
+  const listings = snapshot?.session === session ? snapshot : undefined;
+  const data = images ? listings?.images : listings?.containers;
+  const pending = Boolean(session && (!data || listings?.revision !== revision));
   async function execute(target: string, key: string, label: string, name: string, object: string, force = false, volumes = false) {
     setActing(true);
     try {
@@ -199,8 +209,10 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
   return <section className={compact ? "island docker compact" : "island docker"}>
     <header className={compact ? "panel-header" : "docker-tabs docker-toolbar"}>
       {compact ? <div className="panel-title"><DockerIcon /><h2>当前容器</h2></div> : <>
-        <button className={images ? "selected" : ""} onClick={() => setImages(true)}><Layers size={16} />镜像</button>
-        <button className={!images ? "selected" : ""} onClick={() => setImages(false)}><DockerIcon />容器</button>
+        <button className={images ? "selected" : ""} aria-pressed={images} onClick={() => setImages(true)}><Layers size={16} />镜像
+          {listings?.images && !listings.images.error && <span className="tab-count">{listings.images.items.length}</span>}</button>
+        <button className={!images ? "selected" : ""} aria-pressed={!images} onClick={() => setImages(false)}><DockerIcon />容器
+          {listings?.containers && !listings.containers.error && <span className="tab-count">{listings.containers.items.length}</span>}</button>
       </>}
       <div className="panel-actions">
         {images && session && <button className="pill" disabled={acting} onClick={() => void action("prune", "清理悬空镜像")}>清理悬空镜像</button>}
@@ -214,9 +226,15 @@ export function Docker({ session, compact, openContainer, showOutput, showLogs, 
         {data?.error && session && <span className="docker-error">{data.error}</span>}
       </div> : data.items.map((item) => {
         const name = item.Names ?? `${item.Repository ?? "<none>"}:${item.Tag ?? "<none>"}`;
-        return <div className="docker-row" key={item.ID + name} onDoubleClick={() => { if (compact && item.State === "running") openContainer(item.ID, name); }}>
+        return <div className={"docker-row" + (!compact && !images ? " container-details-row" : "")} key={item.ID + name} onDoubleClick={() => { if (compact && item.State === "running") openContainer(item.ID, name); }}>
           <span className={item.State === "running" ? "docker-symbol running" : "docker-symbol"}>{images ? <Layers size={16} /> : <DockerIcon />}</span>
           <div className="docker-name"><strong title={name}>{name}{images && (templates[name] || templates[item.ID]) && <small className="template-badge">预设</small>}</strong><span className="muted mono">{item.Status || item.Size || item.ID.slice(0, 12)}</span></div>
+          {!compact && !images && <div className="container-details">
+            {item.Image && <span className="mono" title={item.Image}>{item.Image}</span>}
+            {item.Ports && <div className="container-ports" aria-label="端口映射">
+              {item.Ports.split(/,\s*/).map((port, index) => <span className="mono" key={port + index} title={port}>{port}</span>)}
+            </div>}
+          </div>}
           <ActionMenu label={name + " 操作"} disabled={acting}
             items={(images ? imageActions : containerActions).map(([key, label]) => ({
               label, danger: key.endsWith("remove"),

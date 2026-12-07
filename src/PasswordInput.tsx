@@ -3,6 +3,15 @@ import { Eye, EyeOff } from "lucide-react";
 import { message, request } from "./data";
 import type { Host } from "./data";
 
+export function PasswordVisibility({ label, visible, toggle, disabled }: {
+  label: string; visible: boolean; toggle: () => void; disabled?: boolean;
+}) {
+  const action = (visible ? "隐藏" : "查看") + label;
+  return <button className="icon" type="button" disabled={disabled} onClick={toggle} title={action} aria-label={action}>
+    {visible ? <EyeOff size={15} /> : <Eye size={15} />}
+  </button>;
+}
+
 export function PasswordInput({ label, host, required, autoFocus }: {
   label: string; host?: Host | null; required?: boolean; autoFocus?: boolean;
 }) {
@@ -52,8 +61,7 @@ export function PasswordInput({ label, host, required, autoFocus }: {
           setError("");
           setValue(event.target.value);
         }} />
-      <button className="icon" type="button" disabled={reading} onClick={() => void toggle()}
-        title={visible ? "隐藏密码" : "查看密码"} aria-label={visible ? "隐藏密码" : "查看密码"}>{visible ? <EyeOff size={15} /> : <Eye size={15} />}</button>
+      <PasswordVisibility label="密码" visible={visible} disabled={reading} toggle={() => void toggle()} />
     </span></label>
     {error && <span className="inline-error" role="status">{error}</span>}
   </div>;

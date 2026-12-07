@@ -97,9 +97,8 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
       event.preventDefault();
       if (dir.data && !dir.pending) setContext({ name: "", x: event.clientX, y: event.clientY });
     }}>
-      {dir.data?.parent && <div className="file-row"><button type="button" className="file-name file-parent" title="双击返回上一级"
-        aria-label="返回上一级" onDoubleClick={() => go(dir.data!.parent!)}
-        onClick={(event) => { if (event.detail === 0) go(dir.data!.parent!); }}><FolderIcon /><span>..</span></button></div>}
+      {dir.data?.parent && <div className="file-row"><button type="button" className="file-name file-parent" title="返回上一级"
+        aria-label="返回上一级" disabled={dir.pending} onClick={(event) => { if (event.detail < 2) go(dir.data!.parent!); }}><FolderIcon /><span>..</span></button></div>}
       <ActionMenu label="目录操作" contextOnly context={context?.name === "" ? context : undefined}
         items={[{ label: "新建文件夹", action: () => manage("create") }, { label: "刷新目录", action: dir.refresh }]} />
       {dir.error && <p className="inline-error" role="alert">{dir.error}</p>}
@@ -122,7 +121,7 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
                 ? <FileCode2 size={15} className="file-config" /> : <File size={15} className="file-generic" />}<span>{entry.name}</span>
           </span>}
         {columns.includes("bytes") && <span className="mono file-bytes">{entry.bytes !== null ? bytes(entry.bytes) : "—"}</span>}
-        {columns.includes("modified") && <time className="mono file-modified">{entry.modified == null ? "—" : dateFormat.format(entry.modified * 1000)}</time>}
+        {columns.includes("modified") && <time className="mono file-modified" title={entry.modified == null ? undefined : dateFormat.format(entry.modified * 1000)}>{entry.modified == null ? "—" : dateFormat.format(entry.modified * 1000)}</time>}
         {columns.includes("type") && <span className="file-type" title={fileType(entry)}>{fileType(entry)}</span>}
         {!entry.dir ? <button className="icon file-transfer" type="button" disabled={busy} title={remote ? "下载到本地目录" : "上传到远端目录"} aria-label={(remote ? "下载 " : "上传 ") + entry.name} onClick={() => transfer(entry)}>
           {remote ? <ArrowDownToLine size={15} /> : <ArrowUpFromLine size={15} />}

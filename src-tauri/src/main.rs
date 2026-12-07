@@ -308,6 +308,11 @@ async fn docker_list(
 }
 
 #[tauri::command]
+fn docker_run_preview(image: String, options: docker::RunOptions) -> Reply<String> {
+    docker::run_command(&image, options)
+}
+
+#[tauri::command]
 async fn docker_run(
     id: String,
     image: String,
@@ -416,6 +421,7 @@ fn main() {
             logs::stop_docker_logs,
             logs::export_docker_logs,
             docker_run,
+            docker_run_preview,
             docker_image_users,
             docker_action
         ])

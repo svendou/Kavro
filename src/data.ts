@@ -40,6 +40,7 @@ export const request = invoke;
 export const hasDesktop = "__TAURI_INTERNALS__" in window;
 
 export const hostPrefix = "kavro-host:";
+export const rootGroup = "根目录";
 export const groupPrefix = "kavro-group:";
 export function readHosts(): Host[] {
   const hosts = new Map<string, Host>();

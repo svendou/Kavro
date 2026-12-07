@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { message, request } from "./data";
-import { Modal } from "./ui";
+import { Modal, SelectField } from "./ui";
 
 export type LaunchForm = { name: string; restart: string; ports: string; mounts: string; args: string; entrypoint?: string };
 export type LaunchTarget = { session: string; id: string; label: string; templateKey: string };
@@ -22,6 +22,8 @@ export function DockerRun({ target, template, saveTemplate, close, launched }: {
   const [remember, setRemember] = useState(Boolean(template));
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
+  const [preview, setPreview] = useState("");
+  const [previewError, setPreviewError] = useState("");
   const [imageDefaults, setImageDefaults] = useState<{ Config?: { Cmd?: string[]; Entrypoint?: string[]; ExposedPorts?: Record<string, unknown> } }>();
   useEffect(() => {
     let current = true;
@@ -32,15 +34,19 @@ export function DockerRun({ target, template, saveTemplate, close, launched }: {
   const values = (value: string) => value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const { env, ports, mounts, args, name, restart, entrypoint = "" } = form;
   const option = { name: name.trim(), restart, ports: values(ports), mounts: values(mounts), env: values(env), args, entrypoint: entrypoint.trim() };
-  const q = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  const preview = [
-    "docker run -d", q("--restart=" + restart), ...(option.name ? [q("--name=" + option.name)] : []),
-    ...option.ports.map((value) => q("--publish=" + value)),
-    ...option.mounts.map((value) => q("--volume=" + value)),
-    ...option.env.map((value) => q("--env=" + value)),
-    ...(option.entrypoint ? [q("--entrypoint=" + option.entrypoint)] : []),
-    q(target.label), args.trim(),
-  ].join(" ");
+  const exposedPorts = Object.keys(imageDefaults?.Config?.ExposedPorts ?? {});
+  useEffect(() => {
+    let current = true;
+    const timer = window.setTimeout(() => {
+      const options = { name: name.trim(), restart, ports: values(ports), mounts: values(mounts), env: values(env), args, entrypoint: entrypoint.trim() };
+      void request<string>("docker_run_preview", { image: target.id, options }).then((value) => {
+        if (current) { setPreview(value); setPreviewError(""); }
+      }).catch((failure) => {
+        if (current) { setPreview(""); setPreviewError(message(failure)); }
+      });
+    }, 120);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [target.id, name, restart, ports, mounts, env, args, entrypoint]);
   async function start() {
     if (running) return;
     setRunning(true);
@@ -55,15 +61,17 @@ export function DockerRun({ target, template, saveTemplate, close, launched }: {
       setRunning(false);
     }
   }
-  return <Modal title="从镜像启动容器" dismiss={() => { if (!running) close(); }}>
+  return <Modal size="medium" title="从镜像启动容器" dismiss={() => { if (!running) close(); }}>
     <form onSubmit={(event) => { event.preventDefault(); void start(); }}>
       <div className="dialog-content launch-form">
         <p className="mono" title={target.id}>{target.label}</p>
         <div className="launch-head">
           <label>容器名<input value={name} placeholder="自动生成" onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-          <label>重启策略<select value={restart} onChange={(event) => setForm({ ...form, restart: event.target.value })}>
-            <option value="no">不重启</option><option value="on-failure">失败时</option><option value="always">始终</option><option value="unless-stopped">除非手动停止</option>
-          </select></label>
+          <div className="settings-field"><span>重启策略</span><SelectField label="重启策略" value={restart}
+            change={(next) => setForm({ ...form, restart: next })} options={[
+              { value: "no", label: "不重启" }, { value: "on-failure", label: "失败时" },
+              { value: "always", label: "始终" }, { value: "unless-stopped", label: "除非手动停止" },
+            ]} /></div>
         </div>
         <div className="launch-head">
           {fields.map(([key, label, hint]) => <label key={key}>{label}{key === "args" ? "" : "（每行一项）"}
@@ -71,16 +79,21 @@ export function DockerRun({ target, template, saveTemplate, close, launched }: {
           </label>)}
         </div>
         <label className="file-name-input">覆盖入口<input value={entrypoint}
-          placeholder={imageDefaults?.Config?.Entrypoint?.[0] ?? "使用镜像默认入口"} onChange={(event) => setForm({ ...form, entrypoint: event.target.value })} /></label>
-        {imageDefaults?.Config?.Cmd?.length ? <p className="muted mono">默认命令 {imageDefaults.Config.Cmd.join(" ")}</p> : null}
-        {Object.keys(imageDefaults?.Config?.ExposedPorts ?? {}).map((port) => <button key={port} type="button" className="pill"
+          placeholder={imageDefaults?.Config?.Entrypoint?.[0] ?? "使用镜像默认入口"} onChange={(event) => setForm({ ...form, entrypoint: event.target.value })} />
+          {Boolean(imageDefaults?.Config?.Cmd?.length) && <small className="muted mono">默认命令 {imageDefaults?.Config?.Cmd?.join(" ")}</small>}
+        </label>
+        {exposedPorts.length > 0 && <div className="exposed-ports"><span className="muted">暴露端口</span>
+          {exposedPorts.map((port) => <button key={port} type="button" className="pill"
           title="填入端口映射" onClick={() => {
             const internal = port.replace(/\/tcp$/, "");
             const external = internal === "80" ? "8080" : internal.split("/")[0];
             const mapping = external + ":" + internal;
             if (!values(ports).includes(mapping)) setForm({ ...form, ports: [...values(ports), mapping].join("\n") });
           }}>{port}</button>)}
-        <div className="launch-preview"><span>命令预览</span><pre>{preview}</pre></div>
+        </div>}
+        <div className="launch-preview"><span>命令预览</span>
+          {previewError ? <p className="inline-error" role="status">{previewError}</p> : <pre>{preview}</pre>}
+        </div>
         <label className="checkbox"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />保存为启动模板，环境变量需重新输入</label>
         {error && <p className="inline-error" role="alert">{error}</p>}
       </div>

@@ -22,6 +22,8 @@ export const palettes = {
 
 export const terminalFonts = {
   jetbrains: '"JetBrains Mono Variable", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace',
+  fira: '"Fira Code Variable", "Microsoft YaHei UI", "PingFang SC", monospace',
+  plex: '"IBM Plex Mono", "Microsoft YaHei UI", "PingFang SC", monospace',
   cascadia: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace',
   system: 'ui-monospace, "SFMono-Regular", Consolas, "Microsoft YaHei UI", monospace',
 } as const;
@@ -52,9 +54,9 @@ export const shortcuts = [
 
 export type MouseAction = "none" | "menu" | "copy" | "paste";
 export const terminalDefaults = {
-  copyOnSelect: false, autoReconnect: false, enhanced: true, history: true, webgl: true,
+  copyOnSelect: true, autoReconnect: false, enhanced: true, history: true, webgl: true,
   bell: false, ctrlV: false, scrollback: 5000, preserveClear: false, logDirectory: "",
-  middleClick: "none" as MouseAction, rightClick: "menu" as MouseAction,
+  middleClick: "none" as MouseAction, rightClick: "paste" as MouseAction,
 };
 export const sftpDefaults = {
   follow: true, hidden: true, layout: "side" as "side" | "stack" | "remote",
@@ -74,7 +76,7 @@ export type Preferences = {
   sftp: typeof sftpDefaults;
 };
 export const defaults: Preferences = {
-  theme: "monokai", terminalFont: "jetbrains", uiFont: "jetbrains", size: 13,
+  theme: "monokai", terminalFont: "jetbrains", uiFont: "system", size: 13,
   wheelZoom: true, suggest: true,
   hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, chord])) as Preferences["hotkeys"],
   terminal: terminalDefaults,
@@ -94,7 +96,7 @@ export function readPreferences(): Preferences {
     return {
       theme: value.theme && Object.hasOwn(palettes, value.theme) ? value.theme : defaults.theme,
       terminalFont: value.terminalFont && Object.hasOwn(terminalFonts, value.terminalFont) ? value.terminalFont : defaults.terminalFont,
-      uiFont: value.uiFont === "system" ? "system" : "jetbrains",
+      uiFont: value.uiFont === "jetbrains" ? "jetbrains" : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
       wheelZoom: value.wheelZoom !== false,
       suggest: value.suggest !== false,
@@ -110,9 +112,12 @@ export function readPreferences(): Preferences {
   } catch { return defaults; }
 }
 export function keyChord(event: KeyboardEvent) {
-  const key = event.code === "Equal" ? "=" : event.code === "Minus" ? "-"
-    : event.key.length === 1 ? event.key.toUpperCase() : event.key;
-  if (!/^(?:[A-Z0-9=-]|F[1-9]|F1[0-2]|Arrow(?:Left|Right|Up|Down)|Home|End)$/.test(key)) return "";
+  const punctuation: Record<string, string> = {
+    Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]",
+    Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/",
+  };
+  const key = punctuation[event.code] ?? event.key.toUpperCase();
+  if (!Object.values(punctuation).includes(key) && !/^(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|ARROW(?:LEFT|RIGHT|UP|DOWN)|HOME|END)$/.test(key)) return "";
   if (!event.ctrlKey && !event.altKey && !event.metaKey && !key.startsWith("F")) return "";
-  return [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Meta", key].filter(Boolean).join("+");
+  return [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Meta", key.length === 1 ? key : event.key].filter(Boolean).join("+");
 }

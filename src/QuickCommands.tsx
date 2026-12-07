@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { ArrowRight, ChevronDown, ChevronRight, FolderPlus, PanelLeft, Plus, Star, Zap } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderPlus, PanelLeft, Plus, Search, Star, Zap } from "lucide-react";
 import { id } from "./data";
 import { updateConfig } from "./settings";
 import { ActionMenu, FolderIcon, IconButton, Modal, SelectField } from "./ui";
@@ -21,10 +21,11 @@ function readItems<T>(prefix: string) {
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
 export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary }: {
-  connected: boolean; insert: (text: string) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void;
+  connected: boolean; insert: (text: string, execute?: boolean) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void;
 }) {
   const [commands, setCommands] = useState(() => readItems<Command>(commandPrefix).filter((cmd) => typeof cmd.text === "string"));
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
+  const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Command>();
   const [editingFolder, setEditingFolder] = useState("");
@@ -96,32 +97,24 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     setRemove(undefined);
   }
   function open(command: Command) {
-    if (!connected) return;
-    try {
-      if (commandParameters(command.text).length) {
-        setError("");
-        setParameters(command);
-      } else insert(renderCommand(command.text, {}));
-    } catch (failure) {
-      setError(String(failure));
-      setParameters(command);
-    }
+    setError("");
+    setParameters(command);
   }
   function fill(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!parameters || !connected) return;
     const data = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
     try {
-      insert(renderCommand(parameters.text, data));
+      const button = (event.nativeEvent as SubmitEvent).submitter;
+      insert(renderCommand(parameters.text, data), button instanceof HTMLButtonElement && button.value === "execute");
       setParameters(undefined);
     } catch (failure) { setError(String(failure)); }
   }
 
   function row(command: Command, nested = false) {
     return <div key={command.id} className={"command-row" + (nested ? " nested" : "")}>
-      <button type="button" className="command-open" disabled={!connected} onClick={() => open(command)}
-        title={connected ? "填入终端" : "请先连接 SSH 主机"}>
-        <Zap size={14} /><span><strong>{command.name}</strong><code>{command.text.split("\n", 1)[0]}</code></span><ArrowRight size={13} />
+      <button type="button" className="command-open" onClick={() => open(command)} title={command.name}>
+        <Zap size={14} /><span><strong>{command.name}</strong><code>{command.text.split("\n", 1)[0]}</code></span>
       </button>
       <IconButton label={command.favorite ? "取消收藏" : "收藏"} active={!!command.favorite}
         onClick={() => store({ ...command, favorite: !command.favorite })}><Star size={15} fill={command.favorite ? "currentColor" : "none"} /></IconButton>
@@ -131,6 +124,9 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
       ]} />}
     </div>;
   }
+  const query = filter.trim().toLocaleLowerCase();
+  const matching = commands.filter(({ name, text }) => name.toLocaleLowerCase().includes(query) || text.toLocaleLowerCase().includes(query));
+  const visibleFolders = folders.filter(({ id }) => !query || matching.some((command) => command.folder === id));
   let parameterNames: string[] = [];
   if (parameters) {
     try { parameterNames = commandParameters(parameters.text); } catch { /* Show the validation error in the dialog. */ }
@@ -145,6 +141,9 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
         {collapse && <IconButton label="收起快捷指令" onClick={collapse}><PanelLeft size={16} /></IconButton>}
       </div>
     </header>}
+    {!favorites && <div className="asset-filter"><Search size={15} />
+      <input type="search" aria-label="搜索快捷指令" placeholder="搜索名称或命令" value={filter} onChange={(event) => setFilter(event.target.value)} />
+    </div>}
     <div className="command-list">
       {favorites ? <>
         {commands.filter((command) => command.favorite).map((command) => row(command))}
@@ -152,11 +151,11 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
           {openLibrary && <button type="button" className="text-action" onClick={openLibrary}>查看快捷指令</button>}
         </div>}
       </> : <>
-        {folders.map((folder) => <section className="command-group" key={folder.id}>
+        {visibleFolders.map((folder) => <section className="command-group" key={folder.id}>
           <div className="asset-folder">
-            <button className="group-row" type="button" aria-expanded={!collapsed[folder.id]}
+            <button className="group-row" type="button" aria-expanded={Boolean(query) || !collapsed[folder.id]}
               onClick={() => setCollapsed((state) => ({ ...state, [folder.id]: !state[folder.id] }))}>
-              {collapsed[folder.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+              {!query && collapsed[folder.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <FolderIcon /><span className="group-name">{folder.name}</span>
             </button>
             <ActionMenu label={folder.name + " 操作"} items={[
@@ -165,14 +164,16 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
               { label: "删除文件夹", danger: true, action: () => setRemove({ folder }) },
             ]} />
           </div>
-          {!collapsed[folder.id] && commands.filter((command) => command.folder === folder.id).map((command) => row(command, true))}
+          {(query || !collapsed[folder.id]) && matching.filter((command) => command.folder === folder.id).map((command) => row(command, true))}
         </section>)}
-        {commands.filter((command) => !folders.some((folder) => folder.id === command.folder)).map((command) => row(command))}
+        {matching.filter((command) => !folders.some((folder) => folder.id === command.folder)).map((command) => row(command))}
+        {query && !matching.length && <p className="inline-empty">没有匹配的快捷指令</p>}
         {!folders.length && !commands.length && <div className="assets-empty"><Zap size={19} />
           <button type="button" className="text-action" onClick={() => edit()}>添加快捷指令</button>
         </div>}
       </>}
     </div>
+    {!favorites && <footer className="asset-footer"><span>{matching.length} 条指令</span><span>{visibleFolders.length} 个文件夹</span></footer>}
     {editing && <Modal title={editing.name ? "编辑快捷指令" : "添加快捷指令"} dismiss={() => setEditing(undefined)}>
       <form onSubmit={saveCommand}>
         <div className="dialog-content quick-form">
@@ -207,11 +208,14 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     {parameters && <Modal title={parameters.name} dismiss={() => setParameters(undefined)}>
       <form onSubmit={fill}>
         <div className="dialog-content quick-form">
+          <pre className="command-preview mono">{parameters.text}</pre>
+          {!connected && <p className="muted">连接 SSH 主机后可填入终端。</p>}
           {parameterNames.map((name, index) => <label key={name}>{name}<input name={name} required data-modal-focus={index === 0 || undefined} maxLength={1024} /></label>)}
           {error && <p className="inline-error" role="alert">{error}</p>}
         </div>
         <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setParameters(undefined)}>取消</button>
-          <button className="pill primary" disabled={!parameterNames.length}>填入终端</button></footer>
+          <button className="pill" value="insert" disabled={!connected}>仅填入</button>
+          <button className="pill primary" value="execute" disabled={!connected}>填入并执行</button></footer>
       </form>
     </Modal>}
   </section>;

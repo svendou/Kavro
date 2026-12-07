@@ -8,9 +8,18 @@ import { yaml } from "@codemirror/lang-yaml";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { nginx } from "@codemirror/legacy-modes/mode/nginx";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
+import { syntaxHighlighting } from "@codemirror/language";
 import { message, request } from "./data";
 import { Modal } from "./ui";
+
+const editorTheme = EditorView.theme({
+  "&": { color: "var(--text)", backgroundColor: "var(--recess)" },
+  ".cm-scroller": { fontFamily: "var(--font-code)" },
+  ".cm-gutters": { color: "var(--muted)", backgroundColor: "var(--surface-toolbar)", borderColor: "var(--edge)" },
+  ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--surface-selected)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
+}, { dark: true });
 
 export type EditFile = { session: string; directory: string; name: string; previous: string };
 
@@ -40,7 +49,7 @@ export function FileEditor({ file, dismiss, saved }: {
     const view = new EditorView({
       parent: root.current,
       doc: file.previous,
-      extensions: [basicSetup, oneDark, languageFor(`${file.directory}/${file.name}`), EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
+      extensions: [basicSetup, editorTheme, syntaxHighlighting(oneDarkHighlightStyle), languageFor(`${file.directory}/${file.name}`), EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
         Prec.highest(keymap.of([{ key: "Mod-s", run: () => { void save(); return true; }, preventDefault: true }])),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -86,15 +95,15 @@ export function FileEditor({ file, dismiss, saved }: {
       setBusy(false);
     }
   }
-  return <Modal title={"远端编辑 · " + file.name} dismiss={close}>
+  return <Modal size="editor" title={"远端编辑 · " + file.name} dismiss={close}>
     <div className="editor-shell">
       <p className="muted mono editor-path" title={file.directory}>{file.directory}</p>
       <div ref={root} className="file-editor" />
-      {savedAt && <p className="muted" role="status">已保存 {savedAt}</p>}
       {error && <p className="inline-error" role="alert">{error}</p>}
       {confirm && <p className="warning-box" role="status">还有未保存的修改。</p>}
     </div>
     <footer className="dialog-actions">
+      <p className="editor-saved muted" role="status">{savedAt && `已保存 ${savedAt}`}</p>
       {confirm && <button className="pill" onClick={() => setConfirm(false)}>继续编辑</button>}
       <button className={confirm ? "pill danger" : "pill"} disabled={busy} onClick={close}>{confirm ? "放弃修改" : "关闭"}</button>
       <button className="pill primary" disabled={busy || !changed} onClick={() => void save()}>{busy ? "正在保存…" : "保存到远端"}</button>

@@ -9,9 +9,9 @@ import { Docker, Telemetry } from "./Inspector";
 import { DockerLogs } from "./DockerLogs";
 import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
-import { groupPrefix, hasDesktop, hostPrefix, id, message, readGroups, readHosts, request, writeHost } from "./data";
+import { groupPrefix, hasDesktop, hostPrefix, id, message, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, WorkspaceTab } from "./data";
-import { ActionMenu, DockerIcon, FolderIcon, IconButton, Modal } from "./ui";
+import { ActionMenu, DockerIcon, FolderIcon, IconButton, Modal, SelectField } from "./ui";
 import { Resizer } from "./Resizer";
 import { PasswordInput } from "./PasswordInput";
 import { QuickCommands } from "./QuickCommands";
@@ -22,6 +22,9 @@ import type { Preferences } from "./preferences";
 import { Updates, useUpdates } from "./Updates";
 import { initConfig, updateConfig } from "./settings";
 import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/fira-code";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-600.css";
 import "./style.css";
 
 const desktopWindow = hasDesktop ? getCurrentWindow() : undefined;
@@ -34,10 +37,12 @@ function sshTab(host: Connection): WorkspaceTab {
   return { id: key, name: host.name, host: profile, panes: [{ id: key, host }], direction: "row", focusedPaneId: key };
 }
 
-function HostDialog({ initial, group, dismiss, save, connect, test }: {
-  initial: Host | null; group?: string; dismiss: () => void; save: (host: Host) => void;
+function HostDialog({ initial, group, folders, dismiss, save, connect, test }: {
+  initial: Host | null; group?: string; folders: string[]; dismiss: () => void; save: (host: Host) => void;
   connect: (host: Connection) => void; test: (host: Connection) => Promise<string | undefined>;
 }) {
+  const [selectedGroup, setSelectedGroup] = useState(initial?.group || group || rootGroup);
+  const groupOptions = Array.from(new Set([rootGroup, ...folders, ...(initial?.group ? [initial.group] : [])]));
   const [auth, setAuth] = useState(initial?.keyFile ? "key" : "password");
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
@@ -53,7 +58,7 @@ function HostDialog({ initial, group, dismiss, save, connect, test }: {
     if (!hostname || !username) return;
     const host: Host = {
       id: profile, name: value("name") || hostname, hostname, port, username,
-      group: value("group") || "服务器",
+      group: groupOptions.includes(selectedGroup) ? selectedGroup : rootGroup,
       keyFile: auth === "key" ? value("keyFile") : undefined,
       fingerprint: verified.current?.hostname === hostname && verified.current.port === port ? verified.current.fingerprint
         : initial?.hostname === hostname && initial.port === port ? initial.fingerprint : undefined,
@@ -86,7 +91,8 @@ function HostDialog({ initial, group, dismiss, save, connect, test }: {
     <form className="host-form" onSubmit={(event) => void submit(event)} onChange={() => setFeedback(undefined)}>
       <fieldset className="form-grid" disabled={pending}>
         <label>名称<input name="name" defaultValue={initial?.name} placeholder="例如 开发服务器" data-modal-focus /></label>
-        <label>分组<input name="group" defaultValue={initial?.group ?? group} placeholder="服务器" /></label>
+        <div className="auth-field"><span>分组</span><SelectField label="分组" value={selectedGroup}
+          options={groupOptions.map((name) => ({ value: name, label: name }))} change={setSelectedGroup} /></div>
         <label>主机名或 IP<input name="hostname" defaultValue={initial?.hostname} placeholder="server.example.com" required autoCapitalize="off" /></label>
         <label>端口<input type="number" name="port" defaultValue={initial?.port ?? 22} min={1} max={65535} required /></label>
         <label>用户名<input name="username" defaultValue={initial?.username ?? "root"} required /></label>
@@ -161,12 +167,12 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
           <button className="group-row" aria-expanded={collapsed[group] !== true} onClick={() => setCollapsed((value) => ({ ...value, [group]: !value[group] }))}>
             {collapsed[group] === true ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{group}</span><span className="group-count">{children.length}</span>
           </button>
-          <ActionMenu label={group + " 操作"} context={context?.group === group ? context : undefined} items={[
+          {group !== rootGroup && <ActionMenu label={group + " 操作"} context={context?.group === group ? context : undefined} items={[
             { label: "在此组新建主机", action: () => add(group) },
             { label: "重命名文件夹", action: () => renameFolder(group) },
             { label: "删除空文件夹", danger: true, disabled: hosts.some((host) => host.group === group),
               action: () => deleteFolder(group) },
-          ]} />
+          ]} />}
         </div>
         {collapsed[group] !== true && children.map((host) => <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
           onContextMenu={(event) => {
@@ -253,7 +259,7 @@ function App() {
   const [dock, setDock] = useState<DockMode>("collapsed");
   const [refreshFiles, setRefreshFiles] = useState(0);
   const [layout, setLayout] = useState(readLayout);
-  const [tool, setTool] = useState<{ pane: string; action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string }>();
+  const [tool, setTool] = useState<{ pane: string; action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean }>();
   useEffect(() => {
     const timer = setTimeout(() => updateConfig({ "kavro-layout": layout }), 250);
     return () => clearTimeout(timer);
@@ -417,7 +423,7 @@ function App() {
     const before = folderDialog?.rename;
     const current = readHosts();
     if (before === name) { setFolderDialog(undefined); return; }
-    if (readGroups().includes(name) || current.some((host) => host.group === name)) {
+    if (name === rootGroup || readGroups().includes(name) || current.some((host) => host.group === name)) {
       setFolderError("同名文件夹已存在");
       return;
     }
@@ -442,7 +448,7 @@ function App() {
   function moveHost(profile: string, group: string) {
     const host = readHosts().find((entry) => entry.id === profile);
     if (!host || host.group === group) return;
-    updateConfig({ [groupPrefix + group]: 1, [hostPrefix + host.id]: { ...host, group } });
+    updateConfig({ ...(group !== rootGroup ? { [groupPrefix + group]: 1 } : {}), [hostPrefix + host.id]: { ...host, group } });
     setFolders(readGroups());
     setHosts(readHosts());
   }
@@ -554,10 +560,10 @@ function App() {
   function showLogs(session: string, object: string, name: string) {
     setLogs({ session, object, name });
   }
-  function insertCommand(text: string) {
+  function insertCommand(text: string, execute = false) {
     if (!session) return;
     pickTab(active, true);
-    setTool({ pane: session, action: "paste", text, sequence: id() });
+    setTool({ pane: session, action: "paste", text, execute, sequence: id() });
   }
   function updatePreferences(next: Preferences) {
     updateConfig({ [preferenceKey]: next });
@@ -648,12 +654,12 @@ function App() {
         <div className="rail-main"><IconButton label="资产列表" active={showAssets && workspaceView !== "commands"} onClick={() => {
           setShowAssets(leftPane === "commands" || !showAssets); setLeftPane("assets");
         }}><PanelLeft size={18} /></IconButton>
-          <div className="rail-divider" aria-hidden="true" />
-          <IconButton label="终端工作台" active={workspaceView === "terminal"} onClick={() => navigate("terminal")}><SquareTerminal size={20} /></IconButton>
-          <IconButton label="Xftp 文件传输" active={workspaceView === "files"} onClick={() => navigate("files")}><FolderOpen size={20} /></IconButton>
           <IconButton label="快捷指令" active={workspaceView === "commands"} onClick={() => {
             if (workspaceView === "commands") setLeftPane("assets"); else showCommands();
           }}><Zap size={19} /></IconButton>
+          <div className="rail-divider" aria-hidden="true" />
+          <IconButton label="终端工作台" active={workspaceView === "terminal"} onClick={() => navigate("terminal")}><SquareTerminal size={20} /></IconButton>
+          <IconButton label="Xftp 文件传输" active={workspaceView === "files"} onClick={() => navigate("files")}><FolderOpen size={20} /></IconButton>
           <IconButton label="Docker" active={workspaceView === "docker"} onClick={() => navigate("docker")}><DockerIcon size={21} /></IconButton>
           <div className="rail-divider" aria-hidden="true" />
           <IconButton label="主机监控" active={showMetrics} onClick={() => setShowMetrics((value) => !value)}><Activity size={20} /></IconButton></div>
@@ -673,7 +679,7 @@ function App() {
         <main className="workbench">
           <div className="terminal-space" hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区">
-              <header className="terminal-tabs">
+              <header className="terminal-tabs" hidden={!tabs.length && page === "terminal"}>
                 <div role="tablist" aria-label="终端会话" className="tab-list">
                   {tabs.map((entry) => <div className={entry.id === active ? (page === "terminal" ? "tab active" : "tab related") : "tab"} key={entry.id}>
                     <button role="tab" aria-selected={entry.id === active && page === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <DockerIcon size={15} /> : <Server size={15} />}<span>{entry.name}</span>{entry.host && <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
@@ -733,7 +739,7 @@ function App() {
         </aside>}
       </div>
     </div>
-    {hostDialog !== undefined && <HostDialog initial={hostDialog} group={newGroup} dismiss={() => setHostDialog(undefined)}
+    {hostDialog !== undefined && <HostDialog initial={hostDialog} group={newGroup} folders={folders} dismiss={() => setHostDialog(undefined)}
       save={saveHost} connect={openSSH} test={testConnection} />}
     {folderDialog && <Modal title={folderDialog.rename ? "重命名文件夹" : "新建文件夹"} dismiss={() => setFolderDialog(undefined)}>
       <form className="folder-form" onSubmit={addFolder}>
@@ -755,13 +761,14 @@ function App() {
     {prompt?.kind === "trust" && <Modal key={prompt.paneId} title="确认 SSH 连接" dismiss={() => finishPrompt(false)}>
       <div className="dialog-content"><div className="verification"><ShieldCheck size={22} /><div>
         <b>{prompt.host.hostname}:{prompt.host.port}</b><p>首次连接，是否信任此主机？</p>
+        <code className="fingerprint-box">{prompt.fingerprint}</code>
       </div></div></div>
       <footer className="dialog-actions"><button className="pill" onClick={() => finishPrompt(false)}>取消</button><button className="pill primary" onClick={() => finishPrompt(true)}>信任并连接</button></footer>
     </Modal>}
     {prompt?.kind === "credential" && <CredentialPrompt key={prompt.paneId} prompt={prompt} done={finishPrompt} />}
     {notice && <div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={() => setNotice("")}><X size={15} /></IconButton></div>}
-    {output && <Modal title={output.title} dismiss={() => setOutput(undefined)}><pre className="command-output">{output.content}</pre></Modal>}
-    {help && <Modal title="关于 Kavro" dismiss={() => setHelp(false)}>
+    {output && <Modal dismissOnBackdrop title={output.title} dismiss={() => setOutput(undefined)}><pre className="command-output">{output.content}</pre></Modal>}
+    {help && <Modal dismissOnBackdrop title="关于 Kavro" dismiss={() => setHelp(false)}>
       <Updates updates={updates} connected={Object.values(online).some(Boolean)} />
     </Modal>}
   </div>;

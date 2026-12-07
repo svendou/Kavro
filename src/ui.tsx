@@ -10,14 +10,23 @@ export function IconButton({ label, children, onClick, disabled, active }: {
     aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick}>{children}</button>;
 }
 
-export function Modal({ title, children, dismiss, wide }: { title: string; children: ReactNode; dismiss: () => void; wide?: boolean }) {
+export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop }: {
+  title: string; children: ReactNode; dismiss: () => void; wide?: boolean; size?: "medium" | "editor"; dismissOnBackdrop?: boolean;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
     ref.current?.showModal();
     ref.current?.querySelector<HTMLElement>("[data-modal-focus]")?.focus();
   }, []);
-  return <dialog ref={ref} className={wide ? "modal wide" : "modal"} aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); dismiss(); }}>
+  const onBackdrop = useRef(false);
+  return <dialog ref={ref} className={`modal ${wide ? "wide" : size ?? ""}`} aria-labelledby={titleId}
+    onCancel={(event) => { event.preventDefault(); dismiss(); }}
+    onPointerDown={(event) => { onBackdrop.current = event.target === event.currentTarget; }}
+    onClick={(event) => {
+      if (dismissOnBackdrop && onBackdrop.current && event.target === event.currentTarget) dismiss();
+      onBackdrop.current = false;
+    }}>
     <header className="panel-header"><h2 id={titleId}>{title}</h2><IconButton label="关闭对话框" onClick={dismiss}><X size={17} /></IconButton></header>
     {children}
   </dialog>;
