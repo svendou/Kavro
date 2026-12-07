@@ -33,7 +33,7 @@ jobs:
             os: macos-15
             rust_targets: x86_64-apple-darwin,aarch64-apple-darwin
             target: universal-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           - name: linux-x64
             os: ubuntu-22.04
             rust_targets: x86_64-unknown-linux-gnu
@@ -85,6 +85,7 @@ jobs:
         shell: bash
         working-directory: src-tauri/target/universal-apple-darwin/release/bundle
         run: |
+          test -s macos/Kavro.app.tar.gz.sig
           installer=(dmg/Kavro_*_universal.dmg)
           mountpoint="$(mktemp -d)"
           hdiutil attach "${installer[0]}" -mountpoint "$mountpoint" -nobrowse -readonly -quiet
