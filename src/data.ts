@@ -12,7 +12,8 @@ export type Host = {
   fingerprint?: string;
 };
 
-export type Connection = Host & { secret: string };
+export type Auth = { secret: string; remember: boolean };
+export type Connection = Host & Partial<Auth>;
 export type Pane = { id: string; source?: string; container?: string; host?: Connection };
 export type WorkspaceTab = {
   id: string;
@@ -20,11 +21,16 @@ export type WorkspaceTab = {
   host?: Host;
   panes: Pane[];
   direction: "row" | "column";
+  focusedPaneId: string;
+  container?: boolean;
 };
 export type Entry = { name: string; dir: boolean; bytes: number | null };
 export type Directory = { path: string; parent: string | null; entries: Entry[] };
 export type TerminalEvent = { type: "output"; bytes: number[] } | { type: "exit" };
-export type OpenResult = { type: "connected" } | { type: "unverified"; fingerprint: string };
+export type OpenResult =
+  | { type: "connected"; credentialWarning: string | null }
+  | { type: "unverified"; fingerprint: string }
+  | { type: "credential"; reason: string | null };
 export type Progress = { copied: number; total: number };
 
 export const id = () => crypto.randomUUID();

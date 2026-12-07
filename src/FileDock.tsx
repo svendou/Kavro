@@ -1,5 +1,6 @@
 
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronUp, File, Folder, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2 } from "lucide-react";
 import { bytes, hasDesktop, message, request } from "./data";
@@ -39,13 +40,14 @@ function useDirectory(active: boolean, id: string | null, followPath = ""): Dire
   };
 }
 
-function FileBrowser({ remote, enabled, dir, busy, transfer, manual }: {
+function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions }: {
   remote: boolean;
   enabled: boolean;
   dir: DirectoryState;
   busy: boolean;
   transfer: (entry: Entry) => void;
   manual?: () => void;
+  actions?: ReactNode;
 }) {
   const [input, setInput] = useState<string>();
   function go(path: string) {
@@ -59,6 +61,7 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual }: {
       <input aria-label={remote ? "远端路径" : "本地路径"} spellCheck={false} disabled={!enabled} placeholder={remote ? "连接 SSH 后可用" : "~"} value={input ?? dir.data?.path ?? ""} onChange={(event) => setInput(event.target.value)} onBlur={() => setInput(undefined)} />
       <button type="button" className="icon" title="上一级" aria-label="上一级" disabled={!dir.data?.parent} onClick={() => go(dir.data!.parent!)}><ArrowUp size={15} /></button>
       <button type="button" className="icon" title="刷新目录" aria-label="刷新目录" disabled={!enabled} onClick={dir.refresh}><RefreshCw size={15} className={dir.pending ? "spin" : ""} /></button>
+      {actions}
     </form>
     <div className="file-columns"><span>名称</span><span>大小</span><span /></div>
     <div className="file-list">
@@ -108,21 +111,24 @@ export function FileDock({ mode, setMode, session, cwd }: {
   const progressValue = progress?.total ? Math.min(100, progress.copied / progress.total * 100) : 0;
   const locked = Boolean(job) || !session || !local.data || !remote.data;
   return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
-    <header className="panel-header">
-      <div className="panel-title"><FolderOpen size={16} /><h2>Xftp 文件传输</h2>{mode === "collapsed" && <span className="filename mono">{remote.data?.path ?? "未连接"}</span>}</div>
-      {mode === "collapsed" && job && <progress aria-label="传输进度" max={100} value={progressValue} />}
-      <div className="panel-actions">
-        <button className={follow ? "pill selected" : "pill"} title="跟随支持 OSC 7 的远端 Shell 目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={14} /> : <Unlink2 size={14} />}<span>跟随目录</span></button>
-        {mode !== "collapsed" && <button className="icon" title="收起文件面板" aria-label="收起文件面板" onClick={() => setMode("collapsed")}><Minus size={16} /></button>}
-        <button className="icon" title={mode === "collapsed" ? "展开文件面板" : mode === "full" ? "还原文件面板" : "放大文件面板"} aria-label={mode === "collapsed" ? "展开文件面板" : mode === "full" ? "还原文件面板" : "放大文件面板"} onClick={() => setMode(mode === "split" ? "full" : "split")}>
-          {mode === "collapsed" ? <ChevronUp size={16} /> : mode === "full" ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-        </button>
-      </div>
-    </header>
+    {mode === "collapsed" && <header className="panel-header">
+      <button className="file-restore" title="展开文件面板" onClick={() => setMode("split")}>
+        <FolderOpen size={16} /><strong>Xftp 文件传输</strong><span className="filename mono">{remote.data?.path ?? "未连接"}</span>
+        {job && <><progress aria-label="传输进度" max={100} value={progressValue} /><span className="mono">{Math.round(progressValue)}%</span></>}
+        <ChevronUp size={16} />
+      </button>
+      <button className="icon" type="button" title="全屏文件管理" aria-label="全屏文件管理" onClick={() => setMode("full")}><Maximize2 size={16} /></button>
+    </header>}
     {mode !== "collapsed" && <>
       <div className="file-sides">
         <FileBrowser remote={false} enabled dir={local} busy={locked} transfer={(entry) => void transfer(entry, true)} />
-        <FileBrowser remote enabled={Boolean(session)} dir={remote} busy={locked} transfer={(entry) => void transfer(entry, false)} manual={() => setFollow(false)} />
+        <FileBrowser remote enabled={Boolean(session)} dir={remote} busy={locked} transfer={(entry) => void transfer(entry, false)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
+          <button type="button" className={"icon" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
+          <button type="button" className="icon" title="收起文件面板" aria-label="收起文件面板" onClick={() => setMode("collapsed")}><Minus size={16} /></button>
+          <button type="button" className="icon" title={mode === "full" ? "还原文件面板" : "放大文件面板"} aria-label={mode === "full" ? "还原文件面板" : "放大文件面板"} onClick={() => setMode(mode === "full" ? "split" : "full")}>
+            {mode === "full" ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+        </div>} />
       </div>
       <footer className="transfer-status" role="status">
         <ArrowUpFromLine size={14} />

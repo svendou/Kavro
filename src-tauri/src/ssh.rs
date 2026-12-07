@@ -11,23 +11,31 @@ use std::{
 };
 use tokio::sync::OnceCell;
 
-use crate::Reply;
+use crate::{credentials, Reply};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
+    id: String,
     hostname: String,
     port: u16,
     username: String,
     fingerprint: Option<String>,
     key_file: Option<String>,
-    secret: String,
+    secret: Option<String>,
+    #[serde(default)]
+    remember: bool,
 }
 
 #[derive(Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum OpenResult {
-    Connected,
+    Connected { credential_warning: Option<String> },
+    Credential { reason: Option<String> },
     Unverified { fingerprint: String },
 }
 
@@ -57,7 +65,7 @@ pub struct Remote {
 }
 
 impl Remote {
-    pub async fn connect(host: Connection) -> Reply<Result<Self, String>> {
+    pub async fn connect(host: Connection) -> Reply<Result<(Self, Option<String>), OpenResult>> {
         let hostname = host.hostname.trim();
         let username = host.username.trim();
         if hostname.is_empty() || username.is_empty() || host.port == 0 {
@@ -84,7 +92,9 @@ impl Remote {
             Err(error) => {
                 if let Some(actual) = received.lock().unwrap().clone() {
                     if host.fingerprint.is_none() {
-                        return Ok(Err(actual));
+                        return Ok(Err(OpenResult::Unverified {
+                            fingerprint: actual,
+                        }));
                     }
                     if host.fingerprint != Some(actual.clone()) {
                         return Err(format!(
@@ -95,11 +105,36 @@ impl Remote {
                 return Err(format!("SSH 握手失败 · {error}"));
             }
         };
+        let identity = credentials::Identity {
+            hostname: hostname.to_owned(),
+            port: host.port,
+            username: username.to_owned(),
+            fingerprint: host.fingerprint.ok_or("缺少经过验证的主机指纹")?,
+            key_file: host.key_file.filter(|path| !path.trim().is_empty()),
+        };
+        let supplied = host.secret.is_some();
+        let mut read_error = None;
+        let secret = match host.secret {
+            Some(secret) => Some(secret),
+            None => match credentials::read(host.id.clone(), identity.clone()).await {
+                Ok(secret) => secret,
+                Err(error) => {
+                    read_error = Some(error);
+                    None
+                }
+            },
+        };
+        if identity.key_file.is_none() && secret.is_none() {
+            return Ok(Err(OpenResult::Credential { reason: read_error }));
+        }
         let auth = async {
-            if let Some(path) = host.key_file.filter(|path| !path.trim().is_empty()) {
-                let password = (!host.secret.is_empty()).then_some(host.secret.as_str());
-                let key =
-                    load_secret_key(path.trim(), password).map_err(|error| error.to_string())?;
+            if let Some(path) = &identity.key_file {
+                let password = secret.as_deref().filter(|value| !value.is_empty());
+                let key = match load_secret_key(path, password) {
+                    Ok(key) => key,
+                    Err(error) if !supplied => return Ok(Err(error.to_string())),
+                    Err(error) => return Err(error.to_string()),
+                };
                 let hash = handle
                     .best_supported_rsa_hash()
                     .await
@@ -112,21 +147,41 @@ impl Remote {
                     )
                     .await
             } else {
-                handle.authenticate_password(username, host.secret).await
+                handle
+                    .authenticate_password(username, secret.as_deref().unwrap_or_default())
+                    .await
             }
+            .map(Ok)
             .map_err(|error| error.to_string())
         };
         let auth = tokio::time::timeout(Duration::from_secs(15), auth)
             .await
             .map_err(|_| "SSH 认证超时".to_owned())??;
-        if !auth.success() {
-            return Err("SSH 认证失败，请检查用户名、密码或私钥".into());
+        let failure = match auth {
+            Ok(result) if result.success() => None,
+            Ok(_) => Some("SSH 认证失败，请检查用户名、密码或私钥".to_owned()),
+            Err(error) => Some(error),
+        };
+        if let Some(reason) = failure {
+            return Ok(Err(OpenResult::Credential {
+                reason: Some(reason),
+            }));
         }
-        Ok(Ok(Self {
-            handle,
-            sftp: OnceCell::new(),
-            last_sample: Mutex::new(None),
-        }))
+        let warning = if host.remember && supplied {
+            credentials::remember(host.id, identity, secret.unwrap_or_default())
+                .await
+                .err()
+        } else {
+            None
+        };
+        Ok(Ok((
+            Self {
+                handle,
+                sftp: OnceCell::new(),
+                last_sample: Mutex::new(None),
+            },
+            warning,
+        )))
     }
 
     pub async fn sftp(&self) -> Reply<&SftpSession> {
@@ -207,15 +262,43 @@ impl Remote {
             .collect()
     }
 
-    pub async fn docker_action(&self, action: &str, object: &str) -> Reply<String> {
+    pub async fn docker_image_users(&self, image: &str) -> Reply<Vec<String>> {
+        let image = docker_id(image)?;
+        let command =
+            format!("docker container ls -a --filter ancestor={image} --format '{{{{.Names}}}}'");
+        Ok(self
+            .exec(&command)
+            .await?
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    pub async fn docker_action(
+        &self,
+        action: &str,
+        object: &str,
+        force: bool,
+        volumes: bool,
+    ) -> Reply<String> {
+        let force_arg = if force { " --force" } else { "" };
+        let volumes_arg = if volumes { " --volumes" } else { "" };
         let command = match action {
             "start" => format!("docker start {id}", id = docker_id(object)?),
             "stop" => format!("docker stop {id}", id = docker_id(object)?),
             "restart" => format!("docker restart {id}", id = docker_id(object)?),
-            "remove" => format!("docker container rm {id}", id = docker_id(object)?),
+            "remove" => format!(
+                "docker container rm{force_arg}{volumes_arg} {id}",
+                id = docker_id(object)?
+            ),
             "logs" => format!("docker logs --tail 150 {id} 2>&1", id = docker_id(object)?),
             "inspect" => format!("docker inspect {id}", id = docker_id(object)?),
-            "image-remove" => format!("docker image rm {id}", id = docker_id(object)?),
+            "image-remove" => {
+                if !force && !self.docker_image_users(object).await?.is_empty() {
+                    return Err("该镜像已有容器引用，请重新查看引用关系。".into());
+                }
+                format!("docker image rm{force_arg} {id}", id = docker_id(object)?)
+            }
             "image-inspect" => format!("docker image inspect {id}", id = docker_id(object)?),
             "image-history" => format!("docker image history {id}", id = docker_id(object)?),
             "prune" => "docker image prune --force --filter dangling=true".into(),

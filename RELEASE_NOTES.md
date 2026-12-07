@@ -1,16 +1,16 @@
-## Kavro v0.1.3
+## Kavro v0.1.4
 
-本版修正了首次信任 SSH 主机指纹后终端输出不显示的问题。发布流程验证了打包后的 Linux 终端可执行命令，并检查 macOS 镜像内的两种 CPU 架构。预览版采用 Tauri v2、Rust、React 19 和 xterm.js。
-
-- 本地终端、SSH 多标签和上下／左右分屏。
-- SSH 密码或私钥认证。首次连接手动核对 SHA-256 指纹。
-- 分组与搜索、三态 Xftp 双栏、单文件上传和下载。远端 Shell 已输出 OSC 7 时可跟随目录。
-- Linux 主机监控和 Docker 容器、镜像浏览及常用管理操作。
+- 单击服务器可连接或返回已有会话。主机行和终端标签显示连接状态。编辑、复制、清除凭据和移除主机位于主机操作菜单。
+- 可选择在成功认证后，把 SSH 密码或私钥口令存入系统凭据库。Linux 使用桌面提供的 Secret Service。
+- 面包屑和 Xftp 跟随当前焦点分屏。切到 Docker 管理时，终端标签和 Xftp 仍可使用。
+- Docker 容器和镜像改用操作菜单。删除镜像前检查引用，强制删除和清理匿名卷需在确认窗口中明确选择。
+- 压缩顶栏，移除底部通栏，将 Xftp 控件移到远端工具栏，并校准工作台状态配色。
+- Windows x64 和 ARM64 的全新安装默认使用 `C:\Program Files\Kavro`。系统级安装需要管理员权限。
 
 | 系统 | 安装包 |
 | --- | --- |
 | Windows 10/11 | 按架构选 x64 或 ARM64 的 NSIS `.exe` |
-| macOS 13+ | M 系列（Apple Silicon，ARM64）和 Intel（x86_64）共用 `Kavro_0.1.3_macOS_Apple-Silicon_and_Intel.dmg` |
+| macOS 13+ | M 系列与 Intel 共用 `Kavro_0.1.4_macOS_Apple-Silicon_and_Intel.dmg` |
 | Linux x64 | 按发行版选 `.deb`、`.rpm` 或 `.AppImage` |
 
-`SHA256SUMS.txt` 提供全部安装包的 SHA-256 校验值。此预览版的 Windows 安装包和 macOS DMG 使用未签名／未公证的公开构建配置。多级跳板、端口转发、加密 GitHub 同步、自动更新和穿透传输列入后续开发范围。
+`SHA256SUMS.txt` 包含六个安装包的校验值。Windows 安装包尚未签名，macOS DMG 尚未公证。

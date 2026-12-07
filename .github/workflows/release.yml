@@ -59,12 +59,24 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm libfuse2 xvfb xauth xdotool
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm libfuse2 libdbus-1-dev xvfb xauth xdotool
       - run: npm ci
       - name: Check release version
         if: startsWith(github.ref, 'refs/tags/v')
         run: node -e "const fs=require('node:fs'); const version=require('./package.json').version; if (process.env.GITHUB_REF_NAME!=='v'+version || require('./src-tauri/tauri.conf.json').version!==version || !fs.readFileSync('src-tauri/Cargo.toml','utf8').includes('version = '+JSON.stringify(version))) process.exit(1)"
       - run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+      - name: Verify Windows default install directory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem 'src-tauri/target/${{ matrix.target }}/release/bundle/nsis/Kavro_*.exe'
+          $result = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Kavro setup exited with $($result.ExitCode)" }
+          $programFiles64 = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+          $installed = Join-Path $programFiles64 'Kavro/kavro.exe'
+          if (!(Test-Path -LiteralPath $installed -PathType Leaf)) { throw "Expected $installed" }
+          Write-Output "Verified $installed"
       - name: Name and verify the Mac installer
         if: matrix.name == 'macos-universal'
         shell: bash

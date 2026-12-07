@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod credentials;
 mod files;
 mod ssh;
 mod terminal;
@@ -59,12 +60,17 @@ async fn open_ssh(
     state: State<'_, Workspace>,
 ) -> Reply<ssh::OpenResult> {
     match ssh::Remote::connect(host).await? {
-        Ok(remote) => {
+        Ok((remote, credential_warning)) => {
             terminal::open_ssh(&id, cols, rows, None, events, Arc::new(remote), &state).await?;
-            Ok(ssh::OpenResult::Connected)
+            Ok(ssh::OpenResult::Connected { credential_warning })
         }
-        Err(fingerprint) => Ok(ssh::OpenResult::Unverified { fingerprint }),
+        Err(result) => Ok(result),
     }
+}
+
+#[tauri::command]
+async fn forget_ssh_credential(profile: String) -> Reply<()> {
+    credentials::forget(profile).await
 }
 
 #[tauri::command]
@@ -153,13 +159,27 @@ async fn docker_list(
 }
 
 #[tauri::command]
+async fn docker_image_users(
+    id: String,
+    object: String,
+    state: State<'_, Workspace>,
+) -> Reply<Vec<String>> {
+    state.remote(&id)?.docker_image_users(&object).await
+}
+
+#[tauri::command]
 async fn docker_action(
     id: String,
     action: String,
     object: String,
+    force: bool,
+    volumes: bool,
     state: State<'_, Workspace>,
 ) -> Reply<String> {
-    state.remote(&id)?.docker_action(&action, &object).await
+    state
+        .remote(&id)?
+        .docker_action(&action, &object, force, volumes)
+        .await
 }
 
 fn main() {
@@ -168,6 +188,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_local,
             open_ssh,
+            forget_ssh_credential,
             split_ssh,
             terminal_input,
             terminal_resize,
@@ -176,6 +197,7 @@ fn main() {
             transfer_file,
             host_metrics,
             docker_list,
+            docker_image_users,
             docker_action
         ])
         .run(tauri::generate_context!())

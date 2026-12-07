@@ -1,7 +1,8 @@
 
 import { useEffect, useState } from "react";
-import { Activity, Box, Cpu, HardDrive, Layers, MemoryStick, Network, RefreshCw, Server, SquareTerminal } from "lucide-react";
+import { Activity, Box, Cpu, HardDrive, Layers, MemoryStick, Network, RefreshCw, Server } from "lucide-react";
 import { bytes, message, request } from "./data";
+import { ActionMenu, Modal } from "./ui";
 
 type Metrics = {
   cpu: number | null; rxRate: number | null; txRate: number | null;
@@ -56,16 +57,20 @@ const containerActions = [
 ];
 const imageActions = [["image-inspect", "查看详情"], ["image-history", "查看镜像历史"], ["image-remove", "删除镜像"]];
 
-export function Docker({ session, compact, openContainer, showOutput }: {
+export function Docker({ session, compact, openContainer, showOutput, notify }: {
   session: string | null; compact?: boolean;
   openContainer: (id: string, name: string) => void;
   showOutput: (title: string, content: string) => void;
+  notify: (text: string) => void;
 }) {
   const [images, setImages] = useState(false);
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<{ session: string; images: boolean; items: DockerItem[]; error?: string }>();
   const [pending, setPending] = useState(false);
   const [acting, setActing] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ session: string; key: string; label: string; name: string; id: string; running: boolean; refs?: string[] }>();
+  const [force, setForce] = useState(false);
+  const [volumes, setVolumes] = useState(false);
   useEffect(() => {
     if (!session) return;
     let current = true;
@@ -78,23 +83,50 @@ export function Docker({ session, compact, openContainer, showOutput }: {
     return () => { current = false; };
   }, [session, images, revision]);
   const data = snapshot?.session === session && snapshot?.images === images ? snapshot : undefined;
-  async function action(key: string, label: string, item?: DockerItem) {
-    if (!session || acting) return;
-    const name = item?.Names || item?.Repository || item?.ID || "悬空镜像";
-    if (key === "shell" && item) { openContainer(item.ID, name); return; }
-    if (["remove", "image-remove", "prune", "stop", "restart"].includes(key)) {
-      const detail = key === "image-remove" ? "Docker 会拒绝删除被容器引用的镜像。" : "";
-      if (!window.confirm(`${label}「${name}」？${detail}`)) return;
-    }
+  async function execute(target: string, key: string, label: string, name: string, object: string, force = false, volumes = false) {
     setActing(true);
     try {
-      const output = await request<string>("docker_action", { id: session, action: key, object: item?.ID ?? "" });
-      if (output.trim()) showOutput(label + " · " + name, output);
+      const output = await request<string>("docker_action", { id: target, action: key, object, force, volumes });
+      if (["logs", "inspect", "image-inspect", "image-history", "prune"].includes(key) && output.trim()) {
+        showOutput(label + " · " + name, output);
+      } else notify(label + "完成");
       setRevision((value) => value + 1);
     } catch (error) {
       showOutput(label + "失败", message(error));
-    } finally { setActing(false); }
+    } finally {
+      setActing(false);
+    }
   }
+  async function action(key: string, label: string, item?: DockerItem) {
+    if (!session || acting) return;
+    const name = item?.Names || (item?.Repository ? item.Repository + ":" + (item.Tag ?? "<none>") : item?.ID) || "悬空镜像";
+    if (key === "shell" && item) { openContainer(item.ID, name); return; }
+    const object = item?.ID ?? "";
+    if (!["remove", "image-remove", "prune", "stop", "restart"].includes(key)) {
+      await execute(session, key, label, name, object);
+      return;
+    }
+    const pending = { session, key, label, name, id: object, running: item?.State === "running" };
+    setForce(false);
+    setVolumes(false);
+    if (key !== "image-remove") {
+      setConfirmation(pending);
+      return;
+    }
+    setActing(true);
+    try {
+      const refs = await request<string[]>("docker_image_users", { id: session, object });
+      setConfirmation({ ...pending, refs });
+    } catch (error) {
+      showOutput("无法检查镜像引用", message(error));
+    } finally {
+      setActing(false);
+    }
+  }
+  const selected = confirmation?.session === session ? confirmation : undefined;
+  const destructive = selected && ["remove", "image-remove", "prune"].includes(selected.key);
+  const canForce = selected && ["remove", "image-remove"].includes(selected.key);
+  const requiresForce = selected && ((selected.refs?.length ?? 0) > 0 || (selected.key === "remove" && selected.running));
   return <section className={compact ? "island docker compact" : "island docker"}>
     <header className="panel-header"><div className="panel-title"><Box size={16} /><h2>{compact ? "当前容器" : "当前主机 Docker"}</h2></div>
       <div className="panel-actions">
@@ -113,17 +145,38 @@ export function Docker({ session, compact, openContainer, showOutput }: {
         {data?.error && session && <span className="docker-error">{data.error}</span>}
       </div> : data.items.map((item) => {
         const name = item.Names ?? `${item.Repository ?? "<none>"}:${item.Tag ?? "<none>"}`;
-        return <div className="docker-row" key={item.ID + name}>
+        return <div className="docker-row" key={item.ID + name} onDoubleClick={() => { if (compact && item.State === "running") openContainer(item.ID, name); }}>
           <span className={item.State === "running" ? "docker-symbol running" : "docker-symbol"}>{images ? <Layers size={16} /> : <Box size={16} />}</span>
           <div className="docker-name"><strong title={name}>{name}</strong><span className="muted mono">{item.Status || item.Size || item.ID.slice(0, 12)}</span></div>
-          {compact ? <button className="icon" title="进入容器命令行" aria-label={"进入 " + name} disabled={item.State !== "running"} onClick={() => openContainer(item.ID, name)}><SquareTerminal size={16} /></button> :
-            <select className="docker-menu" aria-label={name + " 操作"} value="" disabled={acting} onChange={(event) => {
-              const key = event.target.value;
-              const label = (images ? imageActions : containerActions).find(([value]) => value === key)?.[1];
-              if (label) void action(key, label, item);
-            }}><option value="" disabled>•••</option>{(images ? imageActions : containerActions).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select>}
+          <ActionMenu label={name + " 操作"} disabled={acting}
+            items={(images ? imageActions : containerActions).map(([key, label]) => ({
+              label, danger: key.endsWith("remove"),
+              disabled: (key === "shell" || key === "stop" || key === "restart") && item.State !== "running"
+                || key === "start" && item.State === "running",
+              action: () => void action(key, label, item),
+            }))} />
         </div>;
       })}
     </div>
+    {selected && <Modal title={selected.label} dismiss={() => setConfirmation(undefined)}>
+      <div className="dialog-content">
+        <p>{selected.label}「{selected.name}」？</p>
+        {Boolean(selected.refs?.length) && <div className="warning-box" role="status">
+          <strong>以下容器引用了该镜像</strong><p className="mono">{selected.refs?.join("、")}</p>
+          <p>停止的容器也会计入引用。</p>
+        </div>}
+        {selected.key === "remove" && selected.running && <div className="warning-box">容器正在运行。强制删除会停止容器。</div>}
+        {canForce && <label className="checkbox"><input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />强制删除</label>}
+        {selected.key === "remove" && <label className="checkbox"><input type="checkbox" checked={volumes} onChange={(event) => setVolumes(event.target.checked)} />同时删除关联的匿名卷</label>}
+      </div>
+      <footer className="dialog-actions">
+        <button className="pill" onClick={() => setConfirmation(undefined)}>取消</button>
+        <button className={destructive ? "pill danger" : "pill primary"} disabled={Boolean(requiresForce) && !force}
+          onClick={() => {
+            setConfirmation(undefined);
+            void execute(selected.session, selected.key, selected.label, selected.name, selected.id, force, volumes);
+          }}>{selected.label}</button>
+      </footer>
+    </Modal>}
   </section>;
 }

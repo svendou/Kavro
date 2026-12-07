@@ -6,17 +6,20 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request } from "./data";
-import type { Host, OpenResult, Pane, TerminalEvent } from "./data";
+import type { Auth, Host, OpenResult, Pane, TerminalEvent } from "./data";
 import "@xterm/xterm/css/xterm.css";
 
 type Props = {
   pane: Pane;
   onPath: (id: string, path: string) => void;
   onStatus: (id: string, connected: boolean) => void;
-  trust: (host: Host, fingerprint: string) => Promise<boolean>;
+  trust: (host: Host, fingerprint: string, paneId: string) => Promise<boolean>;
+  askCredential: (host: Host, reason: string | null, paneId: string) => Promise<Auth | undefined>;
+  onFocus: (id: string) => void;
+  notify: (text: string) => void;
 };
 
-export function TerminalPane({ pane, onPath, onStatus, trust }: Props) {
+export function TerminalPane({ pane, onPath, onStatus, trust, askCredential, onFocus, notify }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState("正在启动终端…");
   useEffect(() => {
@@ -39,7 +42,7 @@ export function TerminalPane({ pane, onPath, onStatus, trust }: Props) {
       lineHeight: 1.25,
       scrollback: 5000,
       theme: {
-        background: "#111620", foreground: "#dee6f3", cursor: "#52e1cd",
+        background: "#141822", foreground: "#dee6f3", cursor: "#52e1cd",
         selectionBackground: "#28515d", brightGreen: "#56df97", brightBlue: "#58bdfa",
       },
     });
@@ -99,16 +102,30 @@ export function TerminalPane({ pane, onPath, onStatus, trust }: Props) {
       try {
         if (pane.host) {
           const host = { ...pane.host };
-          let response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
-          if (response.type === "unverified") {
-            if (!mounted || !await trust(host, response.fingerprint) || !mounted) {
-              if (mounted) setStatus("连接已取消");
-              return;
-            }
-            host.fingerprint = response.fingerprint;
+          let response: OpenResult | undefined;
+          while (mounted) {
             response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
+            if (response.type === "connected") {
+              if (response.credentialWarning && mounted) notify(response.credentialWarning);
+              break;
+            }
+            if (!mounted) return;
+            if (response.type === "unverified") {
+              if (!await trust(host, response.fingerprint, pane.id)) {
+                if (mounted) { setStatus("连接已取消"); onStatus(pane.id, false); }
+                return;
+              }
+              host.fingerprint = response.fingerprint;
+            } else {
+              const auth = await askCredential(host, response.reason, pane.id);
+              if (!auth) {
+                if (mounted) { setStatus("连接已取消"); onStatus(pane.id, false); }
+                return;
+              }
+              Object.assign(host, auth);
+            }
           }
-          if (response.type !== "connected") throw new Error("服务器指纹验证失败");
+          if (!mounted && response?.type !== "connected") return;
         } else if (pane.source) {
           await request("split_ssh", { ...args, source: pane.source, container: pane.container ?? null, events: terminalEvents() });
         } else {
@@ -123,9 +140,9 @@ export function TerminalPane({ pane, onPath, onStatus, trust }: Props) {
         if (!ended) onStatus(pane.id, true);
         if (element?.offsetWidth) terminal.focus();
       } catch (error) {
-        if (mounted) setStatus(message(error));
+        if (mounted) { setStatus(message(error)); onStatus(pane.id, false); }
       } finally {
-        if (pane.host) pane.host.secret = "";
+        if (pane.host) delete pane.host.secret;
       }
     }
     void open();
@@ -138,10 +155,10 @@ export function TerminalPane({ pane, onPath, onStatus, trust }: Props) {
       terminal.dispose();
       if (opened) void request("close_terminal", { id: pane.id });
     };
-  }, [pane, onPath, onStatus, trust]);
+  }, [pane, onPath, onStatus, trust, askCredential, notify]);
 
   return (
-    <div className="terminal-pane">
+    <div className="terminal-pane" onFocusCapture={() => onFocus(pane.id)} onPointerDown={() => onFocus(pane.id)}>
       <div ref={holder} className="terminal-canvas" aria-label="终端" />
       {status && <div className="terminal-status" role="status">
         {status.startsWith("正在") ? <LoaderCircle className="spin" size={17} /> : <TerminalSquare size={17} />}
