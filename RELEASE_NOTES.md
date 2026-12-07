@@ -10,7 +10,7 @@
 | 系统 | 安装包 |
 | --- | --- |
 | Windows 10/11 | 按架构选 x64 或 ARM64 的 NSIS `.exe` |
-| macOS 13+ | 适用于 Apple Silicon 和 Intel 的通用 `.dmg` |
+| macOS 13+ | M 系列（Apple Silicon，ARM64）和 Intel（x86_64）共用 `Kavro_0.1.1_macOS_Apple-Silicon_and_Intel.dmg` |
 | Linux x64 | 按发行版选 `.deb`、`.rpm` 或 `.AppImage` |
 
 `SHA256SUMS.txt` 提供全部安装包的 SHA-256 校验值。此预览版的 Windows 安装包和 macOS DMG 使用未签名／未公证的公开构建配置。多级跳板、端口转发、加密 GitHub 同步、自动更新和穿透传输列入后续开发范围。
