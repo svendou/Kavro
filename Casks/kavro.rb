@@ -1,13 +1,11 @@
 cask "kavro" do
   arch arm: "Apple-Silicon", intel: "Intel"
 
-  version "0.1.11"
-  sha256 arm:   "c850e5e263e36c7340d93c15a82609de69ca39d3a7d07fcd3fc12cecdcb7470b",
-         intel: "c850e5e263e36c7340d93c15a82609de69ca39d3a7d07fcd3fc12cecdcb7470b"
+  version "0.1.12"
+  sha256 arm:   "11e64d2fdda6d8ac776ca344a9172c082dc770cdd051a1392961dc0bfdc9a35e",
+         intel: "d21aa750cb26d682c8bdd62785b9b04644b39c141fc4764de0684dbe36280b97"
 
-  # The published 0.1.11 release uses a universal DMG.
-  asset_arch = version.to_s == "0.1.11" ? "Apple-Silicon_and_Intel" : arch
-  url "https://github.com/svendou/Kavro/releases/download/v#{version}/Kavro_#{version}_macOS_#{asset_arch}.dmg"
+  url "https://github.com/svendou/Kavro/releases/download/v#{version}/Kavro_#{version}_macOS_#{arch}.dmg"
   name "Kavro"
   desc "SSH, SFTP and Docker workspace"
   homepage "https://github.com/svendou/Kavro"
