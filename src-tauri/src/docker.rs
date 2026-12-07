@@ -51,3 +51,23 @@ pub fn run_command(image: &str, options: RunOptions) -> Reply<String> {
             .collect::<Vec<_>>()
             .join(" "))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_quotes_values_and_places_user_args_after_image() {
+        let options = RunOptions {
+            name: "kavro-test".into(),
+            restart: "no".into(),
+            ports: vec!["8080:80".into()],
+            mounts: vec![],
+            env: vec!["VALUE=O'Reilly; $(echo hi)".into()],
+            args: vec!["--serve".into()],
+        };
+        let command = run_command("ab1234567890", options).unwrap();
+        assert!(command.contains("'--env=VALUE=O'\\''Reilly; $(echo hi)'"));
+        assert!(command.ends_with("'ab1234567890' '--serve'"));
+    }
+}

@@ -3,5 +3,8 @@
   "identifier": "main",
   "description": "Kavro primary desktop window",
   "windows": ["main"],
-  "permissions": ["opener:allow-default-urls"]
+  "permissions": [{
+    "identifier": "opener:allow-open-url",
+    "allow": [{ "url": "https://*" }, { "url": "http://*" }]
+  }]
 }
