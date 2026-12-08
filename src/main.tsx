@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -436,6 +437,8 @@ function App() {
   const [output, setOutput] = useState<{ title: string; content: string }>();
   const [prompt, setPrompt] = useState<Prompt>();
   const [removal, setRemoval] = useState<Host>();
+  const [removingHost, setRemovingHost] = useState(false);
+  const [removalError, setRemovalError] = useState("");
   const [moveDialog, setMoveDialog] = useState<{ host: Host; group: string }>();
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -486,10 +489,18 @@ function App() {
     function syncPreferences(event: StorageEvent) {
       if (event.key === preferenceKey) setPreferences(readPreferences());
     }
+    let listening = true;
+    const removeListener = hasDesktop ? listen<string[]>("kavro-hosts-removed", ({ payload }) => {
+      if (!listening) return;
+      for (const profile of payload) localStorage.setItem(hostPrefix + profile, "null");
+      setHosts(readHosts());
+    }) : undefined;
     window.addEventListener("storage", sync);
     window.addEventListener("storage", syncPreferences);
     window.addEventListener("kavro-config-restored", restore);
     return () => {
+      listening = false;
+      void removeListener?.then((unlisten) => unlisten(), () => undefined);
       window.removeEventListener("storage", sync);
       window.removeEventListener("storage", syncPreferences);
       window.removeEventListener("kavro-config-restored", restore);
@@ -594,31 +605,71 @@ function App() {
     }
     setPrompt(prompts.current[0]);
   }
-  function abandonPrompts(ids: string[]) {
+  const abandonPrompts = useCallback((ids: string[], profiles?: ReadonlySet<string>) => {
     prompts.current = prompts.current.filter((item) => {
-      if (!ids.includes(item.paneId)) return true;
+      if (!ids.includes(item.paneId) && !profiles?.has(item.host.id)) return true;
       if (item.kind === "trust") item.finish(false);
       else item.finish();
       return false;
     });
     setPrompt(prompts.current[0]);
-  }
+  }, []);
+  useLayoutEffect(() => {
+    const knownHosts = new Set(hosts.map((host) => host.id));
+    const removedTabs = tabs.filter((entry) => entry.host && !knownHosts.has(entry.host.id));
+    if (!removedTabs.length) return;
+    const removedTabIds = new Set(removedTabs.map((entry) => entry.id));
+    const removedPanes = removedTabs.flatMap((entry) => entry.panes.map((pane) => pane.id));
+    const removedHosts = new Set(removedTabs.flatMap((entry) => entry.host ? [entry.host.id] : []));
+    for (const entry of removedTabs) {
+      reconnectAttempts.current.delete(entry.id);
+      restoringSession.current.delete(entry.id);
+    }
+    abandonPrompts(removedPanes, removedHosts);
+    setLogs((current) => current && removedPanes.includes(current.session) ? undefined : current);
+    const remaining = tabs.filter((entry) => !removedTabIds.has(entry.id));
+    setTabs(remaining);
+    setActive((current) => removedTabIds.has(current) ? remaining[0]?.id ?? "" : current);
+    if (!remaining.length) {
+      setPage("assets");
+      setLeftPane("assets");
+      setDock("collapsed");
+      if (initialProfile && desktopWindow?.label !== "main") void desktopWindow?.close().catch((error) => notify(message(error)));
+    }
+  }, [hosts, tabs, abandonPrompts, notify]);
   function saveHost(host: Host) {
     const createdAt = host.createdAt ?? (hosts.some((entry) => entry.id === host.id) ? undefined : new Date().toISOString());
     writeHost(host.id, { ...host, createdAt });
     setHosts(readHosts());
     setHostDialog(undefined);
   }
-  async function forgetHost(host: Host, remove = false) {
+  async function forgetHost(host: Host) {
     try {
       await request("forget_ssh_credential", { profile: host.id });
-      if (remove) {
-        writeHost(host.id, null);
-        setHosts(readHosts());
-      }
-      notify(remove ? "已移除「" + host.name + "」" : "已清除「" + host.name + "」的系统凭据");
+      notify("已清除「" + host.name + "」的系统凭据");
     } catch (error) {
       notify(message(error));
+    }
+  }
+  async function removeHost(host: Host) {
+    if (removingHost) return;
+    setRemovingHost(true);
+    setRemovalError("");
+    try {
+      await commitConfig({ [hostPrefix + host.id]: null }, []);
+      setHosts(readHosts());
+      setRemoval(undefined);
+    } catch (error) {
+      setRemovalError(message(error));
+      return;
+    } finally {
+      setRemovingHost(false);
+    }
+    try {
+      if (hasDesktop) await request("forget_ssh_credential", { profile: host.id });
+      notify("已移除「" + host.name + "」");
+    } catch (error) {
+      notify("主机已移除，凭据清理失败 · " + message(error));
     }
   }
   function activate(tab: WorkspaceTab) {
@@ -1025,7 +1076,7 @@ function App() {
       { label: "移动到文件夹", action: () => setMoveDialog({ host, group: host.group }) },
       { label: "复制主机配置", action: () => saveHost({ ...host, id: id(), name: host.name + " 副本", createdAt: undefined }) },
       { label: "清除已保存凭据", action: () => void forgetHost(host) },
-      { label: "移除主机", danger: true, action: () => setRemoval(host) },
+      { label: "移除主机", danger: true, action: () => { setRemovalError(""); setRemoval(host); } },
     ];
   }
 
@@ -1312,12 +1363,15 @@ function App() {
           <button type="submit" className="pill primary">移动</button></footer>
       </form>
     </Modal>}
-    {removal && <Modal title="移除 SSH 主机" dismiss={() => setRemoval(undefined)}>
-      <div className="dialog-content"><p>移除「{removal.name}」的连接配置和已保存的凭据？</p></div>
-      <footer className="dialog-actions"><button className="pill" onClick={() => setRemoval(undefined)}>取消</button><button className="pill danger" onClick={() => {
-        void forgetHost(removal, true);
-        setRemoval(undefined);
-      }}>移除主机</button></footer>
+    {removal && <Modal title="移除 SSH 主机" dismiss={() => { if (!removingHost) setRemoval(undefined); }}>
+      <div className="dialog-content">
+        <p>移除「{removal.name}」的连接配置和已保存的凭据，并关闭该主机的会话？</p>
+        {removalError && <p className="inline-error" role="alert">{removalError}</p>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" disabled={removingHost} onClick={() => setRemoval(undefined)}>取消</button>
+        <button type="button" className="pill danger" disabled={removingHost} onClick={() => void removeHost(removal)}>移除主机</button>
+      </footer>
     </Modal>}
     {prompt?.kind === "trust" && <Modal key={prompt.paneId} title={prompt.changed ? "主机密钥已变更" : "确认 SSH 连接"} dismiss={() => finishPrompt(false)}>
       <div className="dialog-content"><div className="verification"><ShieldCheck size={22} /><div>

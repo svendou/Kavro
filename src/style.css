@@ -884,3 +884,5 @@ progress::-moz-progress-bar { background: var(--brand); }
   .window-custom-size { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .window-custom-size button { justify-self: start; }
 }
+
+.password-control input::-ms-reveal { display: none; }

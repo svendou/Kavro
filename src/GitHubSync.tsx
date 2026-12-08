@@ -1,21 +1,22 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Github, HardDrive, Import, Lock } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { message, request } from "./data";
 import { PasswordVisibility } from "./PasswordInput";
-import { configSnapshot, portableSnapshot, replaceSnapshot, updateConfig } from "./settings";
+import { portableSnapshot, readConfigRevision, replaceSnapshot, updateConfig } from "./settings";
+import type { ConfigRevision } from "./settings";
 import { decryptSnapshot, encryptSnapshot } from "./syncCrypto";
 
 type SyncRepository = { login: string; repository: string };
-type RemoteSnapshot = { sha: string; content: string };
+type RemoteBackup = { branch: string; snapshot: { sha: string; content: string } | null };
 type DeviceCode = { device_code: string; user_code: string; interval: number; expires_in: number };
 type RequestState = {
-  direction: "upload" | "download" | "local"; before: string;
-  snapshot: Record<string, unknown>; remote?: Record<string, unknown>; sha?: string;
+  direction: "upload" | "download" | "local"; before: ConfigRevision;
+  snapshot: Record<string, unknown>; remote?: Record<string, unknown>; sha?: string; branch?: string;
 };
-function snapshotCounts(snapshot: Record<string, unknown>) {
+function snapshotStats(snapshot: Record<string, unknown>) {
   const legacy = snapshot["kavro-hosts"];
   const hosts = new Set(Array.isArray(legacy) ? legacy.flatMap((host) => typeof host?.id === "string" ? [host.id] : []) : []);
   for (const [key, value] of Object.entries(snapshot)) {
@@ -24,9 +25,14 @@ function snapshotCounts(snapshot: Record<string, unknown>) {
     if (value) hosts.add(id); else hosts.delete(id);
   }
   const keys = Object.keys(snapshot);
-  return hosts.size + " 台主机 · " + keys.filter((key) => key.startsWith("kavro-group:")).length + " 个分组 · "
-    + keys.filter((key) => key.startsWith("kavro-command:")).length + " 条指令";
+  return { hosts: hosts.size, groups: keys.filter((key) => key.startsWith("kavro-group:")).length,
+    commands: keys.filter((key) => key.startsWith("kavro-command:")).length };
 }
+function snapshotCounts(snapshot: Record<string, unknown>) {
+  const { hosts, groups, commands } = snapshotStats(snapshot);
+  return hosts + " 台主机 · " + groups + " 个分组 · " + commands + " 条指令";
+}
+const minimumPassphraseLength = 12;
 const targetKey = "kavro-sync-target";
 const devicePage = "https://github.com/login/device";
 let sessionToken = "";
@@ -37,14 +43,14 @@ function readTarget() {
   catch { return ""; }
 }
 
-function SecretField({ label, value, placeholder, disabled, change, compact }: {
-  label: string; value: string; placeholder: string; disabled: boolean; change: (value: string) => void; compact?: boolean;
+function SecretField({ label, value, placeholder, disabled, change, compact, inputRef }: {
+  label: string; value: string; placeholder: string; disabled: boolean; change: (value: string) => void; compact?: boolean; inputRef?: Ref<HTMLInputElement>;
 }) {
   const [visible, setVisible] = useState(false);
   const field = <span className={"password-control" + (compact ? " sync-password" : "")}>
-    <input aria-label={label} type={visible ? "text" : "password"} autoComplete="off" spellCheck={false}
+    <input ref={inputRef} aria-label={label} type={visible ? "text" : "password"} autoComplete="off" spellCheck={false}
       value={value} disabled={disabled} placeholder={placeholder} onChange={(event) => change(event.target.value)} />
-    {compact && !disabled && <span className="sync-count mono" aria-hidden="true">{value.length} / 12</span>}
+    {compact && !disabled && <span className="sync-count mono" aria-hidden="true">{value.length} / {minimumPassphraseLength}</span>}
     <PasswordVisibility label={label} visible={visible} toggle={() => setVisible(!visible)} />
   </span>;
   return compact ? field : <label>{label}{field}</label>;
@@ -81,6 +87,22 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
   const [loginName, setLoginName] = useState(sessionLogin);
   const [password, setPassword] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [recovery, setRecovery] = useState<"download" | "local">();
+  const [rememberPassphrase, setRememberPassphrase] = useState(true);
+  const [passphraseError, setPassphraseError] = useState("");
+  const passphraseEdited = useRef(false);
+  const [overwriteEmpty, setOverwriteEmpty] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void request<string | null>("sync_saved_passphrase").then((value) => {
+      if (!active || passphraseEdited.current || !value || value.length < minimumPassphraseLength) return;
+      setPassword(value);
+      setConfirmed(true);
+      setRecovery(undefined);
+    }).catch((error) => { if (active) setPassphraseError(message(error)); });
+    return () => { active = false; };
+  }, []);
+  const passphraseInput = useRef<HTMLInputElement>(null);
   const [method, setMethod] = useState<"token" | "device">("device");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -98,6 +120,7 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
     setLoginName("");
     setToken(value);
     setPrepared(undefined);
+    setRecovery(undefined);
   }
   function report(value: string, error = false, local = false) {
     setLocalStatus(local);
@@ -118,11 +141,11 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
       try {
         await request("github_saved_token", { save: access });
         setSaved(true);
-        report("已连接 GitHub，输入加密口令即可同步");
+        report("私有仓库已连接。点击「加密上传」可在仓库中保存备份。");
       } catch (error) {
         report("已连接 GitHub · " + message(error), true);
       }
-    } catch (error) { report(message(error), true); }
+    } catch (error) { setAccess(""); report(message(error), true); }
     finally { setBusy(false); inFlight.current = false; }
   }
 
@@ -168,9 +191,7 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
         if (result.access_token) {
           setAccess(result.access_token);
           setDevice(undefined);
-          const existing = repository.trim();
-          setRepository("");
-          await setupRepository(result.access_token, existing);
+          await setupRepository(result.access_token, repository.trim());
           return;
         }
         if (result.error === "slow_down") seconds += 5;
@@ -189,70 +210,109 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
     return () => { active = false; clearTimeout(timer); };
   }, [device, proxy]);
 
-  async function prepare(direction: "upload" | "download") {
-    if (!confirmed || inFlight.current) return;
+  async function prepare(direction: "upload" | "download", unlock = false) {
+    if ((!confirmed && !unlock) || inFlight.current || !repository.trim() || !token.trim()) return;
     inFlight.current = true;
     setBusy(true);
     setPrepared(undefined);
+    setOverwriteEmpty(false);
     report("正在读取同步状态…");
     try {
       const endpoint = { repository: repository.trim(), token: token.trim(), proxy };
-      const remote = await request<RemoteSnapshot | null>("github_read", endpoint);
+      const { branch, snapshot: remote } = await request<RemoteBackup>("github_read", endpoint);
       const remoteData = remote ? await decryptSnapshot(remote.content, password) : undefined;
-      if (direction === "download" && !remoteData) throw new Error("仓库中没有同步文件");
+      if (direction === "download" && !remoteData) throw new Error("该仓库还没有 Kavro 加密备份。请在原设备完成加密上传，或选择存有备份的仓库。");
       updateConfig({ [targetKey]: endpoint.repository });
-      const local = configSnapshot();
-      setPrepared({ direction, before: JSON.stringify(local), snapshot: direction === "download" ? remoteData! : portableSnapshot(local), remote: remoteData, sha: remote?.sha });
+      const before = await readConfigRevision();
+      if (unlock) await confirmPassphrase();
+      setPrepared({
+        direction, before, snapshot: direction === "download" ? remoteData! : portableSnapshot(before.values),
+        remote: remoteData, sha: remote?.sha, branch,
+      });
       report("");
-    } catch (error) { report(message(error), true); }
-    finally { setBusy(false); inFlight.current = false; }
+    } catch (error) {
+      report(message(error), true);
+    } finally { setBusy(false); inFlight.current = false; }
+  }
+
+  async function confirmPassphrase() {
+    setConfirmed(true);
+    setRecovery(undefined);
+    setPassphraseError("");
+    try {
+      await request("sync_saved_passphrase", { save: rememberPassphrase ? password : "" });
+    } catch (error) {
+      setPassphraseError(message(error));
+    }
+  }
+
+  function beginRecovery(direction: "download" | "local") {
+    if (confirmed) {
+      if (direction === "download") void prepare("download");
+      else void localBackup(false);
+      return;
+    }
+    passphraseEdited.current = true;
+    setRecovery(direction);
+    setPrepared(undefined);
+    report("");
+    passphraseInput.current?.focus();
   }
 
   async function apply() {
-    if (!prepared || inFlight.current) return;
+    if (!prepared || inFlight.current || (replacesHostsWithEmpty && !overwriteEmpty)) return;
     inFlight.current = true;
     setBusy(true);
     try {
-      if (JSON.stringify(configSnapshot()) !== prepared.before) throw new Error("本机配置已变化，请重新读取同步状态");
       if (prepared.direction !== "upload") {
-        await replaceSnapshot(prepared.snapshot, prepared.direction === "local");
+        await replaceSnapshot(prepared.snapshot, prepared.before, prepared.direction === "local");
         report("已恢复到本机", false, prepared.direction === "local");
       } else {
+        const current = await readConfigRevision();
+        if (JSON.stringify(current) !== JSON.stringify(prepared.before)) throw new Error("本机配置已变化，请重新预览后上传");
         const content = await encryptSnapshot(prepared.snapshot, password);
-        await request("github_write", { repository: repository.trim(), token: token.trim(), content, sha: prepared.sha, proxy });
-        report("已加密上传");
+        await request("github_write", { repository: repository.trim(), token: token.trim(), content, sha: prepared.sha, branch: prepared.branch, proxy });
+        report("已上传并校验云端备份");
       }
     } catch (error) { report(message(error), true, prepared.direction === "local"); }
     finally { setBusy(false); inFlight.current = false; setPrepared(undefined); }
   }
 
-  async function localBackup(save: boolean) {
-    if (!confirmed || inFlight.current) return;
+  async function localBackup(save: boolean, unlock = false) {
+    if ((!confirmed && !unlock) || inFlight.current || device) return;
     inFlight.current = true;
     setBusy(true);
     setPrepared(undefined);
     report("", false, true);
     try {
-      const before = configSnapshot();
-      const content = await request<string | null>("local_backup", { content: save ? await encryptSnapshot(before, password) : null });
+      const before = await readConfigRevision();
+      const content = await request<string | null>("local_backup", { content: save ? await encryptSnapshot(before.values, password) : null });
       if (content === null) return;
       if (save) report("已导出加密备份", false, true);
-      else setPrepared({ direction: "local", before: JSON.stringify(before), snapshot: await decryptSnapshot(content.trim(), password) });
+      else {
+        const snapshot = await decryptSnapshot(content.trim(), password);
+        if (unlock) await confirmPassphrase();
+        setPrepared({ direction: "local", before, snapshot });
+      }
     } catch (error) { report(message(error), true, true); }
     finally { setBusy(false); inFlight.current = false; }
   }
 
   const connected = Boolean(repository.trim() && token.trim());
   const enabled = connected && confirmed;
+  const replacesHostsWithEmpty = prepared?.direction === "upload" && prepared.remote
+    && snapshotStats(prepared.remote).hosts > 0 && snapshotStats(prepared.snapshot).hosts === 0;
   const feedback = status && <p role={failure ? "alert" : "status"} className={"sync-status " + (failure ? "inline-error" : "muted")}>{status}</p>;
   const confirmation = prepared && <div className="sync-confirm sync-card-body">
-    <p>本机 · {snapshotCounts(JSON.parse(prepared.before))}</p>
+    <p>本机 · {snapshotCounts(prepared.before.values)}</p>
     <p>{prepared.direction === "local" ? "备份文件" : "远端"} · {prepared.remote || prepared.direction === "local"
       ? snapshotCounts(prepared.remote ?? prepared.snapshot) : "暂无备份"}</p>
     <p>{prepared.direction !== "upload" ? "恢复会替换本机配置，当前配置会先备份。" :
       prepared.sha ? "上传会替换仓库中的加密配置。" : "在仓库中创建加密配置文件。"}</p>
+    {replacesHostsWithEmpty && <label className="checkbox"><input type="checkbox" checked={overwriteEmpty} disabled={busy}
+      onChange={(event) => setOverwriteEmpty(event.target.checked)} />确认用空主机列表覆盖云端备份</label>}
     <div className="sync-method"><button type="button" className="pill" disabled={busy} onClick={() => setPrepared(undefined)}>取消</button>
-      <button type="button" className="pill primary" disabled={busy} onClick={() => void apply()}>
+      <button type="button" className="pill primary" disabled={busy || Boolean(replacesHostsWithEmpty && !overwriteEmpty)} onClick={() => void apply()}>
         {prepared.direction === "upload" ? "确认上传" : "确认恢复"}</button></div>
   </div>;
 
@@ -262,19 +322,33 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
     }>
       <form className="sync-passphrase" onSubmit={(event) => {
         event.preventDefault();
-        if (busy || confirmed || password.length < 12) return;
-        setConfirmed(true);
-        report("");
+        if (busy || device || confirmed || inFlight.current || password.length < minimumPassphraseLength) return;
+        if (recovery === "download") void prepare("download", true);
+        else if (recovery === "local") void localBackup(false, true);
+        else {
+          inFlight.current = true;
+          setBusy(true);
+          report("");
+          void confirmPassphrase().finally(() => { setBusy(false); inFlight.current = false; });
+        }
       }}>
-        <SecretField key="passphrase" label="加密口令" value={password} disabled={busy || confirmed} compact
-          placeholder="输入至少 12 个字符" change={setPassword} />
+        <SecretField key="passphrase" label="加密口令" value={password} disabled={busy || Boolean(device) || confirmed} compact inputRef={passphraseInput}
+          placeholder={recovery ? "输入备份时使用的原口令" : "输入至少 " + minimumPassphraseLength + " 个字符"}
+          change={(value) => { passphraseEdited.current = true; setPassword(value); }} />
         {confirmed
-          ? <button type="button" className="pill" disabled={busy} onClick={() => {
-            setConfirmed(false); setPrepared(undefined); report("");
+          ? <button type="button" className="pill" disabled={busy || Boolean(device)} onClick={() => {
+            passphraseEdited.current = true;
+            setConfirmed(false); setPrepared(undefined); setPassphraseError(""); report("");
           }}>修改口令</button>
-          : <button type="submit" className="pill primary" disabled={busy || password.length < 12}>确认口令</button>}
+          : <button type="submit" className="pill primary" disabled={busy || Boolean(device) || password.length < minimumPassphraseLength}>
+            {recovery ? "解锁备份" : "确认口令"}</button>}
       </form>
-      <p className="sync-card-note">配置在本机加密。恢复时需要使用同一口令。</p>
+      <label className="checkbox"><input type="checkbox" checked={rememberPassphrase} disabled={busy || Boolean(device) || confirmed}
+        onChange={(event) => { passphraseEdited.current = true; setRememberPassphrase(event.target.checked); }} />在这台设备记住口令</label>
+      {passphraseError && <p className="inline-error" role="alert">{passphraseError}</p>}
+      <p className="sync-card-note" role={recovery ? "status" : undefined}>{recovery
+        ? "输入备份时设置的原口令，解锁后可预览要恢复的配置。"
+        : "配置在本机加密。恢复时需要使用同一口令。"}</p>
     </SyncCard>
 
     <SyncCard title="GitHub 云同步" icon={<Github size={16} />}
@@ -296,7 +370,7 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
         {feedback}
       </section> : <>
         {connected && <div className="sync-method sync-card-body">
-          <button type="button" className="pill" disabled={busy || !enabled} onClick={() => void prepare("download")}>恢复到本机</button>
+          <button type="button" className="pill" disabled={busy} onClick={() => beginRecovery("download")}>恢复到本机</button>
           <button type="button" className="pill primary" disabled={busy || !enabled} onClick={() => void prepare("upload")}>加密上传</button>
         </div>}
         {prepared?.direction !== "local" && confirmation}
@@ -327,11 +401,11 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
 
     <SyncCard title="本地加密备份" icon={<HardDrive size={16} />} description="将加密配置导出到本机，或从备份恢复。"
       action={<div className="sync-method">
-        <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(true)}>导出备份</button>
-        <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(false)}>导入备份</button>
+        <button type="button" className="pill" disabled={busy || Boolean(device) || !confirmed} onClick={() => void localBackup(true)}>导出备份</button>
+        <button type="button" className="pill" disabled={busy || Boolean(device)} onClick={() => beginRecovery("local")}>导入备份</button>
       </div>}>
       {prepared?.direction === "local" && confirmation}
-      {!confirmed && <p className="sync-card-note">确认加密口令后可导入或导出。</p>}
+      {!confirmed && <p className="sync-card-note">导出备份前需确认加密口令。</p>}
       {localStatus && feedback && <div className="sync-card-note">{feedback}</div>}
     </SyncCard>
     <SyncCard title="导入三方配置" icon={<Import size={16} />} description="迁移 OpenSSH、MobaXterm、Xshell 和 FinalShell 的 SSH 会话。"

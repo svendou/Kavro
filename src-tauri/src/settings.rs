@@ -1,8 +1,14 @@
-use std::{collections::BTreeMap, fs, io::Write, path::PathBuf, sync::Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    path::PathBuf,
+    sync::Mutex,
+};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::Reply;
 
@@ -100,18 +106,82 @@ fn allowed_key(key: &str) -> bool {
         )
 }
 
+#[derive(Deserialize, Serialize)]
+pub struct ConfigRevision {
+    path: PathBuf,
+    values: Settings,
+}
+
+fn synced_values(values: &Settings) -> Settings {
+    values
+        .iter()
+        .filter(|(key, _)| synced_key(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn profile_ids(values: &Settings) -> BTreeSet<&str> {
+    let mut ids: BTreeSet<_> = values
+        .get("kavro-hosts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|host| host.get("id").and_then(Value::as_str))
+        .collect();
+    for (key, value) in values {
+        if let Some(id) = key.strip_prefix("kavro-host:") {
+            if value.is_null() {
+                ids.remove(id);
+            } else {
+                ids.insert(id);
+            }
+        }
+    }
+    ids
+}
+
 #[tauri::command]
-pub fn restore_config(state: tauri::State<'_, Config>, snapshot: Settings) -> Reply<()> {
+pub fn read_config_revision(state: tauri::State<'_, Config>) -> Reply<ConfigRevision> {
+    let selected = state.0.lock().unwrap();
+    let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
+    let values = read(path)?.ok_or("配置文件尚未初始化")?;
+    Ok(ConfigRevision {
+        path: path.clone(),
+        values: synced_values(&values),
+    })
+}
+
+#[tauri::command]
+pub fn restore_config(
+    app: AppHandle,
+    state: tauri::State<'_, Config>,
+    snapshot: Settings,
+    expected: ConfigRevision,
+) -> Reply<()> {
     if snapshot.keys().any(|key| !synced_key(key)) {
         return Err("同步文件含有无效字段".into());
     }
-    let selected = state.0.lock().unwrap();
-    let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
-    let mut values = read(path)?.ok_or("配置文件尚未初始化")?;
-    write(&path.with_file_name("config.backup.json"), &values)?;
-    values.retain(|key, _| !synced_key(key));
-    values.extend(snapshot);
-    write(path, &values)
+    let removed_hosts = {
+        let selected = state.0.lock().unwrap();
+        let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
+        let mut values = read(path)?.ok_or("配置文件尚未初始化")?;
+        if *path != expected.path || synced_values(&values) != expected.values {
+            return Err("本机配置已变化，请重新预览后恢复".into());
+        }
+        let removed: Vec<_> = profile_ids(&values)
+            .difference(&profile_ids(&snapshot))
+            .map(|id| (*id).to_owned())
+            .collect();
+        write(&path.with_file_name("config.backup.json"), &values)?;
+        values.retain(|key, _| !synced_key(key));
+        values.extend(snapshot);
+        write(path, &values)?;
+        removed
+    };
+    if !removed_hosts.is_empty() {
+        let _ = app.emit("kavro-hosts-removed", removed_hosts);
+    }
+    Ok(())
 }
 
 fn read(path: &std::path::Path) -> Reply<Option<Settings>> {
@@ -179,20 +249,37 @@ pub fn load_config(
 
 #[tauri::command]
 pub fn patch_config(
+    app: AppHandle,
     state: tauri::State<'_, Config>,
     changes: Settings,
     deleted: Vec<String>,
 ) -> Reply<()> {
-    let selected = state.0.lock().unwrap();
-    let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
-    let mut values = read(path)?.ok_or("配置文件尚未初始化")?;
-    values.extend(changes.into_iter().filter(|(key, _)| allowed_key(key)));
-    for key in deleted {
-        if allowed_key(&key) {
-            values.remove(&key);
+    let removed_hosts: Vec<_> = changes
+        .iter()
+        .filter_map(|(key, value)| {
+            if value.is_null() {
+                key.strip_prefix("kavro-host:").map(str::to_owned)
+            } else {
+                None
+            }
+        })
+        .collect();
+    {
+        let selected = state.0.lock().unwrap();
+        let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
+        let mut values = read(path)?.ok_or("配置文件尚未初始化")?;
+        values.extend(changes.into_iter().filter(|(key, _)| allowed_key(key)));
+        for key in deleted {
+            if allowed_key(&key) {
+                values.remove(&key);
+            }
         }
+        write(path, &values)?;
     }
-    write(path, &values)
+    if !removed_hosts.is_empty() {
+        let _ = app.emit("kavro-hosts-removed", removed_hosts);
+    }
+    Ok(())
 }
 
 fn load_config_location(fallback: &std::path::Path) -> Reply<Option<PathBuf>> {

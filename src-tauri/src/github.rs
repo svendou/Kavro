@@ -75,7 +75,12 @@ async fn json_response(response: reqwest::Response) -> Reply<Value> {
     response.json().await.map_err(|error| error.to_string())
 }
 
-async fn private_repository(client: &Client, repository: &str, token: &str) -> Reply<String> {
+struct BackupFile {
+    url: String,
+    branch: String,
+}
+
+async fn private_repository(client: &Client, repository: &str, token: &str) -> Reply<BackupFile> {
     let url = repo_url(repository)?;
     let repo = json_response(
         client
@@ -89,7 +94,14 @@ async fn private_repository(client: &Client, repository: &str, token: &str) -> R
     if repo["private"] != true || repo["visibility"] == "internal" {
         return Err("请选择私有 GitHub 仓库".into());
     }
-    Ok(url + "/contents/kavro-sync-v1.json")
+    let branch = repo["default_branch"]
+        .as_str()
+        .filter(|branch| !branch.is_empty())
+        .ok_or("无法识别同步仓库的默认分支")?;
+    Ok(BackupFile {
+        url: url + "/contents/kavro-sync-v1.json",
+        branch: branch.to_owned(),
+    })
 }
 
 #[derive(Serialize)]
@@ -116,19 +128,14 @@ pub async fn github_sync_repository(
     )
     .await?;
     let login = user["login"].as_str().ok_or("无法识别 GitHub 账号")?;
-    if let Some(repository) = existing.filter(|name| {
-        name.split_once('/')
-            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(login))
-    }) {
-        if private_repository(&client, &repository, &token)
+    if let Some(repository) = existing {
+        private_repository(&client, &repository, &token)
             .await
-            .is_ok()
-        {
-            return Ok(SyncRepository {
-                login: login.to_owned(),
-                repository,
-            });
-        }
+            .map_err(|error| format!("无法访问原同步仓库 {repository} · {error}"))?;
+        return Ok(SyncRepository {
+            login: login.to_owned(),
+            repository,
+        });
     }
     let repository = format!("{login}/{SYNC_REPO}");
     let url = repo_url(&repository)?;
@@ -193,16 +200,33 @@ pub struct Snapshot {
     content: String,
 }
 
+#[derive(Serialize)]
+pub struct RemoteBackup {
+    branch: String,
+    snapshot: Option<Snapshot>,
+}
+
 #[tauri::command]
 pub async fn github_read(
     repository: String,
     token: String,
     proxy: Option<String>,
-) -> Reply<Option<Snapshot>> {
+) -> Reply<RemoteBackup> {
     let client = client(proxy.as_deref())?;
-    let url = private_repository(&client, &repository, &token).await?;
+    let backup = private_repository(&client, &repository, &token).await?;
+    let snapshot = read_backup(&client, &backup, &token).await?;
+    Ok(RemoteBackup {
+        branch: backup.branch,
+        snapshot,
+    })
+}
+
+async fn read_backup(client: &Client, backup: &BackupFile, token: &str) -> Reply<Option<Snapshot>> {
+    let mut url = reqwest::Url::parse(&backup.url).map_err(|error| error.to_string())?;
+    url.query_pairs_mut().append_pair("ref", &backup.branch);
     let response = client
         .get(url)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .bearer_auth(token)
         .send()
         .await
@@ -229,20 +253,28 @@ pub async fn github_write(
     token: String,
     content: String,
     sha: Option<String>,
+    branch: String,
     proxy: Option<String>,
 ) -> Reply<()> {
     if content.len() > MAX_FILE * 4 / 3 + 8 {
         return Err("加密后的同步文件超过 720 KiB".into());
     }
     let client = client(proxy.as_deref())?;
-    let url = private_repository(&client, &repository, &token).await?;
-    let mut data = json!({ "message": "Sync encrypted Kavro settings", "content": content });
+    let backup = private_repository(&client, &repository, &token).await?;
+    if backup.branch != branch {
+        return Err("同步仓库的默认分支已变化，请重新预览后上传".into());
+    }
+    let mut data = json!({
+        "message": "Sync encrypted Kavro settings",
+        "content": content,
+        "branch": backup.branch,
+    });
     if let Some(sha) = sha {
         data["sha"] = Value::String(sha);
     }
     let response = client
-        .put(url)
-        .bearer_auth(token)
+        .put(&backup.url)
+        .bearer_auth(&token)
         .json(&data)
         .send()
         .await
@@ -252,8 +284,23 @@ pub async fn github_write(
     {
         return Err("远端文件已变化，请重新读取再同步".into());
     }
-    json_response(response).await?;
-    Ok(())
+    let written = json_response(response).await?;
+    let sha = written["content"]["sha"]
+        .as_str()
+        .ok_or("GitHub 未返回已写入文件的版本")?;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(350 * attempt)).await;
+        }
+        match read_backup(&client, &backup, &token).await {
+            Ok(Some(snapshot)) if snapshot.sha == sha && snapshot.content == content => {
+                return Ok(())
+            }
+            Ok(_) => continue,
+            Err(error) => return Err(format!("备份已提交，但 GitHub 读回校验失败 · {error}")),
+        }
+    }
+    Err("备份已提交，但尚未从仓库默认分支读回相同版本。请刷新仓库后再试。".into())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -318,6 +365,33 @@ pub async fn github_saved_token(save: Option<String>) -> Reply<Option<String>> {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(_) => Err("无法读取已保存的 GitHub 令牌".into()),
+        }
+    })
+    .await
+    .map_err(|_| "系统凭据库操作失败".to_owned())?
+}
+
+#[tauri::command]
+pub async fn sync_saved_passphrase(save: Option<String>) -> Reply<Option<String>> {
+    tokio::task::spawn_blocking(move || {
+        let entry = keyring::Entry::new("com.svendou.kavro.sync", "passphrase")
+            .map_err(|_| "无法访问系统凭据库")?;
+        match save {
+            Some(value) if value.is_empty() => match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(None),
+                Err(_) => Err("无法从系统凭据库清除加密口令".into()),
+            },
+            Some(value) => {
+                entry
+                    .set_password(&value)
+                    .map_err(|_| "无法将加密口令保存到系统凭据库")?;
+                Ok(None)
+            }
+            None => match entry.get_password() {
+                Ok(value) => Ok(Some(value)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(_) => Err("无法读取已保存的加密口令".into()),
+            },
         }
     })
     .await

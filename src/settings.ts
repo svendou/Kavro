@@ -5,6 +5,14 @@ export const syncable = (key: string) => ["kavro-hosts", "kavro-layout", "kavro-
 const allowed = (key: string) => syncable(key) || ["kavro-sync-target", "kavro-window-bounds", "kavro-ssh-window-bounds"].includes(key);
 let persistent = false;
 let pending = Promise.resolve();
+let restorePatches: { changes: Record<string, unknown>; deleted: string[] }[] | undefined;
+
+export type ConfigRevision = { path: string; values: Record<string, unknown> };
+
+export async function readConfigRevision(): Promise<ConfigRevision> {
+  await finishConfigWrites();
+  return invoke("read_config_revision");
+}
 
 export async function initConfig() {
   if (!("__TAURI_INTERNALS__" in window)) return;
@@ -29,6 +37,7 @@ function applyConfig(changes: Record<string, unknown>, deleted: string[]) {
 
 export function updateConfig(changes: Record<string, unknown>, deleted: string[] = []) {
   applyConfig(changes, deleted);
+  restorePatches?.push({ changes, deleted });
   if (persistent) {
     pending = pending.then(() => invoke<void>("patch_config", { changes, deleted })).catch((error) => {
       window.dispatchEvent(new CustomEvent("kavro-config-error", { detail: String(error) }));
@@ -80,13 +89,23 @@ export function portableSnapshot(snapshot: Record<string, unknown>) {
   return portable;
 }
 
-export async function replaceSnapshot(snapshot: Record<string, unknown>, local = false) {
-  await finishConfigWrites();
-  const previous = configSnapshot();
-  const portable = local ? snapshot : withDevicePreferences(snapshot, previous);
-  await invoke("restore_config", { snapshot: portable });
-  for (const key of Object.keys(previous)) if (!Object.hasOwn(portable, key)) localStorage.removeItem(key);
-  for (const [key, value] of Object.entries(portable)) localStorage.setItem(key, JSON.stringify(value));
+export async function replaceSnapshot(snapshot: Record<string, unknown>, expected: ConfigRevision, local = false) {
+  if (restorePatches) throw new Error("正在恢复配置");
+  const patches: { changes: Record<string, unknown>; deleted: string[] }[] = [];
+  restorePatches = patches;
+  const write = pending.then(async () => {
+    const portable = local ? snapshot : withDevicePreferences(snapshot, expected.values);
+    await invoke("restore_config", { snapshot: portable, expected });
+    const deleted = Object.keys(localStorage).filter((key) => syncable(key) && !Object.hasOwn(portable, key));
+    applyConfig(portable, deleted);
+    for (const patch of patches) applyConfig(patch.changes, patch.deleted);
+  });
+  pending = write.catch(() => undefined);
+  try {
+    await write;
+  } finally {
+    restorePatches = undefined;
+  }
   window.dispatchEvent(new Event("kavro-config-restored"));
 }
 
