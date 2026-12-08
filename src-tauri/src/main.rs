@@ -10,7 +10,7 @@ mod ssh;
 mod ssh_config;
 mod terminal;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
