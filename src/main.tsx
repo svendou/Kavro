@@ -24,7 +24,7 @@ import { PreferencesDialog } from "./PreferencesDialog";
 import { clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalControlKey } from "./preferences";
 import type { Preferences } from "./preferences";
 import { Updates, useUpdates } from "./Updates";
-import { initConfig, updateConfig } from "./settings";
+import { commitConfig, initConfig, updateConfig } from "./settings";
 import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/fira-code";
 import "@fontsource/ibm-plex-mono/latin-400.css";
@@ -105,7 +105,7 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
       <fieldset className="form-grid" disabled={pending}>
         <label>名称<input name="name" defaultValue={initial?.name} placeholder="例如 开发服务器" data-modal-focus /></label>
         <div className="auth-field"><span>分组</span><SelectField label="分组" value={selectedGroup}
-          options={groupOptions.map((name) => ({ value: name, label: name }))} change={setSelectedGroup} /></div>
+          options={groupOptions.map((name) => ({ value: name, label: name === rootGroup ? "未分组" : name }))} change={setSelectedGroup} /></div>
         <label>主机名或 IP<input name="hostname" defaultValue={initial?.hostname} placeholder="server.example.com" required autoCapitalize="off" /></label>
         <label>端口<input type="number" name="port" defaultValue={initial?.port ?? ssh.port} min={1} max={65535} required /></label>
         <label>用户名<input name="username" defaultValue={initial?.username ?? ssh.username} required /></label>
@@ -144,6 +144,8 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
   </Modal>;
 }
 
+const hostDragType = "application/x-kavro-profile";
+
 function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSession, newWindow, edit, clone, remove, forget, add, addFolder, renameFolder, deleteFolder, moveHost, collapse, openSync }: {
   hosts: Host[]; folders: string[]; selected?: string; connected: Set<string>; isOpen: (host: Host) => boolean;
   onPick: (host: Host) => void; newSession: (host: Host) => void; newWindow: (host: Host) => void; edit: (host: Host) => void; clone: (host: Host) => void;
@@ -155,22 +157,59 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
   const previouslyOpen = useRef(false);
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const groups = new Map<string, Host[]>([[rootGroup, []]]);
+  const [showTopLevelDrop, setShowTopLevelDrop] = useState(false);
+  const groups = new Map<string, Host[]>();
+  const ungrouped: Host[] = [];
   const empty = !hosts.length && !folders.length;
   const query = empty ? "" : filter.trim().toLocaleLowerCase();
   for (const folder of folders) {
     if (!query || folder.toLocaleLowerCase().includes(query)) groups.set(folder, []);
   }
   for (const host of hosts) {
-    if (query && ![host.name, host.hostname, host.group, host.username].some((value) => value.toLocaleLowerCase().includes(query))) continue;
-    const group = groups.get(host.group) ?? [];
-    group.push(host);
-    groups.set(host.group, group);
+    const searchable = [host.name, host.hostname, host.username];
+    if (host.group !== rootGroup) searchable.push(host.group);
+    if (query && !searchable.some((value) => value.toLocaleLowerCase().includes(query))) continue;
+    if (host.group === rootGroup) {
+      ungrouped.push(host);
+    } else {
+      const group = groups.get(host.group) ?? [];
+      group.push(host);
+      groups.set(host.group, group);
+    }
+  }
+  const noMatches = groups.size === 0 && ungrouped.length === 0;
+  function hostRow(host: Host) {
+    return <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
+      {...folderDrop(hostDragType, (profile) => moveHost(profile, host.group, host.id))}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setContext({ id: host.id, x: event.clientX, y: event.clientY });
+      }}>
+      <button className="host-open" type="button"
+        {...moveByPointer(hostDragType, host.id, host.group !== rootGroup ? setShowTopLevelDrop : undefined)}
+        onClick={(event) => {
+          if (event.detail === 1) previouslyOpen.current = isOpen(host);
+          if (event.detail < 2) onPick(host);
+        }} onDoubleClick={() => { if (previouslyOpen.current) newSession(host); }}
+        title={host.name + " · " + host.username + "@" + host.hostname + ":" + host.port}>
+        <Server size={15} /><span><strong>{host.name}</strong></span>
+        <i className={connected.has(host.id) ? "status-dot connected" : "status-dot"} role="img" aria-label={connected.has(host.id) ? "已连接" : "未连接"} />
+      </button>
+      <ActionMenu label={host.name + " 操作"} context={context?.id === host.id ? context : undefined} items={[
+        { label: "新建会话", action: () => newSession(host) },
+        { label: "在新窗口连接", action: () => newWindow(host) },
+        { label: "编辑主机", action: () => edit(host) },
+        { label: "复制连接", action: () => clone(host) },
+        { label: "清除已保存凭据", action: () => forget(host) },
+        { label: "移除主机", danger: true, action: () => remove(host) },
+      ]} />
+    </div>;
   }
   return <aside className="island assets">
     <header className="panel-header"><div className="panel-title"><Server size={16} /><h2>资产列表</h2></div><div className="panel-actions"><IconButton label="新建文件夹" onClick={addFolder}><FolderPlus size={15} /></IconButton><IconButton label="添加 SSH 主机" onClick={() => add()}><Plus size={17} /></IconButton><IconButton label="收起资产列表" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
     {!empty && <div className="asset-filter"><Search size={15} /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="搜索主机、IP 或分组" aria-label="搜索资产列表" /></div>}
-    <div className={"asset-list" + (groups.size === 1 && !groups.get(rootGroup)?.length ? " is-empty" : "")} onContextMenu={(event) => {
+    <div className={"asset-list" + (noMatches ? " is-empty" : "")} onContextMenu={(event) => {
       event.preventDefault();
       setContext({ x: event.clientX, y: event.clientY });
     }}>
@@ -178,52 +217,30 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
         { label: "新建文件夹", action: addFolder },
         { label: "新建 SSH 连接", action: () => add() },
       ]} />
-      {Array.from(groups, ([group, children]) => (group !== rootGroup || (!empty && (!query || children.length > 0))) && <section className="asset-group" key={group}>
+      {showTopLevelDrop && <div className="asset-top-level-drop command-root"
+        {...folderDrop(hostDragType, (profile) => moveHost(profile, rootGroup))}>拖到这里移到顶层</div>}
+      {ungrouped.map(hostRow)}
+      {Array.from(groups, ([group, children]) => <section className="asset-group" key={group}>
         <div className="asset-folder" onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
           setContext({ group, x: event.clientX, y: event.clientY });
-        }} {...folderDrop("application/x-kavro-profile", (profile) => {
+        }} {...folderDrop(hostDragType, (profile) => {
           moveHost(profile, group);
           setCollapsed((value) => ({ ...value, [group]: false }));
         })}>
           <button className="group-row" aria-expanded={collapsed[group] !== true} onClick={() => setCollapsed((value) => ({ ...value, [group]: !value[group] }))}>
             {collapsed[group] === true ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{group}</span><span className="group-count">{children.length}</span>
           </button>
-          {group !== rootGroup && <ActionMenu label={group + " 操作"} context={context?.group === group ? context : undefined} items={[
+          <ActionMenu label={group + " 操作"} context={context?.group === group ? context : undefined} items={[
             { label: "在此组新建主机", action: () => add(group) },
             { label: "重命名文件夹", action: () => renameFolder(group) },
-            { label: "删除空文件夹", danger: true, disabled: hosts.some((host) => host.group === group),
-              action: () => deleteFolder(group) },
-          ]} />}
-        </div>
-        {collapsed[group] !== true && children.length > 0 && <div className={group === rootGroup ? "root-children" : "folder-children"}>
-          {children.map((host) => <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
-          {...folderDrop("application/x-kavro-profile", (profile) => moveHost(profile, group, host.id))}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            setContext({ id: host.id, x: event.clientX, y: event.clientY });
-          }}>
-          <button className="host-open" type="button" {...moveByPointer("application/x-kavro-profile", host.id)} onClick={(event) => {
-            if (event.detail === 1) previouslyOpen.current = isOpen(host);
-            if (event.detail < 2) onPick(host);
-          }} onDoubleClick={() => { if (previouslyOpen.current) newSession(host); }} title={host.name + " · " + host.username + "@" + host.hostname}>
-            <Server size={15} /><span><strong>{host.name}</strong><small className="mono">{host.username}@{host.hostname}</small></span>
-            <i className={connected.has(host.id) ? "status-dot connected" : "status-dot"} role="img" aria-label={connected.has(host.id) ? "已连接" : "未连接"} />
-          </button>
-          <ActionMenu label={host.name + " 操作"} context={context?.id === host.id ? context : undefined} items={[
-            { label: "新建会话", action: () => newSession(host) },
-            { label: "在新窗口连接", action: () => newWindow(host) },
-            { label: "编辑主机", action: () => edit(host) },
-            { label: "复制连接", action: () => clone(host) },
-            { label: "清除已保存凭据", action: () => forget(host) },
-            { label: "移除主机", danger: true, action: () => remove(host) },
+            { label: "删除文件夹", danger: true, action: () => deleteFolder(group) },
           ]} />
-        </div>)}
-        </div>}
+        </div>
+        {collapsed[group] !== true && children.length > 0 && <div className="folder-children">{children.map(hostRow)}</div>}
       </section>)}
-      {groups.size === 1 && !groups.get(rootGroup)?.length && (query ? <EmptyCard icon={<Search size={18} />} title="没有匹配的主机">
+      {noMatches && (query ? <EmptyCard icon={<Search size={18} />} title="没有匹配的主机">
         <button type="button" className="pill" onClick={() => setFilter("")}>清空搜索</button>
       </EmptyCard> : <EmptyCard icon={<Server size={20} />} title="尚未添加 SSH 主机">
         <button type="button" className="pill primary" onClick={() => add()}>添加第一台主机</button>
@@ -305,6 +322,10 @@ function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [newGroup, setNewGroup] = useState<string>();
   const [folderDialog, setFolderDialog] = useState<{ rename?: string }>();
+  const [folderRemoval, setFolderRemoval] = useState<{ group: string; mode: "move" | "delete" }>();
+  const [folderRemovalPending, setFolderRemovalPending] = useState(false);
+  const [folderRemovalError, setFolderRemovalError] = useState("");
+  const folderMemberCount = folderRemoval ? hosts.filter((host) => host.group === folderRemoval.group).length : 0;
   const [folderError, setFolderError] = useState("");
   const [inspector, setInspector] = useState<"containers" | "commands">("containers");
   const [leftPane, setLeftPane] = useState<"assets" | "commands">("assets");
@@ -321,6 +342,7 @@ function App() {
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [help, setHelp] = useState(false);
   const tab = tabs.find((tab) => tab.id === active);
+  const tabGroup = hosts.find((host) => host.id === tab?.host.id)?.group;
   const session = tab?.host && online[tab.focusedPaneId] ? tab.focusedPaneId : null;
   const dockerHosts = tabs.filter((entry) => !entry.container && entry.panes.some((pane) => online[pane.id]));
   const dockerHost = dockerHosts.find((entry) => entry.id === active)
@@ -492,10 +514,38 @@ function App() {
     setFolderError("");
     setFolderDialog({ rename });
   }
-  function deleteFolder(group: string) {
-    if (readHosts().some((host) => host.group === group)) return;
-    updateConfig({}, [groupPrefix + group]);
-    setFolders(readGroups());
+  async function removeFolder() {
+    if (!folderRemoval || folderRemovalPending) return;
+    const { group, mode } = folderRemoval;
+    const current = readHosts();
+    const members = current.filter((host) => host.group === group);
+    const changes: Record<string, Host | null> = {};
+    if (mode === "move" && members.length) {
+      const root = current.filter((host) => host.group === rootGroup);
+      for (const [order, host] of [...root, ...members].entries()) {
+        changes[hostPrefix + host.id] = { ...host, group: rootGroup, order };
+      }
+    } else {
+      for (const host of members) changes[hostPrefix + host.id] = null;
+    }
+    setFolderRemovalPending(true);
+    setFolderRemovalError("");
+    try {
+      await commitConfig(changes, [groupPrefix + group]);
+      setHosts(readHosts());
+      setFolders(readGroups());
+      setFolderRemoval(undefined);
+    } catch (error) {
+      setFolderRemovalError(message(error));
+      return;
+    } finally {
+      setFolderRemovalPending(false);
+    }
+    if (mode === "delete" && hasDesktop && members.length) {
+      const results = await Promise.allSettled(members.map((host) => request("forget_ssh_credential", { profile: host.id })));
+      const failed = results.filter((result) => result.status === "rejected").length;
+      if (failed) notify("文件夹已删除，" + failed + " 台服务器的系统凭据清理失败");
+    }
   }
   function moveHost(profile: string, group: string, target?: string) {
     const current = readHosts();
@@ -842,7 +892,10 @@ function App() {
           isOpen={(host) => tabs.some((entry) => entry.host.id === host.id && !entry.container)}
           newSession={(host) => activate(sshTab(host))} newWindow={openWindow}
           clone={(host) => saveHost({ ...host, id: id(), name: host.name + " 副本" })} remove={setRemoval} forget={(host) => void forgetHost(host)}
-          add={addHost} addFolder={() => editFolder()} renameFolder={editFolder} deleteFolder={deleteFolder} moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")} />}
+          add={addHost} addFolder={() => editFolder()} renameFolder={editFolder} deleteFolder={(group) => {
+            setFolderRemovalError("");
+            setFolderRemoval({ group, mode: "move" });
+          }} moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
           <div className="terminal-space" hidden={dock === "full"}>
@@ -889,7 +942,7 @@ function App() {
                 <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>
               </header>
               <div className="terminal-toolbar" hidden={page !== "terminal" || !tab}>
-                <div className="breadcrumb"><span>{tab?.host.group}</span><ChevronRight size={13} /><strong>{tab?.name ?? "终端"}</strong>
+                <div className="breadcrumb">{tabGroup && tabGroup !== rootGroup && <><span>{tabGroup}</span><ChevronRight size={13} /></>}<strong>{tab?.name ?? "终端"}</strong>
                   {session && paths[session] && <><ChevronRight size={13} /><span className="mono">{paths[session]}</span></>}</div>
                 <div className="panel-actions">
                   <IconButton label="查找终端内容" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() }); }}><Search size={15} /></IconButton>
@@ -984,6 +1037,24 @@ function App() {
         <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setFolderDialog(undefined)}>取消</button>
           <button className="pill primary">{folderDialog.rename ? "保存" : "创建"}</button></footer>
       </form>
+    </Modal>}
+    {folderRemoval && <Modal title="删除文件夹" dismiss={() => { if (!folderRemovalPending) setFolderRemoval(undefined); }}>
+      <div className="dialog-content">
+        <p>删除「{folderRemoval.group}」{folderMemberCount ? "后如何处理其中的 " + folderMemberCount + " 台服务器？" : "？"}</p>
+        {folderMemberCount > 0 && <fieldset className="auth-options" aria-label="服务器处理方式" disabled={folderRemovalPending}>
+          <label><input type="radio" name="folder-removal" checked={folderRemoval.mode === "move"} data-modal-focus
+            onChange={() => setFolderRemoval({ ...folderRemoval, mode: "move" })} /><span>移到顶层</span></label>
+          <label><input type="radio" name="folder-removal" checked={folderRemoval.mode === "delete"}
+            onChange={() => setFolderRemoval({ ...folderRemoval, mode: "delete" })} /><span>一并删除</span></label>
+        </fieldset>}
+        {folderMemberCount > 0 && folderRemoval.mode === "delete" && <p className="warning-box">将删除这些服务器的连接配置和已保存凭据。</p>}
+        {folderRemovalError && <p className="inline-error" role="alert">{folderRemovalError}</p>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" disabled={folderRemovalPending} onClick={() => setFolderRemoval(undefined)}>取消</button>
+        <button type="button" disabled={folderRemovalPending} className={folderMemberCount && folderRemoval.mode === "move" ? "pill primary" : "pill danger"}
+          onClick={() => void removeFolder()}>{folderRemovalPending ? "正在删除…" : folderMemberCount && folderRemoval.mode === "move" ? "删除文件夹并移动" : "确认删除"}</button>
+      </footer>
     </Modal>}
     {settingsOpen && <PreferencesDialog initialPage={settingsOpen} value={preferences} update={updatePreferences} close={() => setSettingsOpen(false)} />}
     {logs && <DockerLogs target={logs} close={() => setLogs(undefined)} />}

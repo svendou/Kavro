@@ -22,14 +22,28 @@ export async function initConfig() {
   persistent = true;
 }
 
-export function updateConfig(changes: Record<string, unknown>, deleted: string[] = []) {
+function applyConfig(changes: Record<string, unknown>, deleted: string[]) {
   for (const [key, value] of Object.entries(changes)) localStorage.setItem(key, JSON.stringify(value));
   for (const key of deleted) localStorage.removeItem(key);
+}
+
+export function updateConfig(changes: Record<string, unknown>, deleted: string[] = []) {
+  applyConfig(changes, deleted);
   if (persistent) {
     pending = pending.then(() => invoke<void>("patch_config", { changes, deleted })).catch((error) => {
       window.dispatchEvent(new CustomEvent("kavro-config-error", { detail: String(error) }));
     });
   }
+}
+
+export async function commitConfig(changes: Record<string, unknown>, deleted: string[]) {
+  if ("__TAURI_INTERNALS__" in window) {
+    if (!persistent) throw new Error("配置文件尚未初始化");
+    const write = pending.then(() => invoke<void>("patch_config", { changes, deleted }));
+    pending = write.catch(() => undefined);
+    await write;
+  }
+  applyConfig(changes, deleted);
 }
 
 export function finishConfigWrites() { return pending; }

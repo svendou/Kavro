@@ -58,7 +58,8 @@ export function readHosts(): Host[] {
     if (host) hosts.set(host.id, host);
     else hosts.delete(key.slice(hostPrefix.length));
   }
-  return Array.from(hosts.values()).sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
+  return Array.from(hosts.values(), (host) => host.group ? host : { ...host, group: rootGroup })
+    .sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
 }
 
 export function moveItem<T extends { id: string }>(items: T[], moved: string, target: string): T[] | undefined {
@@ -76,7 +77,8 @@ export function writeHost(profile: string, host: Host | null) {
 }
 
 export function readGroups() {
-  return Object.keys(localStorage).filter((key) => key.startsWith(groupPrefix)).map((key) => key.slice(groupPrefix.length));
+  return Object.keys(localStorage).filter((key) => key.startsWith(groupPrefix) && key !== groupPrefix + rootGroup)
+    .map((key) => key.slice(groupPrefix.length));
 }
 
 export function bytes(value: number) {

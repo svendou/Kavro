@@ -83,6 +83,8 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .asset-filter:focus-within { border-color: var(--accent); }
 .asset-filter input:focus-visible { outline: none; }
 .asset-list { flex: 1; overflow: auto; padding: 0 7px; }
+.asset-list .asset-top-level-drop { position: sticky; inset-block-start: 0; z-index: 1; background: var(--panel); }
+.asset-list .asset-top-level-drop.drop-target { background: var(--surface-selected); }
 .asset-row, .group-row { display: flex; width: 100%; gap: 8px; align-items: center; text-align: left; padding: 7px; min-height: 34px; background: transparent; border: 1px solid transparent; border-radius: 7px; }
 .asset-row > span, .group-row > .group-name { flex: 1; min-width: 0; }
 .asset-row svg, .group-row svg { color: var(--muted); }
@@ -96,12 +98,9 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
   border-inline-start: 1px solid var(--field-border);
   margin-block: 3px 6px;
 }
-.folder-children .asset-row.host { width: 100%; margin-inline-start: 0; }
 .group-count { color: var(--muted); font-size: 11px; }
-.asset-row.host { width: calc(100% - 10px); margin-left: 10px; }
-.asset-row strong, .asset-row small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.asset-row strong { font-weight: 600; }
-.asset-row small { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.asset-row.host { gap: 2px; padding: 2px 4px; min-height: 32px; }
+.asset-row strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .text-action { background: transparent; border: none; border-radius: 6px; color: var(--accent); padding: 3px 8px; }
 .text-action:hover { background: var(--surface-selected); }
 .asset-footer { display: flex; justify-content: space-between; gap: 6px; color: var(--muted); font-size: 11px; }
