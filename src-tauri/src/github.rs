@@ -9,14 +9,43 @@ const OAUTH_CLIENT_ID: &str = "Ov23liRWroZEIZjcpXDB";
 const SYNC_REPO: &str = "kavro-sync";
 const MAX_FILE: usize = 720 * 1024;
 
-fn client() -> Reply<Client> {
+fn client(proxy: Option<&str>) -> Reply<Client> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    Client::builder()
+    let mut builder = Client::builder()
         .user_agent("Kavro")
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|error| error.to_string())
+        .timeout(std::time::Duration::from_secs(20));
+    if let Some(proxy) = proxy.map(str::trim).filter(|address| !address.is_empty()) {
+        let invalid = "网络代理地址无效";
+        let url = reqwest::Url::parse(proxy).map_err(|_| invalid)?;
+        if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !matches!(url.path(), "" | "/")
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(invalid.into());
+        }
+        builder = builder.proxy(reqwest::Proxy::all(url).map_err(|_| invalid)?);
+    }
+    builder.build().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn test_network_proxy(proxy: Option<String>) -> Reply<()> {
+    let response = client(proxy.as_deref())?
+        .get(format!("{API}/rate_limit"))
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("GitHub 返回 HTTP {}", response.status()))
+    }
 }
 
 fn repo_url(repository: &str) -> Reply<String> {
@@ -71,36 +100,64 @@ pub struct SyncRepository {
 }
 
 #[tauri::command]
-pub async fn github_sync_repository(token: String, existing: Option<String>) -> Reply<SyncRepository> {
-    let client = client()?;
+pub async fn github_sync_repository(
+    token: String,
+    existing: Option<String>,
+    proxy: Option<String>,
+) -> Reply<SyncRepository> {
+    let client = client(proxy.as_deref())?;
     let user = json_response(
-        client.get(format!("{API}/user")).bearer_auth(&token).send().await
+        client
+            .get(format!("{API}/user"))
+            .bearer_auth(&token)
+            .send()
+            .await
             .map_err(|error| error.to_string())?,
-    ).await?;
+    )
+    .await?;
     let login = user["login"].as_str().ok_or("无法识别 GitHub 账号")?;
     if let Some(repository) = existing.filter(|name| {
-        name.split_once('/').is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(login))
+        name.split_once('/')
+            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(login))
     }) {
-        if private_repository(&client, &repository, &token).await.is_ok() {
-            return Ok(SyncRepository { login: login.to_owned(), repository });
+        if private_repository(&client, &repository, &token)
+            .await
+            .is_ok()
+        {
+            return Ok(SyncRepository {
+                login: login.to_owned(),
+                repository,
+            });
         }
     }
     let repository = format!("{login}/{SYNC_REPO}");
     let url = repo_url(&repository)?;
-    let current = client.get(url).bearer_auth(&token).send().await
+    let current = client
+        .get(url)
+        .bearer_auth(&token)
+        .send()
+        .await
         .map_err(|error| error.to_string())?;
     let repo = if current.status() == StatusCode::NOT_FOUND {
-        let created = client.post(format!("{API}/user/repos")).bearer_auth(&token)
+        let created = client
+            .post(format!("{API}/user/repos"))
+            .bearer_auth(&token)
             .json(&json!({
                 "name": SYNC_REPO,
                 "description": "Encrypted Kavro configuration",
                 "private": true,
                 "auto_init": true
             }))
-            .send().await.map_err(|error| error.to_string())?;
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
         if created.status() == StatusCode::UNPROCESSABLE_ENTITY {
             // Another signed-in Kavro instance may have just created the repository.
-            let existing = client.get(repo_url(&repository)?).bearer_auth(&token).send().await
+            let existing = client
+                .get(repo_url(&repository)?)
+                .bearer_auth(&token)
+                .send()
+                .await
                 .map_err(|error| error.to_string())?;
             if existing.status() == StatusCode::NOT_FOUND {
                 return Err("无法创建 kavro-sync，请确认账号允许创建私有仓库".into());
@@ -112,15 +169,21 @@ pub async fn github_sync_repository(token: String, existing: Option<String>) -> 
     } else {
         json_response(current).await?
     };
-    if repo["private"] != true || repo["visibility"] == "internal"
-        || !repo["full_name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&repository))
+    if repo["private"] != true
+        || repo["visibility"] == "internal"
+        || !repo["full_name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&repository))
     {
         return Err("现有 kavro-sync 仓库必须属于当前账号且设为私有".into());
     }
     if repo["permissions"]["push"] == false {
         return Err("当前账号没有写入 kavro-sync 的权限".into());
     }
-    Ok(SyncRepository { login: login.to_owned(), repository })
+    Ok(SyncRepository {
+        login: login.to_owned(),
+        repository,
+    })
 }
 
 #[derive(Serialize)]
@@ -131,8 +194,12 @@ pub struct Snapshot {
 }
 
 #[tauri::command]
-pub async fn github_read(repository: String, token: String) -> Reply<Option<Snapshot>> {
-    let client = client()?;
+pub async fn github_read(
+    repository: String,
+    token: String,
+    proxy: Option<String>,
+) -> Reply<Option<Snapshot>> {
+    let client = client(proxy.as_deref())?;
     let url = private_repository(&client, &repository, &token).await?;
     let response = client
         .get(url)
@@ -162,11 +229,12 @@ pub async fn github_write(
     token: String,
     content: String,
     sha: Option<String>,
+    proxy: Option<String>,
 ) -> Reply<()> {
     if content.len() > MAX_FILE * 4 / 3 + 8 {
         return Err("加密后的同步文件超过 720 KiB".into());
     }
-    let client = client()?;
+    let client = client(proxy.as_deref())?;
     let url = private_repository(&client, &repository, &token).await?;
     let mut data = json!({ "message": "Sync encrypted Kavro settings", "content": content });
     if let Some(sha) = sha {
@@ -197,8 +265,8 @@ pub struct DeviceCode {
 }
 
 #[tauri::command]
-pub async fn github_device_start() -> Reply<DeviceCode> {
-    let response = client()?
+pub async fn github_device_start(proxy: Option<String>) -> Reply<DeviceCode> {
+    let response = client(proxy.as_deref())?
         .post("https://github.com/login/device/code")
         .header("Accept", "application/json")
         .form(&[("client_id", OAUTH_CLIENT_ID), ("scope", "repo")])
@@ -214,8 +282,8 @@ pub async fn github_device_start() -> Reply<DeviceCode> {
 }
 
 #[tauri::command]
-pub async fn github_device_poll(device_code: String) -> Reply<Value> {
-    let response = client()?
+pub async fn github_device_poll(device_code: String, proxy: Option<String>) -> Reply<Value> {
+    let response = client(proxy.as_deref())?
         .post("https://github.com/login/oauth/access_token")
         .header("Accept", "application/json")
         .form(&[

@@ -286,7 +286,7 @@ export function Docker({ session, compact, compactHeader, tools, openContainer, 
       </>}
       <div className="panel-actions">
         {tools}
-        {images && session && <button className="pill" disabled={acting} onClick={() => void action("prune", "清理悬空镜像")}>清理悬空镜像</button>}
+        {images && session && <button className="pill" disabled={acting} onClick={() => void action("prune", "清理 dangling 镜像")}>清理 dangling 镜像</button>}
         <button className="icon" aria-label="刷新 Docker 列表" title="刷新 Docker 列表" disabled={!session} onClick={() => setRevision((value) => value + 1)}><RefreshCw size={15} className={pending && session ? "spin" : ""} /></button>
       </div>
     </header>

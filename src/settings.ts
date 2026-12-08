@@ -64,6 +64,8 @@ export function portableSnapshot(snapshot: Record<string, unknown>) {
     const value = JSON.parse(JSON.stringify(preferences));
     delete value.hotkeys;
     delete value.hotkeyPlatform;
+    delete value.windowPreset;
+    delete value.networkProxy;
     if (value.terminal) {
       delete value.terminal.logDirectory;
       delete value.terminal.logEnabled;
@@ -89,6 +91,8 @@ export function withDevicePreferences(snapshot: Record<string, unknown>, previou
   const portable = portableSnapshot(snapshot);
   type LocalPreferences = {
     hotkeys?: unknown;
+    windowPreset?: unknown;
+    networkProxy?: unknown;
     hotkeyPlatform?: unknown;
     terminal?: { logDirectory?: string; logEnabled?: boolean; middleClick?: string };
     sftp?: { localPath?: string };
@@ -99,6 +103,8 @@ export function withDevicePreferences(snapshot: Record<string, unknown>, previou
     portable["kavro-preferences"] = {
       ...incoming,
       hotkeys: active.hotkeys,
+      windowPreset: active.windowPreset,
+      networkProxy: active.networkProxy,
       hotkeyPlatform: active.hotkeyPlatform,
       terminal: { ...incoming?.terminal, logDirectory: active.terminal?.logDirectory,
         logEnabled: active.terminal?.logEnabled, middleClick: active.terminal?.middleClick },

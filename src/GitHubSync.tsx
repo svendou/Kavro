@@ -49,7 +49,7 @@ function SecretField({ label, value, placeholder, disabled, change, hint }: {
   </div>;
 }
 
-export function GitHubSync() {
+export function GitHubSync({ proxy }: { proxy: string }) {
   const [repository, setRepository] = useState(readTarget);
   const [token, setToken] = useState(sessionToken);
   const [saved, setSaved] = useState(false);
@@ -65,6 +65,7 @@ export function GitHubSync() {
   }, []);
   const [loginName, setLoginName] = useState(sessionLogin);
   const [password, setPassword] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
   const [method, setMethod] = useState<"token" | "device">("device");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -92,7 +93,7 @@ export function GitHubSync() {
     setBusy(true);
     report("正在准备私有同步仓库…");
     try {
-      const target = await request<SyncRepository>("github_sync_repository", { token: access, existing: existing || null });
+      const target = await request<SyncRepository>("github_sync_repository", { token: access, existing: existing || null, proxy });
       sessionLogin = target.login;
       setLoginName(target.login);
       setRepository(target.repository);
@@ -114,7 +115,7 @@ export function GitHubSync() {
     setBusy(true);
     report("正在获取 GitHub 设备码…");
     try {
-      setDevice(await request<DeviceCode>("github_device_start"));
+      setDevice(await request<DeviceCode>("github_device_start", { proxy }));
       report("等待 GitHub 授权");
     } catch (error) { report(message(error), true); }
     finally { setBusy(false); inFlight.current = false; }
@@ -144,7 +145,7 @@ export function GitHubSync() {
       if (Date.now() >= expiry) { report("设备码已过期，请重新连接 GitHub", true); setDevice(undefined); return; }
       try {
         const result = await request<{ access_token?: string; error?: string }>("github_device_poll", {
-          deviceCode: device.device_code,
+          deviceCode: device.device_code, proxy,
         });
         if (!active) return;
         if (result.access_token) {
@@ -169,16 +170,16 @@ export function GitHubSync() {
     }
     timer = setTimeout(() => void poll(), seconds * 1000);
     return () => { active = false; clearTimeout(timer); };
-  }, [device]);
+  }, [device, proxy]);
 
   async function prepare(direction: "upload" | "download") {
-    if (inFlight.current) return;
+    if (!confirmed || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setPrepared(undefined);
     report("正在读取同步状态…");
     try {
-      const endpoint = { repository: repository.trim(), token: token.trim() };
+      const endpoint = { repository: repository.trim(), token: token.trim(), proxy };
       const remote = await request<RemoteSnapshot | null>("github_read", endpoint);
       const remoteData = remote ? await decryptSnapshot(remote.content, password) : undefined;
       if (direction === "download" && !remoteData) throw new Error("仓库中没有同步文件");
@@ -201,7 +202,7 @@ export function GitHubSync() {
         report("已恢复到本机");
       } else {
         const content = await encryptSnapshot(prepared.snapshot, password);
-        await request("github_write", { repository: repository.trim(), token: token.trim(), content, sha: prepared.sha });
+        await request("github_write", { repository: repository.trim(), token: token.trim(), content, sha: prepared.sha, proxy });
         report("已加密上传");
       }
     } catch (error) { report(message(error), true); }
@@ -209,7 +210,7 @@ export function GitHubSync() {
   }
 
   async function localBackup(save: boolean) {
-    if (inFlight.current) return;
+    if (!confirmed || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setPrepared(undefined);
@@ -237,7 +238,7 @@ export function GitHubSync() {
     <p className={failure ? "inline-error" : "muted"} role={failure ? "alert" : "status"}>{status}</p>
   </section>;
 
-  const enabled = Boolean(repository.trim() && token.trim() && password.length >= 12);
+  const enabled = Boolean(repository.trim() && token.trim() && confirmed);
   return <div className="sync-form">
     <h3>GitHub 同步</h3>
     {method === "device" && <div className="sync-method">
@@ -265,9 +266,22 @@ export function GitHubSync() {
         </div>
       </>}
     </details>
-    <SecretField key="passphrase" label="加密口令" value={password} disabled={busy} placeholder="至少 12 个字符"
-      change={(value) => { setPassword(value); setPrepared(undefined); }}
-      hint={password.length > 0 && password.length < 12 ? `还需输入 ${12 - password.length} 个字符` : undefined} />
+    <form className="sync-form" onSubmit={(event) => {
+      event.preventDefault();
+      if (busy || confirmed || password.length < 12) return;
+      setConfirmed(true);
+      report(token.trim() && repository.trim() ? "口令已确认，可上传或恢复加密配置" : "口令已确认，可操作本地加密备份");
+    }}>
+      <SecretField key="passphrase" label="加密口令" value={password} disabled={busy || confirmed}
+        placeholder="至少 12 个字符" change={setPassword} />
+      <div className="sync-method">
+        {confirmed
+          ? <button type="button" className="pill" disabled={busy} onClick={() => {
+            setConfirmed(false); setPrepared(undefined); report("");
+          }}>修改口令</button>
+          : <button type="submit" className="pill primary" disabled={busy || password.length < 12}>确认口令</button>}
+      </div>
+    </form>
     <p className="muted">在本机加密设置、SSH 主机和快捷指令。其他设备须使用同一口令。系统凭据库中的 SSH 密码与口令独立保存。</p>
     {prepared ? <div className="sync-confirm">
       <p>本机 · {snapshotCounts(JSON.parse(prepared.before))}</p>
@@ -283,8 +297,8 @@ export function GitHubSync() {
       <button type="button" className="pill primary" disabled={busy || !enabled} onClick={() => void prepare("upload")}>加密上传</button>
     </div>}
     {!prepared && <div className="sync-method">
-      <button type="button" className="pill" disabled={busy || password.length < 12} onClick={() => void localBackup(true)}>导出加密备份</button>
-      <button type="button" className="pill" disabled={busy || password.length < 12} onClick={() => void localBackup(false)}>导入加密备份</button>
+      <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(true)}>导出加密备份</button>
+      <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(false)}>导入加密备份</button>
     </div>}
     {status && <p role={failure ? "alert" : "status"} className={failure ? "inline-error" : "muted"}>{status}</p>}
   </div>;

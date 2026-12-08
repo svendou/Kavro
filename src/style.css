@@ -644,3 +644,6 @@ progress::-moz-progress-bar { background: var(--brand); }
 
 .moving-item, .moving-item * { user-select: none; cursor: grabbing; }
 .file-more { margin: 8px 12px; }
+
+.command-field-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.command-field-heading + textarea { width: 100%; }

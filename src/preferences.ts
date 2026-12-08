@@ -4,6 +4,23 @@ export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.p
 export const isLinux = typeof navigator !== "undefined" && /Linux/i.test(navigator.platform);
 export const preferenceKey = "kavro-preferences";
 
+export const windowPresets = [
+  "1920x1080", "1768x992", "1680x1050", "1600x1024", "1600x900", "1440x1080",
+  "1440x900", "1366x768", "1280x1024", "1280x960", "1280x800", "1280x768", "1024x640",
+] as const;
+export type WindowPreset = "" | typeof windowPresets[number];
+
+export function normalizeProxy(value: string) {
+  const text = value.trim();
+  if (!text) return "";
+  const invalid = "请输入 HTTP、HTTPS 或 SOCKS5 代理地址，例如 http://127.0.0.1:7890";
+  let url: URL;
+  try { url = new URL(text); } catch { throw new Error(invalid); }
+  if (!/^(?:https?|socks5h?):\/\//i.test(text) || !url.hostname || url.username || url.password
+    || (url.pathname && url.pathname !== "/") || url.search || url.hash) throw new Error(invalid);
+  return url.protocol + "//" + url.host;
+}
+
 export const appThemes = {
   dark: { name: "深色", swatches: ["#19191b", "#222225", "#8ce4dc"] },
   light: { name: "浅色", swatches: ["#f4f5f6", "#ffffff", "#11675e"] },
@@ -114,6 +131,8 @@ export type Preferences = {
   terminalFont: keyof typeof terminalFonts;
   uiFont: "jetbrains" | "system";
   size: number;
+  windowPreset: WindowPreset;
+  networkProxy: string;
   shortcutClick: "paste" | "execute";
   hotkeyPlatform: "macos" | "other";
   updatePolicy: "download" | "notify" | "off";
@@ -126,7 +145,7 @@ export type Preferences = {
 };
 export const defaults: Preferences = {
   appTheme: "dark", terminalPalette: "monokai", terminalFont: "jetbrains", uiFont: "system", size: 13,
-  shortcutClick: "paste",
+  shortcutClick: "paste", windowPreset: "", networkProxy: "",
   hotkeyPlatform: isMac ? "macos" : "other",
   updatePolicy: "download", wheelZoom: true, suggest: true,
   hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, defaultHotkey(key, chord)])) as Preferences["hotkeys"],
@@ -146,6 +165,9 @@ export function readPreferences(): Preferences {
     const value = JSON.parse(localStorage.getItem(preferenceKey) ?? "null") as (Partial<Preferences> & { theme?: keyof typeof palettes }) | null;
     if (!value) return defaults;
     const terminalPalette = value.terminalPalette ?? value.theme;
+    let networkProxy = "";
+    try { if (typeof value.networkProxy === "string") networkProxy = normalizeProxy(value.networkProxy); }
+    catch { /* An invalid stored address uses the default connection. */ }
     return {
       appTheme: value.appTheme && Object.hasOwn(appThemes, value.appTheme) ? value.appTheme : defaults.appTheme,
       terminalPalette: terminalPalette && Object.hasOwn(palettes, terminalPalette) ? terminalPalette : defaults.terminalPalette,
@@ -153,6 +175,8 @@ export function readPreferences(): Preferences {
       uiFont: value.uiFont === "jetbrains" ? "jetbrains" : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
       shortcutClick: value.shortcutClick === "execute" ? "execute" : defaults.shortcutClick,
+      windowPreset: windowPresets.find((preset) => preset === value.windowPreset) ?? "",
+      networkProxy,
       hotkeyPlatform: defaults.hotkeyPlatform,
       updatePolicy: value.updatePolicy === "notify" || value.updatePolicy === "off" ? value.updatePolicy : defaults.updatePolicy,
       wheelZoom: value.wheelZoom !== false,

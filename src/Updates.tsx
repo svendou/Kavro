@@ -10,7 +10,7 @@ import notes from "../RELEASE_NOTES.md?raw";
 
 const releases = "https://github.com/svendou/Kavro/releases/latest";
 
-export function useUpdates(automatic: boolean, policy: "download" | "notify" | "off") {
+export function useUpdates(automatic: boolean, policy: "download" | "notify" | "off", proxy: string) {
   const [version, setVersion] = useState("");
   const [available, setAvailable] = useState<Update>();
   const [ready, setReady] = useState(false);
@@ -22,6 +22,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   const [progress, setProgress] = useState<{ received: number; total?: number }>();
   const busy = useRef(false);
   const resource = useRef<Update | undefined>(undefined);
+  const resourceProxy = useRef(proxy);
   const downloaded = useRef<Update | undefined>(undefined);
 
   async function download(next: Update) {
@@ -41,6 +42,10 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
 
   async function downloadAvailable() {
     if (!available || busy.current || ready) return;
+    if (resourceProxy.current !== proxy) {
+      await checkForUpdate(true, true);
+      return;
+    }
     busy.current = true;
     setPending(true);
     try { await download(available); }
@@ -48,13 +53,13 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
     finally { busy.current = false; setPending(false); setProgress(undefined); }
   }
 
-  async function checkForUpdate(manual = true) {
+  async function checkForUpdate(manual = true, downloadNow = false) {
     if (!hasDesktop || busy.current) return;
     busy.current = true;
     setPending(true);
     if (manual) setStatus("正在检查…");
     try {
-      const next = await check({ timeout: 15000 });
+      const next = await check({ timeout: 15000, proxy: proxy || undefined });
       if (next && downloaded.current && next.version === downloaded.current.version) {
         await next.close().catch(() => undefined);
         setStatus("更新已就绪");
@@ -63,6 +68,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
       await resource.current?.close().catch(() => undefined);
       downloaded.current = undefined;
       resource.current = next ?? undefined;
+      resourceProxy.current = proxy;
       setAvailable(next ?? undefined);
       setInstaller(undefined);
       setReady(false);
@@ -82,7 +88,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
           } else {
             setStatus("请在发布页选择对应安装包。");
           }
-        } else if (policy === "download") await download(next);
+        } else if (downloadNow || policy === "download") await download(next);
         else setStatus("有新版本可下载");
       }
     } catch (error) {
@@ -102,7 +108,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
     const first = setTimeout(() => void checkForUpdate(false), 3000);
     const repeat = setInterval(() => void checkForUpdate(false), 4 * 60 * 60 * 1000);
     return () => { clearTimeout(first); clearInterval(repeat); };
-  }, [automatic, policy]);
+  }, [automatic, policy, proxy]);
 
   async function install() {
     const next = downloaded.current;

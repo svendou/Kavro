@@ -329,10 +329,22 @@ function App() {
   const [folderError, setFolderError] = useState("");
   const [inspector, setInspector] = useState<"containers" | "commands">("containers");
   const [leftPane, setLeftPane] = useState<"assets" | "commands">("assets");
+  const [commandRailMenu, setCommandRailMenu] = useState<{ x: number; y: number }>();
+  const [createCommandItem, setCreateCommandItem] = useState<"command" | "folder">();
+  const clearCommandRequest = useCallback(() => setCreateCommandItem(undefined), []);
   const workspaceView = dock === "full" ? "files" : page === "docker" ? "docker" : leftPane === "commands" ? "commands" : "terminal";
   const showLeftPane = workspaceView === "commands" || showAssets;
   const home = !tabs.length && page === "terminal" && dock === "collapsed";
   const [preferences, setPreferences] = useState(readPreferences);
+  const previousWindowPreset = useRef<Preferences["windowPreset"]>("");
+  useEffect(() => {
+    const preset = preferences.windowPreset;
+    if (!desktopWindow || (!preset && !previousWindowPreset.current)) return;
+    previousWindowPreset.current = preset;
+    void request("apply_window_preset", { preset }).catch((error) => {
+      window.dispatchEvent(new CustomEvent("kavro-config-error", { detail: message(error) }));
+    });
+  }, [preferences.windowPreset]);
   const [settingsOpen, setSettingsOpen] = useState<false | "theme" | "sync">(false);
   const [logs, setLogs] = useState<LogTarget>();
   const [output, setOutput] = useState<{ title: string; content: string }>();
@@ -401,7 +413,7 @@ function App() {
     window.addEventListener("kavro-config-error", configError);
     return () => { clearTimeout(noticeTimer.current); window.removeEventListener("kavro-config-error", configError); };
   }, [notify]);
-  const updates = useUpdates(desktopWindow?.label === "main", preferences.updatePolicy);
+  const updates = useUpdates(desktopWindow?.label === "main", preferences.updatePolicy, preferences.networkProxy);
   const prompts = useRef<Prompt[]>([]);
   const enqueue = useCallback((item: Prompt) => {
     prompts.current.push(item);
@@ -873,7 +885,14 @@ function App() {
         }}><PanelLeft size={18} /></IconButton>
           <IconButton label="快捷指令库" variant="sidebar" active={workspaceView === "commands"} onClick={() => {
             if (workspaceView === "commands") setLeftPane("assets"); else showCommands();
+          }} onContextMenu={(event) => {
+            event.preventDefault();
+            setCommandRailMenu({ x: event.clientX, y: event.clientY });
           }}><Zap size={19} /></IconButton>
+          <ActionMenu label="快捷指令库操作" contextOnly context={commandRailMenu} items={[
+            { label: "新建快捷指令", action: () => { showCommands(); setCreateCommandItem("command"); } },
+            { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
+          ]} />
           <div className="rail-divider" aria-hidden="true" />
           <IconButton label="终端工作台" active={workspaceView === "terminal"} onClick={() => navigate("terminal")}><SquareTerminal size={20} /></IconButton>
           <IconButton label="Xftp 文件传输" active={workspaceView === "files"} onClick={() => navigate("files")}><FolderOpen size={20} /></IconButton>
@@ -887,7 +906,8 @@ function App() {
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
         {workspaceView === "commands" && <QuickCommands clickAction={preferences.shortcutClick} connected={Boolean(session)}
-          insert={insertCommand} collapse={() => setLeftPane("assets")} />}
+          insert={insertCommand} collapse={() => setLeftPane("assets")}
+          create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={tab?.host.id} connected={connected} onPick={pickHost} edit={setHostDialog}
           isOpen={(host) => tabs.some((entry) => entry.host.id === host.id && !entry.container)}
           newSession={(host) => activate(sshTab(host))} newWindow={openWindow}

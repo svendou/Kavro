@@ -1,8 +1,8 @@
 import { useEffect, useId, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Copy } from "lucide-react";
-import { appThemes, defaults, isMac, keyChord, palettes, shortcutLabel, shortcuts, terminalFonts } from "./preferences";
-import type { Preferences, Shortcut } from "./preferences";
+import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, windowPresets } from "./preferences";
+import type { Preferences, Shortcut, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
 import { message, request } from "./data";
@@ -55,7 +55,7 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
     setCapture(undefined);
     setError("");
   };
-  const sections = [["theme", "外观与字体"], ["ssh", "SSH 连接"], ["terminal", "终端"], ["sftp", "SFTP"], ["keys", "快捷键"], ["sync", "GitHub 同步"], ["config", "配置文件"]];
+  const sections = [["theme", "外观与字体"], ["ssh", "SSH 连接"], ["terminal", "终端"], ["sftp", "SFTP"], ["keys", "快捷键"], ["network", "网络"], ["sync", "GitHub 同步"], ["config", "配置文件"]];
 
   return <Modal title="设置" dismiss={close} dismissOnBackdrop={!moving}>
     <div className="settings-layout">
@@ -113,6 +113,9 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
         </>}
         {page === "terminal" && <>
           <h3>终端</h3>
+          <div className="settings-field"><span>终端窗口大小</span><SelectField label="终端窗口大小" value={value.windowPreset}
+            change={(windowPreset) => update({ ...value, windowPreset: windowPreset as WindowPreset })}
+            options={[{ value: "", label: "默认大小" }, ...windowPresets.map((preset) => ({ value: preset, label: preset.replace("x", " × ") }))]} /></div>
           <div className="settings-options">
             <label className="checkbox"><input type="checkbox" checked={value.wheelZoom}
               onChange={(event) => update({ ...value, wheelZoom: event.target.checked })} />{isMac ? "⌘" : "Ctrl"} + 滚轮缩放</label>
@@ -208,7 +211,9 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
           {error && <p className="inline-error" role="alert">{error}</p>}
           <button type="button" className="pill" onClick={() => update({ ...value, hotkeys: defaults.hotkeys })}>恢复默认快捷键</button>
         </>}
-        {page === "sync" && <GitHubSync />}
+        {page === "network" && <NetworkSettings value={value.networkProxy}
+          save={(networkProxy) => update({ ...value, networkProxy })} />}
+        {page === "sync" && <GitHubSync proxy={value.networkProxy} />}
         {page === "config" && <>
           <h3>软件更新</h3>
           <div className="settings-field"><span>更新策略</span><SelectField label="更新策略" value={value.updatePolicy}
@@ -237,6 +242,44 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
       </section>
     </div>
   </Modal>;
+}
+
+function NetworkSettings({ value, save }: { value: string; save: (proxy: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [testing, setTesting] = useState(false);
+
+  async function apply(test: boolean) {
+    setError("");
+    setStatus("");
+    try {
+      const proxy = normalizeProxy(draft);
+      if (test) {
+        setTesting(true);
+        await request("test_network_proxy", { proxy });
+        setStatus("已连通 GitHub");
+      } else {
+        setDraft(proxy);
+        save(proxy);
+        setStatus("代理设置已应用");
+      }
+    } catch (failure) { setError(message(failure)); }
+    finally { setTesting(false); }
+  }
+
+  return <form className="sync-form" onSubmit={(event) => { event.preventDefault(); void apply(false); }}>
+    <h3>网络代理</h3>
+    <label>代理地址<input value={draft} onChange={(event) => { setDraft(event.target.value); setStatus(""); setError(""); }}
+      placeholder="http://127.0.0.1:7890" autoComplete="off" spellCheck={false} disabled={testing} /></label>
+    <p className="muted">支持 HTTP、HTTPS 和 SOCKS5。应用内的 GitHub 登录、同步和更新会使用这个代理。留空恢复默认连接。</p>
+    <div className="sync-method">
+      <button type="button" className="pill" disabled={testing} onClick={() => void apply(true)}>{testing ? "测试中…" : "测试连接"}</button>
+      <button type="submit" className="pill primary" disabled={testing}>保存代理</button>
+    </div>
+    {status && <p className="muted" role="status">{status}</p>}
+    {error && <p className="inline-error" role="alert">{error}</p>}
+  </form>;
 }
 
 function DirectoryField({ label, value, defaultPath, change }: {

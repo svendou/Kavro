@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
-import { ChevronDown, ChevronRight, FolderPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent, MouseEvent, ReactNode } from "react";
+import { ChevronDown, ChevronRight, FolderPlus, ListPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
 import { id, moveItem } from "./data";
 import { updateConfig } from "./settings";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, Modal, moveByPointer, SelectField } from "./ui";
@@ -26,8 +26,9 @@ export function shortcutSuggestions() {
 }
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary, header, clickAction }: {
+export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary, header, clickAction, create, onCreateHandled }: {
   connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
+  create?: "command" | "folder"; onCreateHandled?: () => void;
 }) {
   const [commands, setCommands] = useState(() => readItems<Command>(commandPrefix).filter((cmd) => typeof cmd.text === "string"));
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
@@ -35,6 +36,8 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Command>();
+  const commandText = useRef<HTMLTextAreaElement>(null);
+  const [context, setContext] = useState<{ kind: "list" | "folder" | "command"; id?: string; x: number; y: number }>();
   const [editingFolder, setEditingFolder] = useState("");
   const [folderEdit, setFolderEdit] = useState<Folder>();
   const [remove, setRemove] = useState<{ command?: Command; folder?: Folder }>();
@@ -61,6 +64,39 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     setError("");
     setFolderEdit(folder ?? { id: id(), name: "" });
   }
+  useEffect(() => {
+    if (!create) return;
+    if (create === "folder") editFolder();
+    else edit();
+    onCreateHandled?.();
+  }, [create, onCreateHandled]);
+
+  function showContext(event: MouseEvent<HTMLElement>, kind: NonNullable<typeof context>["kind"], id?: string) {
+    if (event.target instanceof Element && event.target.closest("dialog, input, textarea")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setContext({ kind, id, x: event.clientX, y: event.clientY });
+  }
+
+  function insertParameter() {
+    const text = commandText.current;
+    if (!text) return;
+    const { selectionStart: start, selectionEnd: end, value } = text;
+    const selection = value.slice(start, end);
+    const validName = /^[\p{L}_][\p{L}\p{N}_-]{0,39}$/u.test(selection);
+    const name = validName ? selection : "参数名";
+    const insertion = "{{" + name + "}}";
+    const replaceEnd = validName ? end : start;
+    if (value.length - (replaceEnd - start) + insertion.length > text.maxLength) {
+      setError("命令最多可输入 " + text.maxLength + " 个字符");
+      return;
+    }
+    setError("");
+    text.setRangeText(insertion, start, replaceEnd, "end");
+    text.focus();
+    text.setSelectionRange(start + 2, start + 2 + name.length);
+  }
+
   function store(command: Command) {
     updateConfig({ [commandPrefix + command.id]: command });
     announce();
@@ -102,6 +138,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     }
     try { commandParameters(text); } catch (failure) { setError(String(failure)); return; }
     store({ ...editing, name, text, folder, favorite: data.has("favorite") });
+    if (folder) setCollapsed((value) => ({ ...value, [folder]: false }));
     setEditing(undefined);
   }
   function saveFolder(event: FormEvent<HTMLFormElement>) {
@@ -147,6 +184,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     const count = commandParameters(command.text).length;
     const dragType = favorites ? favoriteDragType : commandDragType;
     return <div key={command.id} className="command-row"
+      onContextMenu={(event) => showContext(event, "command", command.id)}
       {...folderDrop(dragType, (id) => favorites ? reorderFavorites(id, command.id) : moveCommand(id, command.folder, command.id))}>
       <button type="button" className="command-open"
         {...moveByPointer(dragType, command.id, !favorites && command.folder ? setShowRootDrop : undefined)} onClick={() => open(command)} title={command.name}>
@@ -157,7 +195,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
         onClick={() => open(command, clickAction !== "execute")}><Play size={13} /></IconButton>}
       <IconButton label={command.favorite ? "取消收藏" : "收藏"} active={!!command.favorite}
         onClick={() => store({ ...command, favorite: !command.favorite })}><Star size={15} fill={command.favorite ? "currentColor" : "none"} /></IconButton>
-      <ActionMenu label={command.name + " 操作"} items={[
+      <ActionMenu label={command.name + " 操作"} context={context?.kind === "command" && context.id === command.id ? context : undefined} items={[
         { label: "编辑", action: () => edit(command) },
         { label: "预览", action: () => { setError(""); setParameters(command); } },
         { label: "删除", danger: true, action: () => setRemove({ command }) },
@@ -176,7 +214,9 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     try { parameterNames = commandParameters(parameters.text); } catch { /* Show the validation error in the dialog. */ }
   }
 
-  return <section className={favorites ? "favorite-commands" : "island assets command-library"} aria-label={favorites ? "收藏的快捷指令" : "快捷指令"}>
+  return <section className={favorites ? "favorite-commands" : "island assets command-library"}
+    aria-label={favorites ? "收藏的快捷指令" : "快捷指令"}
+    onContextMenu={(event) => { if (!favorites) showContext(event, "list"); }}>
     {favorites && <header className="docker-tabs docker-toolbar">
       {header}
       <div className="panel-actions">
@@ -194,7 +234,11 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     {!favorites && !empty && <div className="asset-filter"><Search size={15} />
       <input type="search" aria-label="搜索快捷指令" placeholder="搜索名称或命令" value={filter} onChange={(event) => setFilter(event.target.value)} />
     </div>}
-    <div className={"command-list" + (empty ? " is-empty" : "")}>
+    <div className={"command-list" + (empty ? " is-empty" : "")} onContextMenu={(event) => showContext(event, "list")}>
+      <ActionMenu label="快捷指令操作" contextOnly context={context?.kind === "list" ? context : undefined} items={[
+        { label: "新建快捷指令", action: () => edit() },
+        ...(!favorites ? [{ label: "新建文件夹", action: () => editFolder() }] : []),
+      ]} />
       {favorites ? <>
         {favoriteItems.map((command) => row(command))}
         {empty && <EmptyCard icon={<Star size={18} />} title="暂无收藏指令"
@@ -205,14 +249,15 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
       </> : <>
         {showRootDrop && <div className="command-root" {...folderDrop(commandDragType, moveCommand)}><FolderIcon />拖到此处移回根目录</div>}
         {visibleFolders.map((folder) => <section className="command-group" key={folder.id}>
-          <div className="asset-folder" {...folderDrop(commandDragType, (id) => moveCommand(id, folder.id))}>
+          <div className="asset-folder" onContextMenu={(event) => showContext(event, "folder", folder.id)}
+            {...folderDrop(commandDragType, (id) => moveCommand(id, folder.id))}>
             <button className="group-row" type="button" aria-expanded={Boolean(query) || !collapsed[folder.id]}
               onClick={() => setCollapsed((state) => ({ ...state, [folder.id]: !state[folder.id] }))}>
               {!query && collapsed[folder.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <FolderIcon /><span className="group-name">{folder.name}</span>
             </button>
-            <ActionMenu label={folder.name + " 操作"} items={[
-              { label: "在此添加指令", action: () => edit(undefined, folder.id) },
+            <ActionMenu label={folder.name + " 操作"} context={context?.kind === "folder" && context.id === folder.id ? context : undefined} items={[
+              { label: "在此新建快捷指令", action: () => edit(undefined, folder.id) },
               { label: "重命名文件夹", action: () => editFolder(folder) },
               { label: "删除文件夹", danger: true, action: () => setRemove({ folder }) },
             ]} />
@@ -235,8 +280,15 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
           <label>名称<input name="name" data-modal-focus required maxLength={80} defaultValue={editing.name} placeholder="例如 查看容器日志" /></label>
           <div className="quick-field"><span>文件夹</span><SelectField label="文件夹" value={editingFolder} change={setEditingFolder}
             options={[{ value: "", label: "根目录" }, ...folders.map(({ id, name }) => ({ value: id, label: name }))]} /></div>
-          <label>命令或 Bash 脚本<textarea name="text" rows={5} required maxLength={32000} defaultValue={editing.text}
-            placeholder="docker logs --tail 200 {{容器名}}" /></label>
+          <div className="quick-field">
+            <div className="command-field-heading">
+              <label htmlFor="shortcut-command-text">命令或 Bash 脚本</label>
+              <button type="button" className="pill" onMouseDown={(event) => event.preventDefault()}
+                onClick={insertParameter}><ListPlus size={14} />插入参数</button>
+            </div>
+            <textarea ref={commandText} id="shortcut-command-text" name="text" rows={5} required maxLength={32000}
+              defaultValue={editing.text} placeholder="docker logs --tail 200 {{容器名}}" />
+          </div>
           <p className="parameter-hint">输入 <code>{"{{参数名}}"}</code>，使用指令时填写参数。</p>
           <label className="checkbox"><input type="checkbox" name="favorite" defaultChecked={editing.favorite} />收藏</label>
           {error && <p role="alert" className="inline-error">{error}</p>}

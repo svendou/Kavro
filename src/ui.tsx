@@ -1,13 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import type { MouseEventHandler, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react";
 
-export function IconButton({ label, children, onClick, disabled, active, variant }: {
-  label: string; children: ReactNode; onClick: () => void; disabled?: boolean; active?: boolean; variant?: "sidebar";
+export function IconButton({ label, children, onClick, onContextMenu, disabled, active, variant }: {
+  label: string; children: ReactNode; onClick: () => void; onContextMenu?: MouseEventHandler<HTMLButtonElement>; disabled?: boolean; active?: boolean; variant?: "sidebar";
 }) {
   return <button className={"icon" + (variant === "sidebar" ? " sidebar-toggle" : "") + (active ? " selected" : "")} type="button" title={label}
-    aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick}>{children}</button>;
+    aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick} onContextMenu={onContextMenu}>{children}</button>;
 }
 
 export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop }: {

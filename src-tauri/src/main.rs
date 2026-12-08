@@ -147,6 +147,59 @@ enum TerminalEvent {
 }
 
 #[tauri::command]
+async fn apply_window_preset(window: WebviewWindow, preset: String) -> Reply<()> {
+    let size = if preset.is_empty() {
+        if window.label() == "main" {
+            (1440, 860)
+        } else {
+            (1280, 800)
+        }
+    } else {
+        let (width, height) = preset.split_once('x').ok_or("无效的窗口尺寸")?;
+        let width = width.parse::<u32>().map_err(|_| "无效的窗口宽度")?;
+        let height = height.parse::<u32>().map_err(|_| "无效的窗口高度")?;
+        if !(820..=4096).contains(&width) || !(570..=2160).contains(&height) {
+            return Err("窗口尺寸超出范围".into());
+        }
+        (width, height)
+    };
+    if window.is_fullscreen().map_err(|error| error.to_string())? {
+        return Err("已保存窗口尺寸，退出全屏后可在下次打开窗口时应用".into());
+    }
+    if window.is_maximized().map_err(|error| error.to_string())? {
+        window.unmaximize().map_err(|error| error.to_string())?;
+    }
+    let mut width = f64::from(size.0);
+    let mut height = f64::from(size.1);
+    if let Some(monitor) = window
+        .current_monitor()
+        .map_err(|error| error.to_string())?
+    {
+        let decorations = window.outer_size().ok().zip(window.inner_size().ok());
+        let (frame_width, frame_height) = decorations.map_or((0, 0), |(outer, inner)| {
+            (
+                outer.width.saturating_sub(inner.width),
+                outer.height.saturating_sub(inner.height),
+            )
+        });
+        let area = monitor.work_area().size;
+        let scale = monitor.scale_factor();
+        width = width
+            .min((f64::from(area.width.saturating_sub(frame_width)) / scale).floor())
+            .max(820.0);
+        height = height
+            .min((f64::from(area.height.saturating_sub(frame_height)) / scale).floor())
+            .max(570.0);
+    }
+    window
+        .set_size(tauri::LogicalSize::new(width, height))
+        .map_err(|error| error.to_string())?;
+    // Some Wayland compositors choose the window position themselves.
+    let _ = window.center();
+    Ok(())
+}
+
+#[tauri::command]
 async fn open_host_window(
     profile: String,
     app: AppHandle,
@@ -770,6 +823,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             open_host_window,
+            apply_window_preset,
             update_mac_shortcuts,
             settings::load_config,
             settings::patch_config,
@@ -781,6 +835,7 @@ fn main() {
             github::github_read,
             github::github_saved_token,
             github::github_sync_repository,
+            github::test_network_proxy,
             github::github_write,
             github::github_device_start,
             github::github_device_poll,
