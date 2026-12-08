@@ -11,6 +11,9 @@ export type Host = {
   username: string;
   group: string;
   order?: number;
+  createdAt?: string;
+  expiresAt?: string;
+  note?: string;
   keyFile?: string;
   agent?: boolean;
   fingerprint?: string;
@@ -18,11 +21,11 @@ export type Host = {
 
 export type Auth = { secret: string; remember: boolean };
 export type Connection = Host & Partial<Auth> & { previousFingerprint?: string };
-export type Pane = { id: string; source?: string; waitingForSource?: boolean; container?: string; host?: Connection };
+export type Pane = { id: string; source?: string; waitingForSource?: boolean; container?: string; host?: Connection; local?: boolean };
 export type WorkspaceTab = {
   id: string;
   name: string;
-  host: Host;
+  host?: Host;
   panes: Pane[];
   tree: Split;
   focusedPaneId: string;
@@ -44,6 +47,7 @@ export const request = invoke;
 export const hasDesktop = "__TAURI_INTERNALS__" in window;
 
 export const hostPrefix = "kavro-host:";
+export const hostDragType = "application/x-kavro-profile";
 export const rootGroup = "根目录";
 export const groupPrefix = "kavro-group:";
 export function readHosts(): Host[] {

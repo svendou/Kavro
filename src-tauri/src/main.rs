@@ -4,11 +4,15 @@ mod credentials;
 mod docker;
 mod files;
 mod github;
+mod latency;
+mod local_terminal;
 mod logs;
 mod settings;
 mod ssh;
 mod ssh_config;
 mod terminal;
+#[cfg(target_os = "windows")]
+mod window_chrome;
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -323,12 +327,19 @@ async fn open_host_window(
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true);
-    let result = builder.build();
-    if let Err(error) = result {
-        state.0.lock().unwrap().windows.remove(&label);
-        return Err(error.to_string());
+    match builder.build() {
+        Ok(_window) => {
+            #[cfg(target_os = "windows")]
+            if let Ok(handle) = _window.hwnd() {
+                window_chrome::round_corners(handle.0, true, _window.scale_factor().unwrap_or(1.0));
+            }
+            Ok(())
+        }
+        Err(error) => {
+            state.0.lock().unwrap().windows.remove(&label);
+            Err(error.to_string())
+        }
     }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -874,6 +885,7 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Workspace::default())
+        .manage(local_terminal::LocalTerminals::default())
         .manage(settings::Config::default())
         .manage(logs::Streams::default())
         .manage(Transfers::default())
@@ -885,6 +897,9 @@ fn main() {
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
                 window.set_decorations(false)?;
+                if let Ok(handle) = window.hwnd() {
+                    window_chrome::round_corners(handle.0, true, window.scale_factor().unwrap_or(1.0));
+                }
             }
             app.state::<Workspace>()
                 .0
@@ -895,6 +910,13 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "windows")]
+            if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+                if let Ok(handle) = window.hwnd() {
+                    let rounded = !window.is_maximized().unwrap_or(false) && !window.is_fullscreen().unwrap_or(false);
+                    window_chrome::round_corners(handle.0, rounded, window.scale_factor().unwrap_or(1.0));
+                }
+            }
             if matches!(event, WindowEvent::Destroyed) {
                 let state = window.state::<Workspace>();
                 let mut sessions = state.0.lock().unwrap();
@@ -902,6 +924,7 @@ fn main() {
                 sessions
                     .entries
                     .retain(|_, session| session.window != window.label());
+                window.state::<local_terminal::LocalTerminals>().close_window(window.label());
                 window.state::<logs::Streams>().close_window(window.label());
                 window.state::<DirectoryReads>().0.lock().unwrap().retain(|(label, _), cancel| {
                     if label != window.label() { return true; }
@@ -948,6 +971,11 @@ fn main() {
             has_ssh_credential,
             save_ssh_credential,
             test_ssh,
+            latency::measure_ssh_latency,
+            local_terminal::open_local_terminal,
+            local_terminal::local_terminal_input,
+            local_terminal::local_terminal_resize,
+            local_terminal::close_local_terminal,
             open_ssh,
             forget_ssh_credential,
             split_ssh,

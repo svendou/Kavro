@@ -320,6 +320,9 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       }
       return true;
     });
+    const inputCommand = pane.local ? "local_terminal_input" : "terminal_input";
+    const resizeCommand = pane.local ? "local_terminal_resize" : "terminal_resize";
+    const closeCommand = pane.local ? "close_local_terminal" : "close_terminal";
     let transmitting = false;
     let queuedInput = "";
     async function flushInput() {
@@ -328,7 +331,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         while (mounted && !ended && queuedInput) {
           const data = queuedInput;
           queuedInput = "";
-          await request("terminal_input", { id: pane.id, data });
+          await request(inputCommand, { id: pane.id, data });
         }
       } catch (error) {
         queuedInput = "";
@@ -380,7 +383,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         while (mounted && !ended && nextSize) {
           const size = nextSize;
           nextSize = undefined;
-          await request("terminal_resize", { id: pane.id, ...size });
+          await request(resizeCommand, { id: pane.id, ...size });
         }
       } catch { nextSize = undefined; }
       finally { resizePending = false; }
@@ -411,7 +414,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           setPrediction(undefined);
           terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
           onStatus(pane.id, false);
-          void request("close_terminal", { id: pane.id });
+          void request(closeCommand, { id: pane.id });
         }
       };
       return events;
@@ -434,7 +437,9 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         plainLogs: options.terminal.plainLogs,
       };
       try {
-        if (pane.host) {
+        if (pane.local) {
+          await request("open_local_terminal", { id: pane.id, cols: terminal.cols, rows: terminal.rows, events: terminalEvents() });
+        } else if (pane.host) {
           const host: Connection & { settings: Preferences["ssh"] } = { ...pane.host, settings: options.ssh };
           let response: OpenResult | undefined;
           while (mounted) {
@@ -470,7 +475,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         }
         opened = true;
         if (!mounted) {
-          void request("close_terminal", { id: pane.id });
+          void request(closeCommand, { id: pane.id });
           return;
         }
         sendResize(terminal.cols, terminal.rows);
@@ -503,7 +508,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       terminal.dispose();
       term.current = null;
       finder.current = null;
-      if (opened) void request("close_terminal", { id: pane.id });
+      if (opened) void request(closeCommand, { id: pane.id });
     };
   }, [pane, onPath, onStatus, trust, saveTrust, askCredential, notify]);
 
