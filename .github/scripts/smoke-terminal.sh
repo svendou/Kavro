@@ -55,7 +55,8 @@ xdotool key Tab Tab
 type_text "$password"
 xdotool key Tab Tab space Tab Tab Tab Return
 sleep 2
-xdotool key Tab Tab Return
+# From the dialog's close button, Tab passes the fingerprint details and Cancel.
+xdotool key Tab Tab Tab Return
 wait_for_output() {
   local expected="$1" file="$2"
   for _ in $(seq 1 35); do
