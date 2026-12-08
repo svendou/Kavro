@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode, RefObject } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, FileUp, FolderPlus, Github, Home, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, FileUp, FolderPlus, Github, Home, Import, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
 import { hasDesktop, hostDragType, request, rootGroup } from "./data";
 import type { Host } from "./data";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, moveByPointer } from "./ui";
@@ -16,7 +16,8 @@ export function useAssetLatency() {
   // Keep all latency requests at four concurrent connections, including single-host actions.
   const lanes = useRef(Array.from({ length: 4 }, () => Promise.resolve()));
   const nextLane = useRef(0);
-  async function measure(hosts: Host[]) {
+  const measured = useRef(new Set<string>());
+  const measure = useCallback(async (hosts: Host[]) => {
     const jobs = hosts.map((host) => {
       const key = endpointKey(host);
       const active = pending.current.get(key);
@@ -25,6 +26,7 @@ export function useAssetLatency() {
       setValues((current) => ({ ...current, [key]: { status: "checking" } }));
       const job = lanes.current[index].then(() => request<LatencyResult>("measure_ssh_latency", { hostname: host.hostname, port: host.port }))
         .catch((): LatencyResult => ({ status: "unreachable" })).then((result) => {
+          measured.current.add(key);
           pending.current.delete(key);
           setValues((current) => ({ ...current, [key]: result }));
           return result;
@@ -35,8 +37,15 @@ export function useAssetLatency() {
     });
     const [first] = await Promise.all(jobs);
     return first;
-  }
-  return { get: (host: Host) => values[endpointKey(host)], measure };
+  }, []);
+  const measureMissing = useCallback((hosts: Host[]) => {
+    const unmeasured = hosts.filter((host) => {
+      const key = endpointKey(host);
+      return !measured.current.has(key) && !pending.current.has(key);
+    });
+    if (unmeasured.length) void measure(unmeasured);
+  }, [measure]);
+  return { get: (host: Host) => values[endpointKey(host)], measure, measureMissing };
 }
 
 type Props = {
@@ -78,9 +87,11 @@ function LatencyValue({ latency }: { latency?: Latency }) {
     return <span className={"mono asset-delay " + (ms < 100 ? "fast" : ms < 250 ? "slow" : "high")}
       title="到 SSH 端口的 TCP 建连耗时">{ms}<small> ms</small></span>;
   }
-  return <span className={"asset-delay " + (latency?.status === "timedOut" || latency?.status === "unreachable" ? "unavailable" : "muted")}>
-    {latency?.status === "checking" ? "测量中…" : latency?.status === "timedOut" ? "超时" : latency?.status === "unreachable" ? "不可达" : "待测"}
-  </span>;
+  if (latency?.status === "timedOut" || latency?.status === "unreachable") {
+    return <span className="asset-delay unavailable">{latency.status === "timedOut" ? "超时" : "不可达"}</span>;
+  }
+  const label = latency?.status === "checking" ? "正在测量延迟" : "尚未测量延迟";
+  return <span className="asset-delay muted" role="img" aria-label={label} title={label}>…</span>;
 }
 
 export function AssetsOverview({ shown, hosts, folders, connected, connect, actions, latency, searchRef, add, addFolder, renameFolder,
@@ -93,8 +104,13 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
   const currentGroup = groups.includes(group) ? group : rootGroup;
   const query = filter.trim().toLocaleLowerCase();
   const currentFolders = currentGroup === rootGroup ? groups.filter((folder) => !query || folder.toLocaleLowerCase().includes(query)) : [];
-  const visibleHosts = hosts.filter((host) => query ? [host.name, host.hostname, host.username, host.group, host.note ?? ""]
-    .some((field) => field.toLocaleLowerCase().includes(query)) : host.group === currentGroup);
+  const matchingHosts = useMemo(() => hosts.filter((host) => query ? [host.name, host.hostname, host.username, host.group, host.note ?? ""]
+    .some((field) => field.toLocaleLowerCase().includes(query)) : host.group === currentGroup), [hosts, query, currentGroup]);
+  const { measureMissing } = latency;
+  useEffect(() => {
+    if (shown && hasDesktop) measureMissing(matchingHosts);
+  }, [shown, matchingHosts, measureMissing]);
+  const visibleHosts = sort ? [...matchingHosts] : matchingHosts;
   if (sort) {
     const value = (host: Host) => {
       if (sort.key !== "latency") return host[sort.key];
@@ -180,12 +196,12 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
         <IconButton label={checking ? "正在测量延迟" : "测量当前列表的服务器延迟"} disabled={!hasDesktop || !visibleHosts.length || checking}
           onClick={() => { void latency.measure(visibleHosts); }}><RefreshCw size={16} className={checking ? "spin" : undefined} /></IconButton>
         <IconButton label="新建资产文件夹" onClick={addFolder}><FolderPlus size={17} /></IconButton>
-        <IconButton label="导入 SSH 配置" onClick={openImport}><FileUp size={16} /></IconButton>
+        <IconButton label="导入 SSH 配置" onClick={openImport}><Import size={17} /></IconButton>
         <button type="button" className="pill primary" onClick={() => add(currentGroup)}><Plus size={15} />添加 SSH</button>
       </div>
     </header>
     {empty ? <div className="asset-workbench-empty">
-      <EmptyCard icon={<Server size={21} />} title="还没有服务器" text="添加 SSH 主机，或导入本机已有的 OpenSSH 配置。">
+      <EmptyCard icon={<Server size={21} />} title="还没有服务器" text="添加 SSH 主机，或导入已有的 SSH 配置。">
         <div className="empty-actions">
           <button type="button" className="pill" onClick={openImport}><FileUp size={14} />导入配置</button>
           <button type="button" className="pill" onClick={openSync}><Github size={14} />从 GitHub 恢复</button>
@@ -196,22 +212,22 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
       <table className="asset-table">
         <colgroup>
           <col className="asset-col-name" /><col className="asset-col-latency" /><col className="asset-col-address" />
-          <col className="asset-col-user" /><col className="asset-col-date" span={2} /><col className="asset-col-note" /><col />
+          <col className="asset-col-user" /><col className="asset-col-date" span={2} /><col />
         </colgroup>
         <thead><tr>
           {sortHeader("name", "名称")}{sortHeader("latency", "延迟")}
           <th scope="col">主机地址</th><th scope="col">用户</th>
           {sortHeader("createdAt", "创建时间")}{sortHeader("expiresAt", "到期时间")}
-          <th scope="col">备注</th><td aria-hidden="true" />
+          <th scope="col">备注</th>
         </tr></thead>
         <tbody>
           {parent && <tr onClick={(event) => activateRow(event, () => browse(rootGroup))}
-            {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup))}><td>{parentLink}</td><td colSpan={7} /></tr>}
+            {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup))}><td>{parentLink}</td><td colSpan={6} /></tr>}
           {currentFolders.map((folder) => <tr key={folder} onContextMenu={(event) => entryContext("folder:" + folder, event)}
             onClick={(event) => activateRow(event, () => browse(folder))}
             {...folderDrop(hostDragType, (id) => moveHost(id, folder))}><td>
             {context("folder:" + folder, <><FolderIcon /><span>{folder}</span></>, () => browse(folder), folderMenu(folder), folder)}
-          </td><td colSpan={7} /></tr>)}
+          </td><td colSpan={6} /></tr>)}
           {visibleHosts.map((host) => <tr key={host.id} onContextMenu={(event) => entryContext(host.id, event)}
             onClick={(event) => activateRow(event, () => connect(host))}>
             <td>{hostName(host)}</td><td><LatencyValue latency={latency.get(host)} /></td>
@@ -219,7 +235,6 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
             <td title={host.username}>{host.username}</td>
             <td className="mono">{createdDate(host.createdAt)}</td>
             <td className="mono">{host.expiresAt || "—"}</td><td title={host.note}>{host.note || "—"}</td>
-            <td aria-hidden="true" />
           </tr>)}
         </tbody>
       </table>

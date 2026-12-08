@@ -191,6 +191,9 @@ progress::-moz-progress-bar { background: var(--brand); }
 .modal { width: min(calc(100vw - 28px), 485px); max-height: calc(100vh - 32px); padding: 0; color: var(--text); background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; }
 .modal::backdrop { background: #111b; }
 .modal > .panel-header { padding-inline: 15px; }
+.modal.modal-positioned { position: fixed; inset: auto; margin: 0; }
+.modal > .modal-drag-handle { cursor: grab; touch-action: none; user-select: none; }
+.modal > .modal-drag-handle:active { cursor: grabbing; }
 .modal h2 { font-size: 15px; }
 .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; padding: 14px 15px 8px; }
 .form-grid label { display: grid; gap: 5px; color: var(--muted); }
@@ -432,23 +435,20 @@ progress::-moz-progress-bar { background: var(--brand); }
 .asset-toolbar-actions .pill { min-height: 30px; }
 .asset-workbench-scroll { flex: 1; min-height: 0; overflow: auto; }
 .asset-table {
-  --asset-name-width: clamp(124px, 15cqw, 164px);
-  --asset-address-width: clamp(160px, 19cqw, 200px);
-  --asset-note-width: clamp(104px, 15cqw, 156px);
   table-layout: fixed;
   width: 100%;
-  min-width: calc(var(--asset-name-width) + var(--asset-address-width) + var(--asset-note-width) + 355px);
+  min-width: 750px;
   border-collapse: separate;
   border-spacing: 0;
 }
-.asset-col-name { width: var(--asset-name-width); }
-.asset-col-latency { width: 72px; }
-.asset-col-address { width: var(--asset-address-width); }
-.asset-col-user { width: 83px; }
+.asset-col-name { width: 19%; }
+.asset-col-latency { width: 76px; }
+.asset-col-address { width: clamp(156px, 21cqw, 260px); }
+.asset-col-user { width: 82px; }
 .asset-col-date { width: 100px; }
-.asset-col-note { width: var(--asset-note-width); }
-.asset-table th, .asset-table td { text-align: center; padding: 5px 8px; height: 37px; border-bottom: 1px solid var(--edge); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.asset-table tbody td:first-child { text-align: start; padding-inline-start: 12px; }
+.asset-table th, .asset-table td { text-align: start; padding: 5px 10px; height: 37px; border-bottom: 1px solid var(--edge); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-table tr > :first-child { padding-inline-start: 14px; }
+.asset-table :is(.asset-sort, .asset-entry-name) { padding-inline: 0; }
 .asset-table thead { position: sticky; top: 0; z-index: 1; background: var(--surface-toolbar); }
 .asset-table thead tr > * { color: var(--muted); font-weight: 560; height: 33px; font-size: 12px; }
 .asset-table tbody tr { cursor: pointer; }
@@ -567,8 +567,8 @@ progress::-moz-progress-bar { background: var(--brand); }
 .settings-group > p.muted { font-size: 12px; }
 .settings-field, .settings-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, clamp(150px, 37%, 224px)); align-items: center; gap: 6px 14px; }
 .settings-group > .settings-row > input[type=number] { max-width: 106px; justify-self: end; }
-.settings-stack, .sync-form label:not(.checkbox), .broadcast-dialog > label { display: grid; gap: 6px; }
-.settings-content input:not([type=checkbox]):not([type=range]):not([type=radio]), .broadcast-dialog input[type=text] {
+.settings-stack, .sync-form label:not(.checkbox) { display: grid; gap: 6px; }
+.settings-content input:not([type=checkbox]):not([type=range]):not([type=radio]) {
   width: 100%;
   min-width: 0;
   min-height: var(--settings-input-height, 36px);
@@ -579,10 +579,7 @@ progress::-moz-progress-bar { background: var(--brand); }
   border-radius: 7px;
 }
 .settings-content input[type=number] { font-variant-numeric: tabular-nums; }
-.settings-content input[type=range] { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
 .settings-content .pill { min-height: 34px; }
-.settings-range { display: flex; align-items: center; gap: 12px; }
-.settings-range output { white-space: nowrap; min-width: 5ch; text-align: end; font-variant-numeric: tabular-nums; }
 .settings-content > .pill { justify-self: start; }
 .terminal-theme-preview { display: grid; gap: 3px; overflow: hidden; border: 1px solid var(--settings-line); border-radius: 6px; padding: 8px 11px; margin-top: 2px; font-size: 12px; white-space: pre; }
 .terminal-theme-preview > span { text-overflow: ellipsis; overflow: hidden; }

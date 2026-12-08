@@ -38,6 +38,16 @@ const recentCommands = new Map<string, string[]>();
 const repeatableCommands = /^(?:pwd|ls(?: -[a-zA-Z]+)?|df(?: -h)?|free(?: -h)?|git (?:status|log --oneline)|docker (?:ps(?: -a)?|images))$/;
 const commonCommands = ["ls -la", "pwd", "df -h", "du -sh ", "free -h", "docker ps", "docker logs ", "git status", "git pull", "systemctl status ", "journalctl -u "];
 
+export type BroadcastInput = { kind: "keys" | "paste"; text: string };
+
+// The xterm 5.5 public onData event mixes user input and protocol replies.
+// Its core signals user input synchronously before the corresponding data event.
+function onXtermUserInput(terminal: Terminal, listener: () => void) {
+  type InputOrigin = { onUserInput?: (handler: () => void) => { dispose: () => void } };
+  const { _core } = terminal as unknown as { _core?: { coreService?: InputOrigin } };
+  return _core?.coreService?.onUserInput?.(listener);
+}
+
 type Props = {
   pane: Pane;
   autoFocus: boolean;
@@ -53,15 +63,22 @@ type Props = {
   retry: number;
   onReconnected: () => void;
   reconnect?: (automatic?: boolean) => void;
-  broadcast?: { text: string; execute: boolean };
+  registerBroadcastReceiver: (id: string, receive: (input: BroadcastInput) => void) => () => void;
+  forwardTerminalInput: (source: string, input: BroadcastInput) => void;
   tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean };
 };
 
-export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, broadcast }: Props) {
+export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef(autoFocus);
   focusOnOpen.current = autoFocus;
   const term = useRef<Terminal | null>(null);
+  const pasteInput = useRef<(text: string, broadcast: boolean, execute?: boolean) => void>(undefined);
+  function pasteClipboard() {
+    const paste = pasteInput.current;
+    void readText().then((value) => { if (paste === pasteInput.current) paste?.(value, true); })
+      .catch((error) => notify(message(error)));
+  }
   const webglAddon = useRef<WebglAddon | undefined>(undefined);
   const refit = useRef<() => void>(undefined);
   const currentPreferences = useRef(preferences);
@@ -106,16 +123,10 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       if (!terminal) return;
       terminal.focus();
       const text = tool.text;
-      terminal.paste(text.includes("\n") && !terminal.modes.bracketedPasteMode ? "eval " + quoteCommandArgument(text) : text);
-      if (tool.execute) terminal.input("\r", true);
+      pasteInput.current?.(text.includes("\n") && !terminal.modes.bracketedPasteMode
+        ? "eval " + quoteCommandArgument(text) : text, false, tool.execute);
     }
   }, [tool]);
-  useEffect(() => {
-    const terminal = term.current;
-    if (!terminal || !broadcast) return;
-    terminal.paste(broadcast.text);
-    if (broadcast.execute) terminal.input("\r", true);
-  }, [broadcast]);
   useEffect(() => { if (find) { findInput.current?.focus(); search(query); } }, [find]);
   const [status, setStatus] = useState("正在启动终端…");
   useEffect(() => {
@@ -300,7 +311,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         if (event.type === "keydown") {
           const selection = key === "c" ? terminal.getSelection() : "";
           if (selection) void writeText(selection).catch((error) => notify(message(error)));
-          if (key === "v") void readText().then((value) => { if (mounted) terminal.paste(value); }).catch((error) => notify(message(error)));
+          if (key === "v") pasteClipboard();
         }
         return false;
       }
@@ -338,7 +349,41 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         if (mounted) setStatus(message(error));
       } finally { transmitting = false; }
     }
+    function writeInput(data: string) {
+      if (!mounted || !opened || ended) return;
+      queuedInput += data;
+      if (!transmitting) void flushInput();
+    }
+    let userInput = false;
+    let localInput = false;
+    const inputOrigin = onXtermUserInput(terminal, () => { userInput = true; });
+    const sshTerminal = !pane.local && !pane.container;
+    function applyPaste(text: string, broadcast: boolean, execute?: boolean) {
+      if (!text || !mounted || !opened || ended) return;
+      localInput = true;
+      try {
+        terminal.paste(text);
+        if (execute) terminal.input("\r", true);
+      } finally {
+        localInput = false;
+      }
+      if (broadcast && inputOrigin && sshTerminal) forwardTerminalInput(pane.id, { kind: "paste", text });
+    }
+    pasteInput.current = applyPaste;
+    function clipboardPaste(event: ClipboardEvent) {
+      if (!event.clipboardData) return;
+      event.preventDefault();
+      event.stopPropagation();
+      applyPaste(event.clipboardData.getData("text/plain"), true);
+    }
+    element.addEventListener("paste", clipboardPaste, true);
+    const unregisterReceiver = sshTerminal && inputOrigin ? registerBroadcastReceiver(pane.id, ({ kind, text }) => {
+      if (kind === "paste") applyPaste(text, false);
+      else terminal.input(text, false);
+    }) : undefined;
     const stdin = terminal.onData((data) => {
+      const fromUser = userInput && !localInput;
+      userInput = false;
       if (!opened || ended) return;
       if (command !== undefined) {
         if (currentPreferences.current.terminal.history && data === "\r" && command.trim() && !/(password|secret|token|passphrase)/i.test(command)) {
@@ -358,8 +403,10 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         refreshPrediction();
       }
       if (data === "\r" || data === "\x03") recovering = false;
-      queuedInput += data;
-      if (!transmitting) void flushInput();
+      writeInput(data);
+      if (fromUser && unregisterReceiver && !/^\x1b\[(?:M|<\d+;\d+;\d+[Mm])/.test(data)) {
+        forwardTerminalInput(pane.id, { kind: "keys", text: data });
+      }
     });
     function scheduleFit() {
       clearTimeout(resizeTimer);
@@ -481,6 +528,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         sendResize(terminal.cols, terminal.rows);
         setStatus("");
         if (!ended) { onReconnected(); onStatus(pane.id, true); }
+        if (sshTerminal && !inputOrigin) notify("当前终端组件不支持实时广播");
         if (focusOnOpen.current && element?.offsetWidth) terminal.focus();
       } catch (error) {
         if (mounted) { setStatus(message(error)); setClosed(true); setInterrupted(retry > 0); onStatus(pane.id, false); }
@@ -496,7 +544,11 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       resize.dispose();
       refit.current = undefined;
       clearTimeout(resizeTimer);
+      element.removeEventListener("paste", clipboardPaste, true);
+      pasteInput.current = undefined;
       stdin.dispose();
+      inputOrigin?.dispose();
+      unregisterReceiver?.();
       cwd.dispose();
       prompt.dispose();
       keepClear.dispose();
@@ -510,7 +562,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       finder.current = null;
       if (opened) void request(closeCommand, { id: pane.id });
     };
-  }, [pane, onPath, onStatus, trust, saveTrust, askCredential, notify]);
+  }, [pane, onPath, onStatus, trust, saveTrust, askCredential, notify, registerBroadcastReceiver, forwardTerminalInput]);
 
   useEffect(() => {
     const terminal = term.current;
@@ -547,7 +599,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       const value = term.current?.getSelection();
       if (value) void writeText(value).catch((error) => notify(message(error)));
     } else if (action === "paste" && !closed) {
-      void readText().then((value) => term.current?.paste(value)).catch((error) => notify(message(error)));
+      pasteClipboard();
     }
   }
 
@@ -586,7 +638,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           if (selection) void writeText(selection).catch((error) => notify(message(error)));
         } },
         { label: "粘贴", disabled: closed, action: () => {
-          void readText().then((value) => term.current?.paste(value)).catch((error) => notify(message(error)));
+          pasteClipboard();
         } },
         { label: "全选", action: () => term.current?.selectAll() },
         { label: "查找", action: () => { setFind(true); findInput.current?.focus(); } },

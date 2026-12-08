@@ -29,7 +29,7 @@ Kavro 使用 Tauri v2、Rust、React 和 xterm.js 构建。连接服务器后，
 
 ## 主要功能
 
-- **资产管理**。为 SSH 主机建立文件夹，支持密码、私钥和 SSH Agent 登录。可预览并导入 `~/.ssh/config` 中的直连主机。
+- **资产管理**。为 SSH 主机建立文件夹，支持密码、私钥和 SSH Agent 登录。可从「同步与备份 → 导入三方配置」预览并迁移 OpenSSH、MobaXterm、Xshell 和 FinalShell 的 SSH 会话。
 - **SSH 终端**。在多标签、分屏或独立窗口中工作。支持查找、字号缩放、划选复制和行内命令建议。按 `Tab` 接受当前显示的建议，平时仍可使用远端 Shell 的补全。
 - **SFTP 文件管理**。并排浏览本机和服务器文件，上传或下载文件与目录。可直接在内置编辑器中修改远端 UTF-8 文本，编辑器可为 JSON、YAML、Shell 等格式高亮。v0.1.14 起增加 Python、Java、JavaScript 和 TypeScript 等语言。
 - **Docker 与监控**。查看远端镜像和容器，查看容器日志或进入容器终端。在 Linux 主机上查看 CPU 核数与占用、内存、磁盘容量和网络速率。

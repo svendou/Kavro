@@ -10,8 +10,8 @@ export function IconButton({ label, children, onClick, onContextMenu, disabled, 
     aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick} onContextMenu={onContextMenu}>{children}</button>;
 }
 
-export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop }: {
-  title: string; children: ReactNode; dismiss: () => void; wide?: boolean; size?: "medium" | "editor"; dismissOnBackdrop?: boolean;
+export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop, movable }: {
+  title: string; children: ReactNode; dismiss: () => void; wide?: boolean; size?: "medium" | "editor"; dismissOnBackdrop?: boolean; movable?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -21,6 +21,26 @@ export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop 
       .find((element) => element.getClientRects().length > 0)?.focus();
   }, []);
   const onBackdrop = useRef(false);
+  const drag = useRef<{ pointerId: number; x: number; y: number }>(undefined);
+  function moveDialog(left: number, top: number) {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const { width, height } = dialog.getBoundingClientRect();
+    dialog.style.left = Math.max(0, Math.min(left, window.innerWidth - width)) + "px";
+    dialog.style.top = Math.max(0, Math.min(top, window.innerHeight - height)) + "px";
+    dialog.classList.add("modal-positioned");
+  }
+  useEffect(() => {
+    if (!movable) return;
+    function keepInViewport() {
+      const dialog = ref.current;
+      if (!dialog?.classList.contains("modal-positioned")) return;
+      const { left, top } = dialog.getBoundingClientRect();
+      moveDialog(left, top);
+    }
+    window.addEventListener("resize", keepInViewport);
+    return () => window.removeEventListener("resize", keepInViewport);
+  }, [movable]);
   return <dialog ref={ref} className={`modal ${wide ? "wide" : size ?? ""}`} aria-labelledby={titleId}
     onCancel={(event) => { event.preventDefault(); dismiss(); }}
     onPointerDown={(event) => { onBackdrop.current = event.target === event.currentTarget; }}
@@ -28,7 +48,21 @@ export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop 
       if (dismissOnBackdrop && onBackdrop.current && event.target === event.currentTarget) dismiss();
       onBackdrop.current = false;
     }}>
-    <header className="panel-header"><h2 id={titleId}>{title}</h2><IconButton label="关闭对话框" onClick={dismiss}><X size={17} /></IconButton></header>
+    <header className={"panel-header" + (movable ? " modal-drag-handle" : "")}
+      onPointerDown={movable ? (event) => {
+        if (event.button !== 0 || !event.isPrimary || (event.target as Element).closest("button")) return;
+        const bounds = ref.current?.getBoundingClientRect();
+        if (!bounds) return;
+        drag.current = { pointerId: event.pointerId, x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } : undefined}
+      onPointerMove={movable ? (event) => {
+        const pointer = drag.current;
+        if (pointer?.pointerId === event.pointerId) moveDialog(event.clientX - pointer.x, event.clientY - pointer.y);
+      } : undefined}
+      onLostPointerCapture={movable ? () => { drag.current = undefined; } : undefined}>
+      <h2 id={titleId}>{title}</h2><IconButton label="关闭对话框" onClick={dismiss}><X size={17} /></IconButton>
+    </header>
     {children}
   </dialog>;
 }

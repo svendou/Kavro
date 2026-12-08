@@ -247,7 +247,8 @@ export const defaults: Preferences = {
   sftp: sftpDefaults,
   ssh: sshDefaults,
 };
-export const clampSize = (size: number) => Math.min(28, Math.max(10, Math.round(size)));
+export const terminalSizeLimits = { min: 10, max: 28 };
+export const clampSize = (size: number) => Math.min(terminalSizeLimits.max, Math.max(terminalSizeLimits.min, Math.round(size)));
 function bounded(value: unknown, fallback: number, max: number) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(0, Math.floor(value))) : fallback;
 }

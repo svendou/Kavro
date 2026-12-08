@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Github, HardDrive, Lock } from "lucide-react";
+import { Github, HardDrive, Import, Lock } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { message, request } from "./data";
@@ -64,7 +64,7 @@ function SyncCard({ title, description, icon, action, children }: {
   </section>;
 }
 
-export function GitHubSync({ proxy }: { proxy: string }) {
+export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: () => void }) {
   const [repository, setRepository] = useState(readTarget);
   const [token, setToken] = useState(sessionToken);
   const [saved, setSaved] = useState(false);
@@ -334,5 +334,7 @@ export function GitHubSync({ proxy }: { proxy: string }) {
       {!confirmed && <p className="sync-card-note">确认加密口令后可导入或导出。</p>}
       {localStatus && feedback && <div className="sync-card-note">{feedback}</div>}
     </SyncCard>
+    <SyncCard title="导入三方配置" icon={<Import size={16} />} description="迁移 OpenSSH、MobaXterm、Xshell 和 FinalShell 的 SSH 会话。"
+      action={<button type="button" className="pill" onClick={openImport}>打开导入</button>} />
   </div>;
 }

@@ -4,23 +4,25 @@ import type { Host } from "./data";
 import type { Preferences } from "./preferences";
 import { Modal } from "./ui";
 
-type Candidate = { name: string; hostname: string; port?: number; username?: string; keyFile?: string; needsProxy: boolean };
-type Preview = { hosts: Candidate[]; extended: boolean };
+type Candidate = {
+  name: string; hostname: string; port?: number; username?: string; keyFile?: string; needsProxy: boolean;
+  group?: string; note?: string; needsKey: boolean;
+};
+type Preview = { hosts: Candidate[]; extended: boolean; source: string; skipped: number };
 
-export function SshImport({ existing, ssh, close, save }: {
-  existing: Host[]; ssh: Preferences["ssh"]; close: () => void; save: (hosts: Host[]) => void;
+export function SshImport({ existing, ssh, external, close, save }: {
+  existing: Host[]; ssh: Preferences["ssh"]; external: boolean; close: () => void; save: (hosts: Host[]) => void;
 }) {
   const [preview, setPreview] = useState<Preview>();
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<number[]>([]);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!external);
   const revision = useRef(0);
-  const host = (candidate: Candidate) => ({ ...candidate, port: candidate.port ?? 22, username: candidate.username ?? ssh.username });
-  const duplicate = (candidate: Candidate) => {
-    const row = host(candidate);
-    return existing.some((entry) => entry.name === row.name && entry.hostname === row.hostname
-      && entry.port === row.port && entry.username === row.username);
-  };
+  const host = (candidate: Candidate) => ({ ...candidate, port: candidate.port ?? 22,
+    username: candidate.username ?? ssh.username, group: candidate.group || rootGroup });
+  const profileKey = ({ name, hostname, port, username, group }: ReturnType<typeof host> | Host) =>
+    JSON.stringify([name, hostname.toLowerCase(), port, username, group]);
+  const existingKeys = new Set(existing.map(profileKey));
   async function inspect(path?: string) {
     const token = ++revision.current;
     setLoading(true);
@@ -30,8 +32,15 @@ export function SshImport({ existing, ssh, close, save }: {
     try {
       const result = await request<Preview>("inspect_ssh_config", { path });
       if (revision.current === token) {
-        setPreview(result);
-        setSelected(result.hosts.filter((row) => !row.needsProxy && !duplicate(row)).map((row) => row.name));
+        const seen = new Set<string>();
+        const uniqueHosts = result.hosts.filter((row) => {
+          const key = profileKey(host(row));
+          if (seen.has(key)) return false;
+          if (!row.needsProxy) seen.add(key);
+          return true;
+        });
+        setPreview({ ...result, hosts: uniqueHosts });
+        setSelected(uniqueHosts.flatMap((row, index) => !row.needsProxy && !existingKeys.has(profileKey(host(row))) ? [index] : []));
       }
     } catch (failure) {
       if (revision.current === token) setError(message(failure));
@@ -39,41 +48,57 @@ export function SshImport({ existing, ssh, close, save }: {
       if (revision.current === token) setLoading(false);
     }
   }
-  useEffect(() => { void inspect(); return () => { revision.current += 1; }; }, []);
-  async function browse() {
+  useEffect(() => {
+    if (!external) void inspect();
+    return () => { revision.current += 1; };
+  }, [external]);
+  async function browse(directory = false) {
     try {
-      const path = await request<string | null>("pick_local_path", { directory: false });
+      const path = await request<string | null>("pick_local_path", { directory });
       if (path) await inspect(path);
     } catch (failure) { setError(message(failure)); }
   }
-  return <Modal title="导入 OpenSSH 主机" size="medium" dismiss={close}>
+  const selectedRows = (preview?.hosts ?? []).filter((row, index) => !row.needsProxy && !existingKeys.has(profileKey(host(row))) && selected.includes(index));
+  return <Modal title={external ? "导入三方配置" : "导入 SSH 配置"} size="medium" dismiss={close}>
     <div className="dialog-content">
-      <p>选择要从配置文件添加到资产列表的主机。</p>
-      {loading && <p role="status" className="muted">正在读取配置文件…</p>}
+      {external && !preview && !loading && <p>选择 MobaXterm、Xshell 或 OpenSSH 文件，也可以选择 FinalShell 的导出目录或 ZIP。</p>}
+      {loading && <p role="status" className="muted">正在读取配置…</p>}
       {error && <p role="alert" className="inline-error">{error}</p>}
+      {preview && <p>{preview.source === "OpenSSH" ? "选择要从配置文件添加到资产列表的主机。"
+        : preview.source + " · " + preview.hosts.length + " 台 SSH 主机"}</p>}
       {preview?.extended && <p className="muted">本次预览只读取主配置中的 Host 条目，请核对包含 Include 或 Match 的主机。</p>}
+      {Boolean(preview?.skipped) && <p className="muted">跳过 {preview?.skipped} 条非 SSH 或无法读取的会话。</p>}
+      {preview && preview.source !== "OpenSSH" && !preview.hosts.length && <p className="muted">没有可导入的 SSH 会话。</p>}
       {preview && <div className="ssh-import-list">
-        {preview.hosts.map((row) => {
+        {preview.hosts.map((row, index) => {
           const item = host(row);
-          const reason = row.needsProxy ? "需要跳板机或自定义代理" : duplicate(row) ? "已存在" : "";
-          return <label className="ssh-import-row" key={row.name}>
-            <input type="checkbox" disabled={Boolean(reason)} checked={!reason && selected.includes(row.name)}
-              onChange={(event) => setSelected(event.target.checked ? [...selected, row.name] : selected.filter((name) => name !== row.name))} />
-            <span><strong>{row.name}</strong><small className="mono muted">{item.username}@{item.hostname}:{item.port}</small></span>
+          const duplicate = existingKeys.has(profileKey(item));
+          const blocked = row.needsProxy || duplicate;
+          const reason = row.needsProxy ? "需要跳板机或自定义代理" : duplicate ? "已存在" : row.needsKey ? "连接前请选择私钥" : "";
+          return <label className="ssh-import-row" key={index}>
+            <input type="checkbox" disabled={blocked} checked={!blocked && selected.includes(index)}
+              onChange={(event) => setSelected(event.target.checked ? [...selected, index] : selected.filter((value) => value !== index))} />
+            <span><strong>{row.name}</strong><small className="mono muted">
+              {item.group === rootGroup ? "" : item.group + " · "}{item.username}@{item.hostname}:{item.port}</small>
+              {row.note && <small className="muted" title={row.note}>{row.note}</small>}
+              {row.keyFile && <small className="mono muted" title={row.keyFile}>私钥路径 · {row.keyFile}</small>}
+            </span>
             {reason && <small className="muted">{reason}</small>}
           </label>;
         })}
       </div>}
     </div>
     <footer className="dialog-actions">
-      <button type="button" className="pill" onClick={() => void browse()}>选择其他文件</button>
+      <button type="button" className="pill" disabled={loading} onClick={() => void browse()}>{preview ? "选择其他文件" : "选择文件"}</button>
+      <button type="button" className="pill" disabled={loading} onClick={() => void browse(true)}>选择 FinalShell 目录</button>
       <span className="spacer" />
       <button type="button" className="pill" onClick={close}>取消</button>
-      <button type="button" className="pill primary" disabled={loading || !selected.length} onClick={() => {
-        const rows = (preview?.hosts ?? []).filter((row) => !row.needsProxy && !duplicate(row) && selected.includes(row.name));
-        if (rows.length) save(rows.map(({ name, hostname, port, username, keyFile }) =>
-          ({ id: id(), name, hostname, port: port ?? 22, username: username ?? ssh.username, keyFile, group: rootGroup })));
-      }}>导入 {selected.length} 台主机</button>
+      <button type="button" className="pill primary" disabled={loading || !selectedRows.length} onClick={() => {
+        if (selectedRows.length) save(selectedRows.map((row) => {
+          const { name, hostname, port, username, group, keyFile, note } = host(row);
+          return { id: id(), name, hostname, port, username, group, keyFile, note };
+        }));
+      }}>导入 {selectedRows.length} 台主机</button>
     </footer>
   </Modal>;
 }

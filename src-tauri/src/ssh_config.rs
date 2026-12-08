@@ -1,3 +1,5 @@
+mod external;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
@@ -13,12 +15,17 @@ pub struct Candidate {
     username: Option<String>,
     key_file: Option<String>,
     needs_proxy: bool,
+    group: Option<String>,
+    note: Option<String>,
+    needs_key: bool,
 }
 
 #[derive(Serialize)]
 pub struct Import {
     hosts: Vec<Candidate>,
     extended: bool,
+    source: &'static str,
+    skipped: usize,
 }
 
 fn parse(source: &str) -> Import {
@@ -100,10 +107,18 @@ fn parse(source: &str) -> Import {
                 username,
                 key_file,
                 needs_proxy,
+                group: None,
+                note: None,
+                needs_key: false,
             }
         })
         .collect();
-    Import { hosts, extended }
+    Import {
+        hosts,
+        extended,
+        source: "OpenSSH",
+        skipped: 0,
+    }
 }
 
 fn expand_identity_file(
@@ -130,7 +145,8 @@ fn expand_identity_file(
             'n' => expanded.push_str(alias),
             'p' => expanded.push_str(&port.unwrap_or(22).to_string()),
             'r' => expanded.push_str(remote_user?),
-            'u' => expanded.push_str(&std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok()?),
+            'u' => expanded
+                .push_str(&std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok()?),
             _ => return None,
         }
     }
@@ -169,20 +185,10 @@ fn host_matches(pattern: &str, value: &str) -> bool {
 
 #[tauri::command]
 pub async fn inspect_ssh_config(path: Option<String>) -> Reply<Import> {
-    use tokio::io::AsyncReadExt;
     let path = local_path(path.as_deref().unwrap_or("~/.ssh/config"));
-    let mut text = String::new();
-    let file = tokio::fs::File::open(&path)
+    tokio::task::spawn_blocking(move || external::inspect(&path))
         .await
-        .map_err(|error| format!("无法读取 SSH 配置 {} · {error}", path.display()))?;
-    file.take(1024 * 1024 + 1)
-        .read_to_string(&mut text)
-        .await
-        .map_err(|error| error.to_string())?;
-    if text.len() > 1024 * 1024 {
-        return Err("SSH 配置文件超过 1 MiB".into());
-    }
-    Ok(parse(&text))
+        .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -193,7 +199,13 @@ mod tests {
     fn expands_identity_file_tokens_using_the_effective_host() {
         let result = parse("Host work\n HostName server.test\n Port 2222\n User deploy\n IdentityFile %d/.ssh/%n-%h-%r-%p%%");
         let key = result.hosts[0].key_file.as_deref().unwrap();
-        assert_eq!(key, format!("{}/.ssh/work-server.test-deploy-2222%", local_path("~").display()));
+        assert_eq!(
+            key,
+            format!(
+                "{}/.ssh/work-server.test-deploy-2222%",
+                local_path("~").display()
+            )
+        );
     }
 
     #[test]

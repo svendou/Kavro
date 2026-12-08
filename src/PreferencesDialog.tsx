@@ -2,12 +2,17 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AppWindow, Check, Copy, FileCog, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal } from "lucide-react";
-import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, windowLimits, windowPresetGroups } from "./preferences";
+import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, terminalSizeLimits, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
 import { message, request } from "./data";
 import { finishConfigWrites, initConfig } from "./settings";
+
+const terminalSizeOptions = Array.from({ length: terminalSizeLimits.max - terminalSizeLimits.min + 1 }, (_, index) => {
+  const size = index + terminalSizeLimits.min;
+  return { value: String(size), label: size + " px" };
+});
 
 const settingsCategories = [
   { label: "工作台", pages: [
@@ -38,9 +43,9 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, initialPage = "theme" }: {
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, initialPage = "theme" }: {
   value: Preferences; update: (next: Preferences) => void; close: () => void;
-  windowSizing: WindowSizing; initialPage?: "theme" | "sync";
+  windowSizing: WindowSizing; openImport: () => void; initialPage?: "theme" | "sync";
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const viewport = useRef<HTMLDivElement>(null);
@@ -93,7 +98,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, initialP
   const selected = settingsPages.find(({ id }) => id === page)!;
   const palette = palettes[value.terminalPalette].terminal;
 
-  return <Modal title="设置" dismiss={close} dismissOnBackdrop={!moving}>
+  return <Modal title="设置" movable dismiss={close} dismissOnBackdrop={!moving}>
     <div className="settings-layout">
       <nav className="settings-tabs" aria-label="设置分类">
         {settingsCategories.map(({ label, pages }) => <div className="settings-nav-group" key={label}>
@@ -126,7 +131,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, initialP
                 options={(Object.keys(palettes) as (keyof typeof palettes)[]).map((key) => ({ value: key, label: palettes[key].name }))} />
             </div>
             <div className="terminal-theme-preview" aria-label="终端配色预览"
-              style={{ background: palette.background, color: palette.foreground, fontFamily: terminalFonts[value.terminalFont] }}>
+              style={{ background: palette.background, color: palette.foreground, fontFamily: terminalFonts[value.terminalFont], fontSize: value.size }}>
               <span><b style={{ color: palette.green }}>$</b> ls --color=auto</span>
               <span><b style={{ color: palette.blue }}>src/</b>{"  "}README.md{"  "}<b style={{ color: palette.green }}>deploy.sh</b></span>
               <div className="terminal-preview-colors" aria-hidden="true">
@@ -144,12 +149,9 @@ export function PreferencesDialog({ value, update, close, windowSizing, initialP
             options={[{ value: "jetbrains", label: "JetBrains Mono" }, { value: "fira", label: "Fira Code" },
               { value: "plex", label: "IBM Plex Mono" }, { value: "cascadia", label: "Cascadia Mono / Consolas" },
               { value: "system", label: "系统等宽字体" }]} /></div>
-          <label className="settings-row">终端字号
-            <span className="settings-range">
-              <input type="range" min={10} max={28} value={value.size} onChange={(event) => update({ ...value, size: Number(event.target.value) })} />
-              <output>{value.size} px</output>
-            </span>
-          </label>
+          <div className="settings-field"><span>终端字号</span><SelectField label="终端字号" value={String(value.size)}
+            change={(size) => update({ ...value, size: Number(size) })}
+            options={terminalSizeOptions} /></div>
           </SettingSection>
         </>}
         {page === "ssh" && <>
@@ -299,7 +301,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, initialP
         </>}
         {page === "network" && <NetworkSettings value={value.networkProxy}
           save={(networkProxy) => update({ ...value, networkProxy })} />}
-        {page === "sync" && <GitHubSync proxy={value.networkProxy} />}
+        {page === "sync" && <GitHubSync proxy={value.networkProxy} openImport={openImport} />}
         {page === "config" && <>
           <SettingSection title="软件更新">
           <div className="settings-field"><span>更新策略</span><SelectField label="更新策略" value={value.updatePolicy}

@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FolderOpen, List, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
@@ -10,6 +10,7 @@ import { Docker, Telemetry } from "./Inspector";
 import { DockerLogs } from "./DockerLogs";
 import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
+import type { BroadcastInput } from "./TerminalPane";
 import { groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, moveItem, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, WorkspaceTab } from "./data";
 import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
@@ -310,51 +311,43 @@ function CredentialPrompt({ prompt, done }: { prompt: Extract<Prompt, { kind: "c
 
 type BroadcastTarget = { id: string; name: string; path?: string; online: boolean; current: boolean };
 
-function BroadcastDialog({ panes, dismiss, send }: {
+function BroadcastDialog({ panes, dismiss, apply }: {
   panes: BroadcastTarget[];
   dismiss: () => void;
-  send: (paneIds: string[], text: string, execute: boolean) => void;
+  apply: (paneIds: string[]) => void;
 }) {
   const [selected, setSelected] = useState(() => new Set(panes.filter((pane) => pane.online && pane.current).map((pane) => pane.id)));
-  const [command, setCommand] = useState("");
   const online = panes.filter((pane) => pane.online);
   const targets = online.filter((pane) => selected.has(pane.id));
-  const valid = Boolean(command.trim()) && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(command);
-  const canSend = valid && targets.length >= 2;
   return <Modal title="终端广播" dismiss={dismiss}>
-    <div className="dialog-content broadcast-dialog">
+    <div className="dialog-content">
       {panes.length > 0 && <fieldset className="broadcast-targets">
-        <legend>接收终端</legend>
+        <legend>广播会话</legend>
         {online.length > 1 && <label className="broadcast-all">
           <input type="checkbox" checked={targets.length === online.length} onChange={(event) =>
             setSelected(new Set(event.target.checked ? online.map((pane) => pane.id) : []))} />
           <span>全选在线终端</span>
         </label>}
         {panes.map((pane) => <label key={pane.id}>
-          <input type="checkbox" checked={selected.has(pane.id) && pane.online} disabled={!pane.online}
+          <input type="checkbox" checked={selected.has(pane.id)} disabled={!pane.online}
             onChange={(event) => {
               const next = new Set(selected);
               if (event.target.checked) next.add(pane.id); else next.delete(pane.id);
               setSelected(next);
             }} />
-          <span title={pane.name}>{pane.name}</span>
+          <span title={pane.name}>{pane.name}{pane.current ? "（当前）" : ""}</span>
           <small className="mono" title={pane.path}>{pane.online ? pane.path ?? "" : "未连接"}</small>
         </label>)}
       </fieldset>}
-      {online.length < 2 ? <p className="muted">再连接一个 SSH 标签或在当前终端分屏，即可广播。</p> : <>
-        <label>命令<input type="text" className="mono" maxLength={4096} data-modal-focus value={command}
-          onChange={(event) => setCommand(event.target.value)} autoComplete="off" spellCheck={false} /></label>
-        {targets.length < 2 ? <p className="muted">请选择至少两个在线终端。</p>
-          : <p className="muted">命令会插入各终端的光标位置。选择执行时也会发送回车。</p>}
-        {!valid && command.trim() && <p className="inline-error" role="alert">请输入单行命令。</p>}
-      </>}
+      <p className="muted">{online.length < 2 ? "连接至少两个 SSH 终端后即可广播。"
+        : "在任一已选终端输入时，其他已选终端会同步接收键入、粘贴和回车。"}</p>
     </div>
     <footer className="dialog-actions">
-      <button type="button" className="pill" onClick={dismiss}>关闭</button>
-      <button type="button" className="pill" disabled={!canSend}
-        onClick={() => send(targets.map((pane) => pane.id), command, false)}>仅填入</button>
-      <button type="button" className="pill primary" disabled={!canSend}
-        onClick={() => send(targets.map((pane) => pane.id), command, true)}>发送并执行{targets.length >= 2 ? "（" + targets.length + "）" : ""}</button>
+      <button type="button" className="pill" onClick={dismiss}>取消</button>
+      <button type="button" className="pill primary" disabled={targets.length < 2}
+        onClick={() => apply(targets.map((pane) => pane.id))}>
+        开启广播{targets.length >= 2 ? "（" + targets.length + "）" : ""}
+      </button>
     </footer>
   </Modal>;
 }
@@ -391,10 +384,20 @@ function App() {
   const [refreshFiles, setRefreshFiles] = useState(0);
   const [layout, setLayout] = useState(readLayout);
   const [broadcastOpen, setBroadcastOpen] = useState(false);
-  const [broadcast, setBroadcast] = useState<{ paneIds: string[]; text: string; execute: boolean }>();
-  useEffect(() => {
-    if (broadcast) setBroadcast(undefined);
-  }, [broadcast]);
+  const [broadcastIds, setBroadcastIds] = useState<string[]>([]);
+  const broadcastReceivers = useRef(new Map<string, (input: BroadcastInput) => void>());
+  const broadcastRoutes = useRef<readonly string[]>([]);
+  const registerBroadcastReceiver = useCallback((paneId: string, receive: (input: BroadcastInput) => void) => {
+    broadcastReceivers.current.set(paneId, receive);
+    return () => { broadcastReceivers.current.delete(paneId); };
+  }, []);
+  const forwardTerminalInput = useCallback((source: string, input: BroadcastInput) => {
+    const receivers = broadcastRoutes.current;
+    if (!receivers.includes(source) || !broadcastReceivers.current.has(source)) return;
+    for (const paneId of receivers) {
+      if (paneId !== source) broadcastReceivers.current.get(paneId)?.(input);
+    }
+  }, []);
   const [tool, setTool] = useState<{ pane: string; action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean }>();
   useEffect(() => {
     if (desktopWindow && desktopWindow.label !== "main") return;
@@ -410,7 +413,7 @@ function App() {
   const reconnectAttempts = useRef(new Map<string, number>());
   const restoringSession = useRef(new Map<string, string>());
   const [hostDialog, setHostDialog] = useState<Host | null | undefined>();
-  const [importOpen, setImportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState<"openSsh" | "external">();
   const [newGroup, setNewGroup] = useState<string>();
   const [folderDialog, setFolderDialog] = useState<{ rename?: string }>();
   const [folderRemoval, setFolderRemoval] = useState<{ group: string; mode: "move" | "delete" }>();
@@ -438,14 +441,25 @@ function App() {
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [help, setHelp] = useState(false);
   const tab = tabs.find((tab) => tab.id === active);
-  const broadcastPanes = broadcastOpen ? tabs.flatMap((entry, tabIndex) => !entry.host || entry.container ? [] :
+  const broadcastPanes = (broadcastOpen || broadcastIds.length > 0) ? tabs.flatMap((entry, tabIndex) => !entry.host || entry.container ? [] :
     orderedPanes(entry).map((pane, index): BroadcastTarget => ({
       id: pane.id,
       name: (tabIndex + 1) + ". " + entry.name + (entry.panes.length > 1 ? " · 分屏 " + (index + 1) : ""),
       path: paths[pane.id],
       online: online[pane.id] === true && !pane.waitingForSource,
-      current: entry.id === active,
+      current: pane.id === tab?.focusedPaneId,
     }))) : [];
+  const availableBroadcastIds = useMemo(() => broadcastIds.filter((paneId) =>
+    tabs.some((entry) => entry.panes.some((pane) => pane.id === paneId))), [broadcastIds, tabs]);
+  const broadcastMembers = useMemo(() => availableBroadcastIds.filter((paneId) => online[paneId]), [availableBroadcastIds, online]);
+  const broadcasting = broadcastMembers.length >= 2;
+  const broadcastConfigured = availableBroadcastIds.length >= 2;
+  useLayoutEffect(() => {
+    broadcastRoutes.current = broadcasting && !broadcastOpen && page === "terminal" && dock !== "full" ? broadcastMembers : [];
+    if (broadcastIds.length !== availableBroadcastIds.length) {
+      setBroadcastIds(availableBroadcastIds.length >= 2 ? availableBroadcastIds : []);
+    }
+  }, [broadcastIds, availableBroadcastIds, broadcastMembers, broadcasting, broadcastOpen, page, dock]);
   const tabGroup = hosts.find((host) => host.id === tab?.host?.id)?.group;
   const session = tab?.host && online[tab.focusedPaneId] ? tab.focusedPaneId : null;
   const dockerHosts = tabs.filter((entry) => entry.host && !entry.container && entry.panes.some((pane) => online[pane.id]));
@@ -716,6 +730,14 @@ function App() {
     if (!targeted) return;
     const reopening = source ? [targeted] : entry.panes;
     const replacements = new Map(reopening.map((pane) => [pane.id, id()]));
+    const sameEndpoint = entry.host?.hostname === host.hostname && entry.host.port === host.port && entry.host.username === host.username;
+    setBroadcastIds((current) => {
+      if (!current.some((key) => replacements.has(key))) return current;
+      const next = sameEndpoint
+        ? current.map((key) => replacements.get(key) ?? key)
+        : current.filter((key) => !replacements.has(key));
+      return next.length >= 2 ? next : [];
+    });
     const fresh = replacements.get(paneId)!;
     if (!source) restoringSession.current.set(entry.id, fresh);
     abandonPrompts(reopening.map((pane) => pane.id));
@@ -1131,13 +1153,20 @@ function App() {
               </header>
               <AssetsOverview shown={home} hosts={hosts} folders={folders} connected={connected} connect={pickHost} actions={hostActions}
                 latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={() => editFolder()} renameFolder={editFolder} deleteFolder={deleteFolder} moveHost={moveHost}
-                openSync={() => setSettingsOpen("sync")} openCommands={showCommands} openImport={() => setImportOpen(true)} />
+                openSync={() => setSettingsOpen("sync")} openCommands={showCommands} openImport={() => setImportOpen("openSsh")} />
               <div className="terminal-toolbar" hidden={page !== "terminal" || !tab}>
                 <div className="breadcrumb">{tabGroup && tabGroup !== rootGroup && <><span>{tabGroup}</span><ChevronRight size={13} /></>}<strong>{tab?.name ?? "终端"}</strong>
                   {session && paths[session] && <><ChevronRight size={13} /><span className="mono">{paths[session]}</span></>}</div>
                 <div className="panel-actions">
                   <IconButton label="查找终端内容" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() }); }}><Search size={15} /></IconButton>
-                  <IconButton label="广播到 SSH 终端" onClick={() => setBroadcastOpen(true)}><Radio size={16} /></IconButton>
+                  <IconButton label={broadcasting ? "关闭终端广播（" + broadcastMembers.length + " 个会话）"
+                    : broadcastConfigured ? "广播等待会话重连，点击关闭" : "广播到 SSH 终端"} active={broadcasting}
+                    onClick={() => {
+                      if (broadcastConfigured) {
+                        setBroadcastIds([]);
+                        if (tab) setTool({ pane: tab.focusedPaneId, action: "focus", sequence: id() });
+                      } else setBroadcastOpen(true);
+                    }}><Radio size={16} /></IconButton>
                   <IconButton label="清空终端显示" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "clear", sequence: id() }); }}><Brush size={15} /></IconButton>
                   <IconButton label="左右分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("row")}><SplitSquareHorizontal size={16} /></IconButton>
                   <IconButton label="上下分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("column")}><SplitSquareVertical size={16} /></IconButton>
@@ -1158,7 +1187,7 @@ function App() {
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
                     </p></div> : <TerminalPane pane={pane} autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={preferences} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined}
-                      broadcast={broadcast?.paneIds.includes(pane.id) ? broadcast : undefined}
+                      registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
                       onReconnected={() => reconnectAttempts.current.delete(entry.id)}
                       reconnect={entry.host && !entry.container ? (automatic) => reconnect(entry, undefined, pane.id, automatic) : undefined} />}
@@ -1197,10 +1226,14 @@ function App() {
         </section>
       </Telemetry>}
     </div>
-    {broadcastOpen && <BroadcastDialog panes={broadcastPanes}
-      dismiss={() => setBroadcastOpen(false)} send={(paneIds, text, execute) => {
-        setBroadcast({ paneIds, text, execute });
+    {broadcastOpen && <BroadcastDialog panes={broadcastPanes} dismiss={() => setBroadcastOpen(false)} apply={(paneIds) => {
+        setBroadcastIds(paneIds);
         setBroadcastOpen(false);
+        const paneId = session && paneIds.includes(session) ? session : paneIds[0];
+        const entry = tabs.find((item) => item.panes.some((pane) => pane.id === paneId));
+        if (entry && entry.id !== active) pickTab(entry.id);
+        onFocus(paneId);
+        setTool({ pane: paneId, action: "focus", sequence: id() });
       }} />}
     {renameTab && <Modal title="重命名会话" dismiss={() => setRenameTab(undefined)}>
       <form onSubmit={(event) => {
@@ -1216,13 +1249,7 @@ function App() {
           <button type="submit" className="pill primary">保存</button></footer>
       </form>
     </Modal>}
-    {importOpen && <SshImport existing={hosts} ssh={preferences.ssh} close={() => setImportOpen(false)} save={(rows) => {
-      const createdAt = new Date().toISOString();
-      updateConfig(Object.fromEntries(rows.map((host) => [hostPrefix + host.id, { ...host, createdAt: host.createdAt ?? createdAt }])));
-      setHosts(readHosts());
-      setImportOpen(false);
-      notify("已导入 " + rows.length + " 台 SSH 主机");
-    }} />}
+
     {hostDialog !== undefined && <HostDialog initial={hostDialog} group={newGroup} folders={folders} ssh={preferences.ssh} dismiss={() => setHostDialog(undefined)}
       save={saveHost} connect={openSSH} test={testConnection} />}
     {folderDialog && <Modal title={folderDialog.rename ? "重命名文件夹" : "新建文件夹"} dismiss={() => setFolderDialog(undefined)}>
@@ -1251,8 +1278,20 @@ function App() {
           onClick={() => void removeFolder()}>{folderRemovalPending ? "正在删除…" : folderMemberCount && folderRemoval.mode === "move" ? "删除文件夹并移动" : "确认删除"}</button>
       </footer>
     </Modal>}
-    {settingsOpen && <PreferencesDialog initialPage={settingsOpen} value={preferences} update={updatePreferences}
+    {settingsOpen && <PreferencesDialog initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
       windowSizing={windowSizing} close={() => setSettingsOpen(false)} />}
+    {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
+      close={() => setImportOpen(undefined)} save={(rows) => {
+        const createdAt = new Date().toISOString();
+        updateConfig({
+          ...Object.fromEntries(rows.filter((host) => host.group !== rootGroup).map((host) => [groupPrefix + host.group, 1])),
+          ...Object.fromEntries(rows.map((host) => [hostPrefix + host.id, { ...host, createdAt }])),
+        });
+        setHosts(readHosts());
+        setFolders(readGroups());
+        setImportOpen(undefined);
+        notify("已导入 " + rows.length + " 台 SSH 主机");
+      }} />}
     {logs && <DockerLogs target={logs} close={() => setLogs(undefined)} />}
     {moveDialog && <Modal title="移动主机" dismiss={() => setMoveDialog(undefined)}>
       <form onSubmit={(event) => {
