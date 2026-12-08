@@ -13,13 +13,10 @@ pub enum Input {
     Resize(u16, u16),
 }
 
-pub fn send(id: &str, input: Input, state: &Workspace) -> Reply<()> {
-    let sessions = state.0.lock().unwrap();
-    let session = sessions.entries.get(id).ok_or("终端已关闭")?;
-    session
-        .input
-        .try_send(input)
-        .map_err(|error| error.to_string())
+pub async fn send(id: &str, input: Input, state: &Workspace) -> Reply<()> {
+    let sender = state.0.lock().unwrap().entries.get(id)
+        .map(|session| session.input.clone()).ok_or("终端已关闭")?;
+    sender.send(input).await.map_err(|_| "终端已关闭".to_owned())
 }
 
 async fn wait_for_ssh_reply(
@@ -91,7 +88,7 @@ pub async fn open_ssh(
     state: &Workspace,
 ) -> Reply<()> {
     let container = container.as_deref().map(docker_id).transpose()?;
-    let connect = async {
+    let prepare_pty = async {
         let mut channel = remote
             .handle
             .channel_open_session()
@@ -110,13 +107,19 @@ pub async fn open_ssh(
             .await
             .map_err(|error| error.to_string())?;
         wait_for_ssh_reply(&mut channel, &events, "目标主机拒绝分配 SSH 终端").await?;
+        Ok::<_, String>(channel)
+    };
+    let probe_shell = async { enhanced && container.is_none() && remote.uses_bash().await };
+    let connect = async {
+        let (channel, use_bash) = tokio::join!(prepare_pty, probe_shell);
+        let mut channel = channel?;
         if let Some(container) = container {
             let command = format!("docker exec -it {container} sh -c 'command -v bash >/dev/null && exec bash; exec sh'");
             channel
                 .exec(true, command)
                 .await
                 .map_err(|error| error.to_string())?;
-        } else if enhanced && remote.uses_bash().await {
+        } else if use_bash {
             channel
                 .exec(
                     true,
@@ -168,31 +171,22 @@ pub async fn open_ssh(
         );
     }
     tauri::async_runtime::spawn(async move {
-        let mut plain = PlainLog::default();
-        let opened = async {
-            let Some(path) = log_directory? else {
-                return Ok(None);
-            };
-            let mut directory = tokio::fs::DirBuilder::new();
-            directory.recursive(true);
-            #[cfg(unix)]
-            directory.mode(0o700);
-            directory.create(&path).await.map_err(|error| error.to_string())?;
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            let suffix = uuid::Uuid::new_v4().to_string();
-            let filename = format!("{stamp}_{log_host}_{}.log", &suffix[..8]);
-            let mut options = tokio::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            options.mode(0o600);
-            options.open(path.join(filename)).await.map(Some).map_err(|error| error.to_string())
-        };
-        let mut log = match opened.await {
-            Ok(file) => file,
-            Err(error) => {
-                let _ = events.send(TerminalEvent::Warning {
-                    message: format!("无法创建终端日志 · {error}"),
+        let mut logger = match log_directory {
+            Ok(Some(path)) => {
+                let (send, receive) = async_mpsc::channel(64);
+                let warnings = events.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = write_terminal_log(path, log_host, plain_logs, receive).await {
+                        let _ = warnings.send(TerminalEvent::Warning {
+                            message: format!("终端日志写入失败 · {error}"),
+                        });
+                    }
                 });
+                Some(send)
+            }
+            Ok(None) => None,
+            Err(message) => {
+                let _ = events.send(TerminalEvent::Warning { message });
                 None
             }
         };
@@ -211,12 +205,14 @@ pub async fn open_ssh(
                 message = channel.wait() => match message {
                     Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                         if events.send(TerminalEvent::Output { bytes: data.to_vec() }).is_err() { break; }
-                        if let Some(file) = log.as_mut() {
-                            let cleaned;
-                            let bytes = if plain_logs { cleaned = plain.strip(&data); cleaned.as_slice() } else { &data };
-                            if let Err(error) = file.write_all(bytes).await {
-                                log = None;
-                                let _ = events.send(TerminalEvent::Warning { message: format!("终端日志写入失败 · {error}") });
+                        if let Some(sender) = &logger {
+                            if let Err(error) = sender.try_send(data.to_vec()) {
+                                if matches!(error, async_mpsc::error::TrySendError::Full(_)) {
+                                    let _ = events.send(TerminalEvent::Warning {
+                                        message: "日志写入速度不足，本次会话已停止记录".into(),
+                                    });
+                                }
+                                logger = None;
                             }
                         }
                     }
@@ -226,9 +222,45 @@ pub async fn open_ssh(
                 },
             }
         }
+        drop(logger);
         let _ = channel.close().await;
         let _ = events.send(TerminalEvent::Exit { normal });
     });
+    Ok(())
+}
+
+async fn write_terminal_log(
+    path: std::path::PathBuf,
+    host: String,
+    plain_logs: bool,
+    mut receive: async_mpsc::Receiver<Vec<u8>>,
+) -> std::io::Result<()> {
+    let mut directory = tokio::fs::DirBuilder::new();
+    directory.recursive(true);
+    #[cfg(unix)]
+    directory.mode(0o700);
+    directory.create(&path).await?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let suffix = uuid::Uuid::new_v4().to_string();
+    let filename = format!("{stamp}_{host}_{}.log", &suffix[..8]);
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let file = options.open(path.join(filename)).await?;
+    let mut file = tokio::io::BufWriter::new(file);
+    let mut plain = PlainLog::default();
+    let mut chunks = Vec::with_capacity(16);
+    while receive.recv_many(&mut chunks, 16).await != 0 {
+        for bytes in chunks.drain(..) {
+            if plain_logs {
+                file.write_all(&plain.strip(&bytes)).await?;
+            } else {
+                file.write_all(&bytes).await?;
+            }
+        }
+        file.flush().await?;
+    }
     Ok(())
 }
 

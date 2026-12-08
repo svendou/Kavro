@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from "react";
 import { ChevronDown, ChevronRight, FolderPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
 import { id, moveItem } from "./data";
 import { updateConfig } from "./settings";
-import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, Modal, SelectField } from "./ui";
+import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, Modal, moveByPointer, SelectField } from "./ui";
 import { commandParameters, renderCommand } from "./commandParameters";
 
 type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean; order?: number; favoriteOrder?: number };
@@ -143,16 +143,13 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     } catch (failure) { setError(String(failure)); }
   }
 
-  function row(command: Command, nested = false) {
+  function row(command: Command) {
     const count = commandParameters(command.text).length;
     const dragType = favorites ? favoriteDragType : commandDragType;
-    return <div key={command.id} className={"command-row" + (nested ? " nested" : "")}
+    return <div key={command.id} className="command-row"
       {...folderDrop(dragType, (id) => favorites ? reorderFavorites(id, command.id) : moveCommand(id, command.folder, command.id))}>
-      <button type="button" className="command-open" draggable onDragEnd={() => setShowRootDrop(false)} onDragStart={(event) => {
-        if (!favorites && command.folder) setShowRootDrop(true);
-        event.dataTransfer.setData(dragType, command.id);
-        event.dataTransfer.effectAllowed = "move";
-      }} onClick={() => open(command)} title={command.name}>
+      <button type="button" className="command-open"
+        {...moveByPointer(dragType, command.id, !favorites && command.folder ? setShowRootDrop : undefined)} onClick={() => open(command)} title={command.name}>
         <Zap size={14} /><span><strong>{command.name}</strong></span>
       </button>
       {count > 0 && <span className="command-count" title={count + " 个参数"}>{count} 参数</span>}
@@ -220,7 +217,9 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
               { label: "删除文件夹", danger: true, action: () => setRemove({ folder }) },
             ]} />
           </div>
-          {(query || !collapsed[folder.id]) && matching.filter((command) => command.folder === folder.id).map((command) => row(command, true))}
+          {(query || !collapsed[folder.id]) && <div className="folder-children">
+            {matching.filter((command) => command.folder === folder.id).map((command) => row(command))}
+          </div>}
         </section>)}
         {matching.filter((command) => !folders.some((folder) => folder.id === command.folder)).map((command) => row(command))}
         {query && !matching.length && <p className="inline-empty">没有匹配的快捷指令</p>}

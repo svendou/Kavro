@@ -14,6 +14,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   const [version, setVersion] = useState("");
   const [available, setAvailable] = useState<Update>();
   const [ready, setReady] = useState(false);
+  const [installFailed, setInstallFailed] = useState(false);
   const [pending, setPending] = useState(false);
   const [installable, setInstallable] = useState(true);
   const [installer, setInstaller] = useState<{ kind: string; url: string }>();
@@ -65,6 +66,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
       setAvailable(next ?? undefined);
       setInstaller(undefined);
       setReady(false);
+      setInstallFailed(false);
       if (!next) {
         setStatus(manual ? "当前已是最新版本" : "");
       } else {
@@ -115,7 +117,8 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
     } catch (error) {
       downloaded.current = undefined;
       setReady(false);
-      setStatus("更新失败 · " + message(error));
+      setInstallFailed(true);
+      setStatus("更新失败 · " + message(error) + "。也可以通过发布页重新下载安装包。");
     } finally {
       busy.current = false;
       setPending(false);
@@ -124,7 +127,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   async function openRelease(url = releases) {
     try { await openUrl(url); } catch (error) { setStatus(message(error)); }
   }
-  return { version, available, ready, pending, status, progress, installable, installer, checkForUpdate, downloadAvailable, install, openRelease };
+  return { version, available, ready, pending, status, progress, installable, installFailed, installer, checkForUpdate, downloadAvailable, install, openRelease };
 }
 
 export function Updates({ updates, connected }: { updates: ReturnType<typeof useUpdates>; connected: boolean }) {
@@ -161,7 +164,7 @@ export function Updates({ updates, connected }: { updates: ReturnType<typeof use
       <button className="pill" disabled={!hasDesktop} onClick={() => void updates.openRelease()}>发布页</button>
       {updates.installer && <button className="pill primary" onClick={() => void updates.openRelease(updates.installer?.url)}>下载 {updates.installer.kind}</button>}
       <button className="pill" disabled={!hasDesktop || updates.pending} onClick={() => void updates.checkForUpdate()}>检查更新</button>
-      {updates.available && updates.installable && !updates.ready && !updates.progress && <button className="pill primary"
+      {updates.available && updates.installable && !updates.installFailed && !updates.ready && !updates.progress && <button className="pill primary"
         disabled={updates.pending} onClick={() => void updates.downloadAvailable()}>下载更新</button>}
       {updates.ready && <button className="pill primary" disabled={updates.pending} onClick={() => void updates.install()}>重启更新</button>}
     </footer>

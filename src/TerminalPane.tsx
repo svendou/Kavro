@@ -150,7 +150,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
   }, [preferences.wheelZoom, zoom]);
   useEffect(() => {
     const element = holder.current;
-    if (!element || !fontsReady) return;
+    if (!element) return;
     if (!hasDesktop) {
       setStatus("请在 Kavro 桌面应用中打开终端");
       return;
@@ -166,7 +166,8 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       cursorBlink: options.terminal.cursorBlink,
       rightClickSelectsWord: false,
       cursorStyle: options.terminal.cursorStyle,
-      fontFamily: terminalFonts[options.terminalFont],
+      fontFamily: document.fonts.check("13px " + terminalFonts[options.terminalFont].split(",")[0])
+        ? terminalFonts[options.terminalFont] : terminalFonts.system,
       fontSize: options.size,
       fontWeight: 400,
       fontWeightBold: 600,
@@ -360,9 +361,24 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       }, 55);
     }
     refit.current = scheduleFit;
-    const resize = terminal.onResize(({ cols, rows }) => {
-      if (opened && !ended) void request("terminal_resize", { id: pane.id, cols, rows }).catch(() => undefined);
-    });
+    let resizePending = false;
+    let nextSize: { cols: number; rows: number } | undefined;
+    function sendResize(cols: number, rows: number) {
+      nextSize = { cols, rows };
+      if (opened && !ended && !resizePending) void flushResize();
+    }
+    async function flushResize() {
+      resizePending = true;
+      try {
+        while (mounted && !ended && nextSize) {
+          const size = nextSize;
+          nextSize = undefined;
+          await request("terminal_resize", { id: pane.id, ...size });
+        }
+      } catch { nextSize = undefined; }
+      finally { resizePending = false; }
+    }
+    const resize = terminal.onResize(({ cols, rows }) => sendResize(cols, rows));
     const selection = terminal.onSelectionChange(() => {
       if (!currentPreferences.current.terminal.copyOnSelect) return;
       const value = terminal.getSelection();
@@ -394,6 +410,15 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       return events;
     }
 
+    async function enterCredential(host: Connection, reason: string | null) {
+      const auth = await askCredential(host, reason, pane.id);
+      if (auth && mounted) {
+        Object.assign(host, auth);
+        return true;
+      }
+      if (mounted) { setStatus("连接已取消"); setClosed(true); onStatus(pane.id, false); }
+      return false;
+    }
     async function open() {
       const args = {
         id: pane.id, cols: terminal.cols, rows: terminal.rows,
@@ -422,14 +447,15 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
               }
               if (response.changed) host.previousFingerprint = host.fingerprint;
               host.fingerprint = response.fingerprint;
-            } else {
-              const auth = await askCredential(host, response.reason, pane.id);
-              if (!auth) {
-                if (mounted) { setStatus("连接已取消"); setClosed(true); onStatus(pane.id, false); }
-                return;
+              if (!host.secret && !host.keyFile && !host.agent) {
+                const saved = await request<boolean>("has_ssh_credential", {
+                  profile: host.id,
+                  identity: { hostname: host.hostname.trim(), username: host.username.trim(), port: host.port,
+                    fingerprint: host.previousFingerprint ?? host.fingerprint },
+                }).catch(() => false);
+                if (!mounted || (!saved && !await enterCredential(host, null))) return;
               }
-              Object.assign(host, auth);
-            }
+            } else if (!await enterCredential(host, response.reason)) return;
           }
           if (!mounted && response?.type !== "connected") return;
         } else {
@@ -440,6 +466,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           void request("close_terminal", { id: pane.id });
           return;
         }
+        sendResize(terminal.cols, terminal.rows);
         setStatus("");
         if (!ended) { onReconnected(); onStatus(pane.id, true); }
         if (focusOnOpen.current && element?.offsetWidth) terminal.focus();
@@ -471,11 +498,12 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       finder.current = null;
       if (opened) void request("close_terminal", { id: pane.id });
     };
-  }, [pane, onPath, onStatus, trust, saveTrust, askCredential, notify, fontsReady]);
+  }, [pane, onPath, onStatus, trust, saveTrust, askCredential, notify]);
 
   useEffect(() => {
     const terminal = term.current;
     if (!terminal || !fontsReady) return;
+    terminal.options.fontFamily = terminalFonts[currentPreferences.current.terminalFont];
     if (!preferences.terminal.webgl) {
       webglAddon.current?.dispose();
       webglAddon.current = undefined;

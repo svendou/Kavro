@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { DragEvent, ReactNode } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react";
 
@@ -32,25 +32,74 @@ export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop 
   </dialog>;
 }
 
+const dropHandlers = new WeakMap<HTMLElement, (id: string) => void>();
+
 export function folderDrop(type: string, move: (id: string) => void) {
   return {
-    onDragOver(event: DragEvent<HTMLElement>) {
-      if (!event.dataTransfer.types.includes(type)) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
-      event.currentTarget.classList.add("drop-target");
+    "data-kavro-drop": type,
+    ref: (element: HTMLElement | null) => {
+      if (element) dropHandlers.set(element, move);
     },
-    onDragLeave(event: DragEvent<HTMLElement>) {
-      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
-        event.currentTarget.classList.remove("drop-target");
-    },
-    onDrop(event: DragEvent<HTMLElement>) {
-      event.currentTarget.classList.remove("drop-target");
-      const id = event.dataTransfer.getData(type);
-      if (!id) return;
-      event.preventDefault();
-      event.stopPropagation();
-      move(id);
+  };
+}
+
+export function moveByPointer(type: string, id: string, change?: (dragging: boolean) => void) {
+  return {
+    onPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const { pointerId, clientX, clientY } = event;
+      let dragging = false;
+      let target: HTMLElement | null = null;
+      function hit(pointer: PointerEvent) {
+        return document.elementFromPoint(pointer.clientX, pointer.clientY)
+          ?.closest<HTMLElement>('[data-kavro-drop="' + type + '"]') ?? null;
+      }
+      function track(pointer: PointerEvent) {
+        if (pointer.pointerId !== pointerId) return;
+        if (!dragging) {
+          if (Math.hypot(pointer.clientX - clientX, pointer.clientY - clientY) < 6) return;
+          dragging = true;
+          document.body.classList.add("moving-item");
+          change?.(true);
+        }
+        pointer.preventDefault();
+        const next = hit(pointer);
+        if (next === target) return;
+        target?.classList.remove("drop-target");
+        target = next;
+        target?.classList.add("drop-target");
+      }
+      function clear() {
+        document.removeEventListener("pointermove", track, true);
+        document.removeEventListener("pointerup", drop, true);
+        document.removeEventListener("pointercancel", cancel, true);
+        window.removeEventListener("blur", clear);
+        target?.classList.remove("drop-target");
+        document.body.classList.remove("moving-item");
+        if (dragging) change?.(false);
+      }
+      function cancel(pointer: PointerEvent) {
+        if (pointer.pointerId === pointerId) clear();
+      }
+      function drop(pointer: PointerEvent) {
+        if (pointer.pointerId !== pointerId) return;
+        const destination = dragging ? hit(pointer) : null;
+        if (dragging) {
+          pointer.preventDefault();
+          const suppress = (click: MouseEvent) => {
+            click.preventDefault();
+            click.stopImmediatePropagation();
+          };
+          window.addEventListener("click", suppress, { once: true, capture: true });
+          setTimeout(() => window.removeEventListener("click", suppress, true), 0);
+        }
+        clear();
+        if (destination) dropHandlers.get(destination)?.(id);
+      }
+      document.addEventListener("pointermove", track, { capture: true, passive: false });
+      document.addEventListener("pointerup", drop, true);
+      document.addEventListener("pointercancel", cancel, true);
+      window.addEventListener("blur", clear);
     },
   };
 }

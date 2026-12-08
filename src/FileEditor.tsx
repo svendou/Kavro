@@ -1,25 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { basicSetup, EditorView } from "codemirror";
-import { Prec } from "@codemirror/state";
+import { Compartment, Prec } from "@codemirror/state";
+import type { Extension } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { StreamLanguage } from "@codemirror/language";
-import { cpp } from "@codemirror/lang-cpp";
-import { css } from "@codemirror/lang-css";
-import { html } from "@codemirror/lang-html";
-import { java } from "@codemirror/lang-java";
-import { javascript } from "@codemirror/lang-javascript";
-import { json } from "@codemirror/lang-json";
-import { markdown } from "@codemirror/lang-markdown";
-import { python } from "@codemirror/lang-python";
-import { rust } from "@codemirror/lang-rust";
-import { sql } from "@codemirror/lang-sql";
-import { xml } from "@codemirror/lang-xml";
-import { yaml } from "@codemirror/lang-yaml";
-import { shell } from "@codemirror/legacy-modes/mode/shell";
-import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
-import { nginx } from "@codemirror/legacy-modes/mode/nginx";
-import { toml } from "@codemirror/legacy-modes/mode/toml";
-import { properties } from "@codemirror/legacy-modes/mode/properties";
 import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { message, request } from "./data";
@@ -36,32 +20,32 @@ const editorTheme = (dark: boolean) => EditorView.theme({
 export type EditFile = { session: string; directory: string; name: string; previous: string };
 
 const languages = [
-  { name: "JSON", matches: /\.json$/i, mode: () => json() },
-  { name: "Python", matches: /\.(py|pyw|pyi)$/i, mode: () => python() },
-  { name: "Java", matches: /\.java$/i, mode: () => java() },
-  { name: "TypeScript", matches: /\.(ts|mts|cts|tsx)$/i, mode: (name: string) => javascript({ typescript: true, jsx: /\.tsx$/i.test(name) }) },
-  { name: "JavaScript", matches: /\.(js|mjs|cjs|jsx)$/i, mode: (name: string) => javascript({ jsx: /\.jsx$/i.test(name) }) },
-  { name: "HTML", matches: /\.(html?|xhtml)$/i, mode: () => html() },
-  { name: "CSS", matches: /\.css$/i, mode: () => css() },
-  { name: "XML", matches: /\.(xml|xsd|svg|plist|xsl)$/i, mode: () => xml() },
-  { name: "C / C++", matches: /\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$/i, mode: () => cpp() },
-  { name: "Rust", matches: /\.rs$/i, mode: () => rust() },
-  { name: "SQL", matches: /\.sql$/i, mode: () => sql() },
-  { name: "Markdown", matches: /\.(md|markdown)$/i, mode: () => markdown() },
-  { name: "YAML", matches: /\.ya?ml$/i, mode: () => yaml() },
-  { name: "TOML", matches: /\.toml$/i, mode: () => StreamLanguage.define(toml) },
-  { name: "Shell", matches: /(?:\.(?:sh|bash|zsh)|^\.(?:bashrc|bash_profile|zshrc|zprofile|profile))$/i, mode: () => StreamLanguage.define(shell) },
-  { name: "Dockerfile", matches: /^(?:dockerfile|containerfile)(?:\.|$)/i, mode: () => StreamLanguage.define(dockerFile) },
-  { name: "配置文件", matches: /(?:\.(?:ini|properties)$|^\.env(?:\.|$))/i, mode: () => StreamLanguage.define(properties) },
+  { name: "JSON", matches: /\.json$/i, load: () => import("@codemirror/lang-json").then(({ json }) => json()) },
+  { name: "Python", matches: /\.(py|pyw|pyi)$/i, load: () => import("@codemirror/lang-python").then(({ python }) => python()) },
+  { name: "Java", matches: /\.java$/i, load: () => import("@codemirror/lang-java").then(({ java }) => java()) },
+  { name: "TypeScript", matches: /\.(ts|mts|cts|tsx)$/i, load: (name: string) => import("@codemirror/lang-javascript").then(({ javascript }) => javascript({ typescript: true, jsx: /\.tsx$/i.test(name) })) },
+  { name: "JavaScript", matches: /\.(js|mjs|cjs|jsx)$/i, load: (name: string) => import("@codemirror/lang-javascript").then(({ javascript }) => javascript({ jsx: /\.jsx$/i.test(name) })) },
+  { name: "HTML", matches: /\.(html?|xhtml)$/i, load: () => import("@codemirror/lang-html").then(({ html }) => html()) },
+  { name: "CSS", matches: /\.css$/i, load: () => import("@codemirror/lang-css").then(({ css }) => css()) },
+  { name: "XML", matches: /\.(xml|xsd|svg|plist|xsl)$/i, load: () => import("@codemirror/lang-xml").then(({ xml }) => xml()) },
+  { name: "C / C++", matches: /\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$/i, load: () => import("@codemirror/lang-cpp").then(({ cpp }) => cpp()) },
+  { name: "Rust", matches: /\.rs$/i, load: () => import("@codemirror/lang-rust").then(({ rust }) => rust()) },
+  { name: "SQL", matches: /\.sql$/i, load: () => import("@codemirror/lang-sql").then(({ sql }) => sql()) },
+  { name: "Markdown", matches: /\.(md|markdown)$/i, load: () => import("@codemirror/lang-markdown").then(({ markdown }) => markdown()) },
+  { name: "YAML", matches: /\.ya?ml$/i, load: () => import("@codemirror/lang-yaml").then(({ yaml }) => yaml()) },
+  { name: "TOML", matches: /\.toml$/i, load: () => import("@codemirror/legacy-modes/mode/toml").then(({ toml }) => StreamLanguage.define(toml)) },
+  { name: "Shell", matches: /(?:\.(?:sh|bash|zsh)|^\.(?:bashrc|bash_profile|zshrc|zprofile|profile))$/i, load: () => import("@codemirror/legacy-modes/mode/shell").then(({ shell }) => StreamLanguage.define(shell)) },
+  { name: "Dockerfile", matches: /^(?:dockerfile|containerfile)(?:\.|$)/i, load: () => import("@codemirror/legacy-modes/mode/dockerfile").then(({ dockerFile }) => StreamLanguage.define(dockerFile)) },
+  { name: "配置文件", matches: /(?:\.(?:ini|properties)$|^\.env(?:\.|$))/i, load: () => import("@codemirror/legacy-modes/mode/properties").then(({ properties }) => StreamLanguage.define(properties)) },
 ];
 
-function languageFor({ name, directory }: EditFile) {
+function languageFor({ name, directory }: EditFile): { name: string; load?: () => Promise<Extension> } {
   const language = languages.find(({ matches }) => matches.test(name));
-  if (language) return { name: language.name, extension: language.mode(name) };
-  if (/\.conf$/i.test(name) && (/^nginx/i.test(name) || /(?:^|\/)nginx(?:\/|$)/.test(directory))) {
-    return { name: "Nginx", extension: StreamLanguage.define(nginx) };
+  if (language) return { name: language.name, load: () => language.load(name) };
+  if (/^nginx.*\.conf$/i.test(name) || /(?:^|\/)nginx(?:\/|$)/.test(directory)) {
+    return { name: "Nginx", load: () => import("@codemirror/legacy-modes/mode/nginx").then(({ nginx }) => StreamLanguage.define(nginx)) };
   }
-  return { name: "纯文本", extension: [] };
+  return { name: "纯文本" };
 }
 
 export function FileEditor({ file, dismiss, saved, dark }: {
@@ -79,10 +63,11 @@ export function FileEditor({ file, dismiss, saved, dark }: {
   const [error, setError] = useState("");
   useEffect(() => {
     if (!root.current) return;
+    const syntax = new Compartment();
     const view = new EditorView({
       parent: root.current,
       doc: file.previous,
-      extensions: [basicSetup, editorTheme(dark), syntaxHighlighting(dark ? oneDarkHighlightStyle : defaultHighlightStyle), language.extension, EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
+      extensions: [basicSetup, editorTheme(dark), syntaxHighlighting(dark ? oneDarkHighlightStyle : defaultHighlightStyle), syntax.of([]), EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
         Prec.highest(keymap.of([{ key: "Mod-s", run: () => { void save(); return true; }, preventDefault: true }])),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -92,6 +77,11 @@ export function FileEditor({ file, dismiss, saved, dark }: {
         })],
     });
     editor.current = view;
+    void language.load?.().then((extension) => {
+      if (editor.current === view) view.dispatch({ effects: syntax.reconfigure(extension) });
+    }).catch(() => {
+      if (editor.current === view) setError("无法加载文件语法，仍可编辑文本");
+    });
     view.focus();
     return () => { view.destroy(); editor.current = null; };
   }, [file.previous]);

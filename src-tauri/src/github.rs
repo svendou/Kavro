@@ -7,6 +7,8 @@ use tauri_plugin_opener::OpenerExt;
 use crate::Reply;
 
 const API: &str = "https://api.github.com";
+const OAUTH_CLIENT_ID: &str = "Ov23liRWroZEIZjcpXDB";
+const SYNC_REPO: &str = "kavro-sync";
 const MAX_FILE: usize = 720 * 1024;
 
 fn client() -> Reply<Client> {
@@ -57,10 +59,70 @@ async fn private_repository(client: &Client, repository: &str, token: &str) -> R
             .map_err(|error| error.to_string())?,
     )
     .await?;
-    if repo["private"] != true && repo["visibility"] != "internal" {
-        return Err("请使用私有或组织内部 GitHub 仓库".into());
+    if repo["private"] != true || repo["visibility"] == "internal" {
+        return Err("请选择私有 GitHub 仓库".into());
     }
     Ok(url + "/contents/kavro-sync-v1.json")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncRepository {
+    login: String,
+    repository: String,
+}
+
+#[tauri::command]
+pub async fn github_sync_repository(token: String, existing: Option<String>) -> Reply<SyncRepository> {
+    let client = client()?;
+    let user = json_response(
+        client.get(format!("{API}/user")).bearer_auth(&token).send().await
+            .map_err(|error| error.to_string())?,
+    ).await?;
+    let login = user["login"].as_str().ok_or("无法识别 GitHub 账号")?;
+    if let Some(repository) = existing.filter(|name| {
+        name.split_once('/').is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(login))
+    }) {
+        if private_repository(&client, &repository, &token).await.is_ok() {
+            return Ok(SyncRepository { login: login.to_owned(), repository });
+        }
+    }
+    let repository = format!("{login}/{SYNC_REPO}");
+    let url = repo_url(&repository)?;
+    let current = client.get(url).bearer_auth(&token).send().await
+        .map_err(|error| error.to_string())?;
+    let repo = if current.status() == StatusCode::NOT_FOUND {
+        let created = client.post(format!("{API}/user/repos")).bearer_auth(&token)
+            .json(&json!({
+                "name": SYNC_REPO,
+                "description": "Encrypted Kavro configuration",
+                "private": true,
+                "auto_init": true
+            }))
+            .send().await.map_err(|error| error.to_string())?;
+        if created.status() == StatusCode::UNPROCESSABLE_ENTITY {
+            // Another signed-in Kavro instance may have just created the repository.
+            let existing = client.get(repo_url(&repository)?).bearer_auth(&token).send().await
+                .map_err(|error| error.to_string())?;
+            if existing.status() == StatusCode::NOT_FOUND {
+                return Err("无法创建 kavro-sync，请确认账号允许创建私有仓库".into());
+            }
+            json_response(existing).await?
+        } else {
+            json_response(created).await?
+        }
+    } else {
+        json_response(current).await?
+    };
+    if repo["private"] != true || repo["visibility"] == "internal"
+        || !repo["full_name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&repository))
+    {
+        return Err("现有 kavro-sync 仓库必须属于当前账号且设为私有".into());
+    }
+    if repo["permissions"]["push"] == false {
+        return Err("当前账号没有写入 kavro-sync 的权限".into());
+    }
+    Ok(SyncRepository { login: login.to_owned(), repository })
 }
 
 #[derive(Serialize)]
@@ -137,24 +199,16 @@ pub struct DeviceCode {
 }
 
 #[tauri::command]
-pub async fn github_device_start(app: AppHandle, client_id: String) -> Reply<DeviceCode> {
-    if client_id.len() > 64
-        || client_id.is_empty()
-        || !client_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        return Err("GitHub Client ID 无效".into());
-    }
+pub async fn github_device_start(app: AppHandle) -> Reply<DeviceCode> {
     let response = client()?
         .post("https://github.com/login/device/code")
         .header("Accept", "application/json")
-        .form(&[("client_id", client_id.as_str()), ("scope", "repo")])
+        .form(&[("client_id", OAUTH_CLIENT_ID), ("scope", "repo")])
         .send()
         .await
         .map_err(|error| error.to_string())?;
     let code = serde_json::from_value(json_response(response).await?)
-        .map_err(|_| "无法启动 GitHub 设备授权。请确认 Client ID 已启用 Device Flow")?;
+        .map_err(|_| "无法启动 GitHub 设备授权。请稍后重试")?;
     app.opener()
         .open_url("https://github.com/login/device", None::<&str>)
         .map_err(|error| error.to_string())?;
@@ -162,12 +216,12 @@ pub async fn github_device_start(app: AppHandle, client_id: String) -> Reply<Dev
 }
 
 #[tauri::command]
-pub async fn github_device_poll(client_id: String, device_code: String) -> Reply<Value> {
+pub async fn github_device_poll(device_code: String) -> Reply<Value> {
     let response = client()?
         .post("https://github.com/login/oauth/access_token")
         .header("Accept", "application/json")
         .form(&[
-            ("client_id", client_id.as_str()),
+            ("client_id", OAUTH_CLIENT_ID),
             ("device_code", device_code.as_str()),
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
         ])

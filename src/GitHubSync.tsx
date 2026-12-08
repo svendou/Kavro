@@ -5,6 +5,7 @@ import { PasswordVisibility } from "./PasswordInput";
 import { configSnapshot, portableSnapshot, replaceSnapshot, updateConfig } from "./settings";
 import { decryptSnapshot, encryptSnapshot } from "./syncCrypto";
 
+type SyncRepository = { login: string; repository: string };
 type RemoteSnapshot = { sha: string; content: string };
 type DeviceCode = { device_code: string; user_code: string; interval: number; expires_in: number };
 type RequestState = {
@@ -25,6 +26,7 @@ function snapshotCounts(snapshot: Record<string, unknown>) {
 }
 const targetKey = "kavro-sync-target";
 let sessionToken = "";
+let sessionLogin = "";
 
 function readTarget() {
   try { return JSON.parse(localStorage.getItem(targetKey) ?? '""') as string; }
@@ -59,19 +61,21 @@ export function GitHubSync() {
     }).catch(() => undefined);
     return () => { mounted = false; };
   }, []);
-  const [clientId, setClientId] = useState("");
+  const [loginName, setLoginName] = useState(sessionLogin);
   const [password, setPassword] = useState("");
-  const [method, setMethod] = useState<"token" | "device">("token");
+  const [method, setMethod] = useState<"token" | "device">("device");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [failure, setFailure] = useState(false);
-  const [device, setDevice] = useState<{ code: DeviceCode; clientId: string }>();
+  const [device, setDevice] = useState<DeviceCode>();
   const [prepared, setPrepared] = useState<RequestState>();
   const inFlight = useRef(false);
 
   function setAccess(value: string) {
     touched.current = true;
     sessionToken = value;
+    sessionLogin = "";
+    setLoginName("");
     setToken(value);
     setPrepared(undefined);
   }
@@ -79,34 +83,69 @@ export function GitHubSync() {
     setStatus(value);
     setFailure(error);
   }
+  async function setupRepository(access: string, existing = repository.trim()) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    report("正在准备私有同步仓库…");
+    try {
+      const target = await request<SyncRepository>("github_sync_repository", { token: access, existing: existing || null });
+      sessionLogin = target.login;
+      setLoginName(target.login);
+      setRepository(target.repository);
+      updateConfig({ [targetKey]: target.repository });
+      try {
+        await request("github_saved_token", { save: access });
+        setSaved(true);
+        report("已连接 GitHub，输入加密口令即可同步");
+      } catch (error) {
+        report("已连接 GitHub · " + message(error), true);
+      }
+    } catch (error) { report(message(error), true); }
+    finally { setBusy(false); inFlight.current = false; }
+  }
+
   async function login() {
     setBusy(true);
     try {
-      const invite = await request<DeviceCode>("github_device_start", { clientId: clientId.trim() });
-      setDevice({ code: invite, clientId: clientId.trim() });
-      report("等待 GitHub 授权");
+      setDevice(await request<DeviceCode>("github_device_start"));
+      report("请在浏览器输入设备码并授权");
     } catch (error) { report(message(error), true); }
     finally { setBusy(false); }
+  }
+
+  async function signOut() {
+    try {
+      await request("github_saved_token", { save: "" });
+      setSaved(false);
+    } catch (error) {
+      if (saved) { report(message(error), true); return; }
+    }
+    setDevice(undefined);
+    setAccess("");
+    report("已断开 GitHub");
   }
 
   useEffect(() => {
     if (!device) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
-    const expiry = Date.now() + device.code.expires_in * 1000;
-    let seconds = Math.max(5, device.code.interval);
+    const expiry = Date.now() + device.expires_in * 1000;
+    let seconds = Math.max(5, device.interval);
     async function poll() {
       if (!device || !active) return;
       if (Date.now() >= expiry) { report("设备码已过期", true); setDevice(undefined); return; }
       try {
         const result = await request<{ access_token?: string; error?: string }>("github_device_poll", {
-          clientId: device.clientId, deviceCode: device.code.device_code,
+          deviceCode: device.device_code,
         });
         if (!active) return;
         if (result.access_token) {
           setAccess(result.access_token);
           setDevice(undefined);
-          report("GitHub 已授权");
+          const existing = repository.trim();
+          setRepository("");
+          await setupRepository(result.access_token, existing);
           return;
         }
         if (result.error === "slow_down") seconds += 5;
@@ -151,7 +190,7 @@ export function GitHubSync() {
     try {
       if (JSON.stringify(configSnapshot()) !== prepared.before) throw new Error("本机配置已变化，请重新读取同步状态");
       if (prepared.direction !== "upload") {
-        await replaceSnapshot(prepared.snapshot);
+        await replaceSnapshot(prepared.snapshot, prepared.direction === "local");
         report("已恢复到本机");
       } else {
         const content = await encryptSnapshot(prepared.snapshot, password);
@@ -169,7 +208,7 @@ export function GitHubSync() {
     setPrepared(undefined);
     try {
       const before = configSnapshot();
-      const content = await request<string | null>("local_backup", { content: save ? await encryptSnapshot(portableSnapshot(before), password) : null });
+      const content = await request<string | null>("local_backup", { content: save ? await encryptSnapshot(before, password) : null });
       if (content === null) return;
       if (save) report("已导出加密备份");
       else setPrepared({ direction: "local", before: JSON.stringify(before), snapshot: await decryptSnapshot(content.trim(), password) });
@@ -180,34 +219,37 @@ export function GitHubSync() {
   const enabled = Boolean(repository.trim() && token.trim() && password.length >= 12);
   return <div className="sync-form">
     <h3>GitHub 同步</h3>
-    <label>私有仓库<input value={repository} onChange={(event) => { setRepository(event.target.value); setPrepared(undefined); }}
-      placeholder="owner/repository" disabled={busy} /></label>
-    <fieldset className="auth-options" aria-label="GitHub 授权方式">
-      <label><input type="radio" checked={method === "token"} disabled={busy} name="github-auth" onChange={() => { setMethod("token"); setDevice(undefined); }} /><span>令牌</span></label>
-      <label><input type="radio" checked={method === "device"} disabled={busy} name="github-auth" onChange={() => setMethod("device")} /><span>GitHub 登录</span></label>
-    </fieldset>
-    {method === "token" ? <SecretField key="token" label="仓库令牌" value={token} disabled={busy}
-      placeholder="细粒度令牌，需 Contents 读写权限" change={setAccess} />
-      : <>
-        <label>OAuth Client ID<input autoComplete="off" value={clientId} disabled={busy || !!device}
-          placeholder="启用 Device Flow 的 GitHub OAuth App" onChange={(event) => setClientId(event.target.value)} /></label>
-        {device ? <div className="sync-method">
-          <button type="button" className="pill" onClick={() => void openUrl("https://github.com/login/device").catch((error) => report(message(error), true))}>打开授权页</button>
-          <code>{device.code.user_code}</code>
-          <button type="button" className="pill" onClick={() => setDevice(undefined)}>取消</button>
-        </div> : <button type="button" className="pill" disabled={busy || !clientId.trim()} onClick={() => void login()}>授权登录</button>}
-        {token && <button type="button" className="text-action" onClick={() => { setAccess(""); report("已退出授权"); }}>退出授权</button>}
+    {method === "device" && <>
+      {device ? <div className="sync-method">
+        <code aria-label="GitHub 设备码">{device.user_code}</code>
+        <button type="button" className="pill" onClick={() => void openUrl("https://github.com/login/device").catch((error) => report(message(error), true))}>打开浏览器</button>
+        <button type="button" className="pill" onClick={() => { setDevice(undefined); report(""); }}>取消授权</button>
+      </div> : <div className="sync-method">
+        {token && repository ? <strong>{loginName ? "@" + loginName : "已连接 GitHub"} · {repository}</strong>
+          : <button type="button" className="pill primary" disabled={busy}
+            onClick={() => void (token ? setupRepository(token) : login())}>{token ? "准备私有仓库" : "连接 GitHub"}</button>}
+        {token && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>断开连接</button>}
+      </div>}
+    </>}
+    {!device && <details>
+      <summary>使用现有私有仓库或令牌</summary>
+      <label>私有仓库<input value={repository} onChange={(event) => { setRepository(event.target.value); setPrepared(undefined); }}
+        placeholder="owner/repository" disabled={busy} /></label>
+      <button type="button" className="pill" disabled={busy} onClick={() => setMethod(method === "token" ? "device" : "token")}>
+        {method === "token" ? "返回 GitHub 登录" : "使用仓库令牌"}
+      </button>
+      {method === "token" && <>
+        <SecretField key="token" label="仓库令牌" value={token} disabled={busy}
+          placeholder="需要 Contents 读写权限" change={setAccess} />
+        <div className="sync-method">
+          <button type="button" className="pill" disabled={busy || !token.trim()} onClick={() => {
+            void request("github_saved_token", { save: token.trim() }).then(() => { setSaved(true); report("令牌已存入系统凭据库"); })
+              .catch((failure) => report(message(failure), true));
+          }}>记住令牌</button>
+          {saved && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>清除令牌</button>}
+        </div>
       </>}
-    <div className="sync-method">
-      <button type="button" className="pill" disabled={busy || !token.trim()} onClick={() => {
-        void request("github_saved_token", { save: token.trim() }).then(() => { setSaved(true); report("令牌已存入系统凭据库"); })
-          .catch((failure) => report(message(failure), true));
-      }}>记住令牌</button>
-      {saved && <button type="button" className="pill" disabled={busy} onClick={() => {
-        void request("github_saved_token", { save: "" }).then(() => { setSaved(false); setAccess(""); report("已清除保存的令牌"); })
-          .catch((failure) => report(message(failure), true));
-      }}>清除已保存令牌</button>}
-    </div>
+    </details>}
     <SecretField key="passphrase" label="加密口令" value={password} disabled={busy} placeholder="至少 12 个字符"
       change={(value) => { setPassword(value); setPrepared(undefined); }}
       hint={password.length > 0 && password.length < 12 ? `还需输入 ${12 - password.length} 个字符` : undefined} />

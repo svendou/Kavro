@@ -79,9 +79,29 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: node -e "const fs=require('node:fs'); const version=require('./package.json').version; if (process.env.GITHUB_REF_NAME!=='v'+version || require('./src-tauri/tauri.conf.json').version!==version || !fs.readFileSync('src-tauri/Cargo.toml','utf8').includes('version = '+JSON.stringify(version))) process.exit(1)"
       - name: Build and sign bundles
+        if: runner.os != 'macOS'
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+      - name: Build and sign macOS bundles
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -z "$APPLE_CERTIFICATE" ]]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+            export APPLE_SIGNING_IDENTITY=-
+          fi
+          if [[ -z "${APPLE_CERTIFICATE:-}" || -z "$APPLE_ID" || -z "$APPLE_PASSWORD" || -z "$APPLE_TEAM_ID" ]]; then
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
       - name: Verify Windows install directory and desktop icon
         if: runner.os == 'Windows'
         shell: pwsh
@@ -110,7 +130,16 @@ jobs:
           $shell = New-Object -ComObject WScript.Shell
           $link = $shell.CreateShortcut($shortcut)
           if ($link.TargetPath -ne $installed -or $link.IconLocation.Split(',')[0] -ne $icon) { throw "Unexpected icon or target for $shortcut" }
-          Write-Output "Verified $installed, its configuration directory, and desktop icon"
+          $updateProbe = Join-Path $configFolder 'user-kavro-ci'
+          New-Item -Path $updateProbe -ItemType Directory -Force | Out-Null
+          $probeConfig = Join-Path $updateProbe 'config.json'
+          Set-Content -LiteralPath $probeConfig -Value '{"kavro-preferences":{"size":17}}'
+          $expected = (Get-FileHash -LiteralPath $probeConfig).Hash
+          $upgrade = Start-Process -FilePath $installer.FullName -ArgumentList '/S','/UPDATE' -WindowStyle Hidden -Wait -PassThru
+          if ($upgrade.ExitCode -ne 0 -or !(Test-Path -LiteralPath $probeConfig) -or (Get-FileHash -LiteralPath $probeConfig).Hash -ne $expected) {
+            throw "Kavro update failed to preserve the installation-side user configuration"
+          }
+          Write-Output "Verified $installed, in-place update, configuration directory, and desktop icon"
       - name: Name and verify the Mac installer
         if: runner.os == 'macOS'
         shell: bash

@@ -75,6 +75,7 @@ pub struct Remote {
     pub hostname: String,
     pub handle: client::Handle<CheckKey>,
     sftp: OnceCell<SftpSession>,
+    directory_sftp: Mutex<Option<SftpSession>>,
     bash: OnceCell<bool>,
     linux: OnceCell<bool>,
     last_sample: Mutex<Option<Sample>>,
@@ -87,39 +88,49 @@ async fn authenticate_agent(
 ) -> Reply<()> {
     use russh::keys::agent::{client::AgentClient, AgentIdentity};
 
-    #[cfg(unix)]
-    let agent = AgentClient::connect_env().await;
-    #[cfg(windows)]
-    let agent = {
-        let configured = std::env::var("SSH_AUTH_SOCK")
-            .ok()
-            .filter(|path| path.to_ascii_lowercase().starts_with(r"\\.\pipe\"));
-        if let Some(path) = configured {
-            AgentClient::connect_named_pipe(path).await.map(AgentClient::dynamic)
-        } else {
-            match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
-                Ok(agent) => Ok(agent.dynamic()),
-                Err(_) => AgentClient::connect_pageant().await.map(AgentClient::dynamic),
-            }
-        }
-    };
-    let mut agent = agent.map_err(|error| format!("无法连接本机 SSH Agent · {error}"))?;
-    let hash = handle
-        .best_supported_rsa_hash()
-        .await
-        .map_err(|error| error.to_string())?
-        .flatten();
-    let identities = agent
-        .request_identities()
-        .await
-        .map_err(|error| error.to_string())?;
-
     let preferred = key_file
         .map(|path| {
             russh::keys::load_public_key(crate::files::local_path(path))
                 .map_err(|error| format!("无法读取 Agent 公钥 · {error}"))
         })
         .transpose()?;
+    let hash = handle
+        .best_supported_rsa_hash()
+        .await
+        .map_err(|error| error.to_string())?
+        .flatten();
+
+    #[cfg(unix)]
+    let mut agent = AgentClient::connect_env().await
+        .map_err(|error| format!("无法连接本机 SSH Agent · {error}"))?;
+    #[cfg(unix)]
+    let identities = agent.request_identities().await.map_err(|error| error.to_string())?;
+
+    #[cfg(windows)]
+    let (mut agent, identities) = {
+        let configured = std::env::var("SSH_AUTH_SOCK").ok().filter(|path| !path.is_empty());
+        let pipe = configured.as_deref()
+            .filter(|path| path.to_ascii_lowercase().starts_with(r"\\.\pipe\"))
+            .unwrap_or(r"\\.\pipe\openssh-ssh-agent");
+        let primary = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut agent = AgentClient::connect_named_pipe(pipe).await?.dynamic();
+            let identities = agent.request_identities().await?;
+            Ok::<_, russh::keys::Error>((agent, identities))
+        }).await;
+        let matched = |identities: &[AgentIdentity]| identities.iter().any(|identity| {
+            preferred.as_ref().is_none_or(|key| key.key_data() == identity.public_key().key_data())
+        });
+        match primary {
+            Ok(Ok((agent, identities))) if matched(&identities) => (agent, identities),
+            _ => {
+                let mut agent = AgentClient::connect_pageant().await
+                    .map_err(|error| format!("无法使用本机 SSH Agent，请检查 OpenSSH、兼容命名管道或 Pageant · {error}"))?
+                    .dynamic();
+                let identities = agent.request_identities().await.map_err(|error| error.to_string())?;
+                (agent, identities)
+            }
+        }
+    };
     let matching = identities.into_iter().filter(|identity| {
         preferred
             .as_ref()
@@ -160,6 +171,7 @@ impl Remote {
         let keepalive = host.settings.keepalive.unwrap_or(20).min(300);
         let timeout = Duration::from_secs(host.settings.timeout.unwrap_or(15).clamp(5, 120));
         let config = Arc::new(client::Config {
+            nodelay: true,
             keepalive_interval: (keepalive != 0).then(|| Duration::from_secs(keepalive)),
             keepalive_max: host.settings.keepalive_failures.unwrap_or(3).clamp(1, 20),
             ..Default::default()
@@ -204,6 +216,7 @@ impl Remote {
                     hostname: hostname.to_owned(),
                     handle,
                     sftp: OnceCell::new(),
+                    directory_sftp: Mutex::new(None),
                     bash: OnceCell::new(),
                     linux: OnceCell::new(),
                     last_sample: Mutex::new(None),
@@ -212,6 +225,7 @@ impl Remote {
             )));
         }
         let mut read_error = None;
+        let mut migrate_credential = false;
         let secret = match host.secret {
             Some(secret) => Some(secret),
             None => {
@@ -222,7 +236,9 @@ impl Remote {
                     {
                         let mut prior_identity = identity.clone();
                         prior_identity.fingerprint = Some(previous);
-                        credentials::read(host.id.clone(), prior_identity).await
+                        let prior = credentials::read(host.id.clone(), prior_identity).await;
+                        migrate_credential = matches!(&prior, Ok(Some(_)));
+                        prior
                     }
                     (result, _) => result,
                 };
@@ -278,7 +294,7 @@ impl Remote {
                 reason: Some(reason),
             }));
         }
-        let warning = if (host.remember && supplied) || (!supplied && secret.is_some()) {
+        let warning = if (host.remember && supplied) || migrate_credential {
             credentials::remember(host.id, identity, secret.unwrap_or_default())
                 .await
                 .err()
@@ -290,6 +306,7 @@ impl Remote {
                 hostname: hostname.to_owned(),
                 handle,
                 sftp: OnceCell::new(),
+                    directory_sftp: Mutex::new(None),
                 bash: OnceCell::new(),
                 linux: OnceCell::new(),
                 last_sample: Mutex::new(None),
@@ -316,28 +333,33 @@ impl Remote {
             .await
     }
 
-    pub async fn sftp(&self) -> Reply<&SftpSession> {
-        self.sftp
-            .get_or_try_init(|| async {
-                let open = async {
-                    let channel = self
-                        .handle
-                        .channel_open_session()
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    channel
-                        .request_subsystem(true, "sftp")
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    SftpSession::new(channel.into_stream())
-                        .await
-                        .map_err(|error| error.to_string())
-                };
-                tokio::time::timeout(Duration::from_secs(15), open)
-                    .await
-                    .map_err(|_| "SFTP 子系统启动超时".to_owned())?
-            })
+    async fn open_sftp(&self) -> Reply<SftpSession> {
+        let open = async {
+            let channel = self.handle.channel_open_session().await.map_err(|error| error.to_string())?;
+            channel.request_subsystem(true, "sftp").await.map_err(|error| error.to_string())?;
+            SftpSession::new(channel.into_stream()).await.map_err(|error| error.to_string())
+        };
+        tokio::time::timeout(Duration::from_secs(15), open)
             .await
+            .map_err(|_| "SFTP 子系统启动超时".to_owned())?
+    }
+
+    pub async fn sftp(&self) -> Reply<&SftpSession> {
+        self.sftp.get_or_try_init(|| self.open_sftp()).await
+    }
+
+    pub async fn list_directory(&self, path: &str) -> Reply<crate::files::Directory> {
+        // A cancelled read drops this channel and releases its directory handles.
+        let cached = self.directory_sftp.lock().unwrap().take();
+        let session = match cached {
+            Some(session) => session,
+            None => self.open_sftp().await?,
+        };
+        let result = crate::files::list_remote(&session, path).await;
+        if result.is_ok() {
+            *self.directory_sftp.lock().unwrap() = Some(session);
+        }
+        result
     }
 
     pub async fn exec(&self, command: &str) -> Reply<String> {

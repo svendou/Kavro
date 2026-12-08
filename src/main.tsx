@@ -12,7 +12,7 @@ import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
 import { groupPrefix, hasDesktop, hostPrefix, id, message, moveItem, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, WorkspaceTab } from "./data";
-import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, IconButton, Modal, SelectField } from "./ui";
+import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, IconButton, Modal, moveByPointer, SelectField } from "./ui";
 import { boundsStyle, changeSplit, paneStyle, remapSplit, resizeSplit, splitLayout } from "./splits";
 import type { Direction } from "./splits";
 import { Resizer } from "./Resizer";
@@ -197,17 +197,15 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
               action: () => deleteFolder(group) },
           ]} />}
         </div>
-        {collapsed[group] !== true && children.map((host) => <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
+        {collapsed[group] !== true && children.length > 0 && <div className={group === rootGroup ? "root-children" : "folder-children"}>
+          {children.map((host) => <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
           {...folderDrop("application/x-kavro-profile", (profile) => moveHost(profile, group, host.id))}
           onContextMenu={(event) => {
             event.preventDefault();
             event.stopPropagation();
             setContext({ id: host.id, x: event.clientX, y: event.clientY });
           }}>
-          <button className="host-open" type="button" draggable onDragStart={(event) => {
-            event.dataTransfer.setData("application/x-kavro-profile", host.id);
-            event.dataTransfer.effectAllowed = "move";
-          }} onClick={(event) => {
+          <button className="host-open" type="button" {...moveByPointer("application/x-kavro-profile", host.id)} onClick={(event) => {
             if (event.detail === 1) previouslyOpen.current = isOpen(host);
             if (event.detail < 2) onPick(host);
           }} onDoubleClick={() => { if (previouslyOpen.current) newSession(host); }} title={host.name + " · " + host.username + "@" + host.hostname}>
@@ -223,6 +221,7 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
             { label: "移除主机", danger: true, action: () => remove(host) },
           ]} />
         </div>)}
+        </div>}
       </section>)}
       {groups.size === 1 && !groups.get(rootGroup)?.length && (query ? <EmptyCard icon={<Search size={18} />} title="没有匹配的主机">
         <button type="button" className="pill" onClick={() => setFilter("")}>清空搜索</button>
@@ -761,6 +760,17 @@ function App() {
   }, []);
   useEffect(() => {
     if (!macTitleBar || !desktopWindow) return;
+    const syncMenu = () => {
+      const { closeTab, newHost, newTab, fullscreen } = preferences.hotkeys;
+      void request("update_mac_shortcuts", { shortcuts: [closeTab, newHost, newTab, fullscreen] })
+        .catch((error) => notify(message(error)));
+    };
+    syncMenu();
+    const unlisten = desktopWindow.onFocusChanged(({ payload }) => { if (payload) syncMenu(); }).catch(() => undefined);
+    return () => { void unlisten.then((remove) => remove?.()); };
+  }, [preferences.hotkeys, notify]);
+  useEffect(() => {
+    if (!macTitleBar || !desktopWindow) return;
     const current = desktopWindow;
     const unlisten = current.listen<string>("kavro-menu", ({ payload }) => {
       if (document.querySelector("dialog[open]")) return;
@@ -787,7 +797,7 @@ function App() {
       onClick={() => setInspector("commands")}><Zap size={14} />收藏指令</button>
   </>;
 
-  return <div className={customTitleBar ? "app window-outline" : "app"} onDragOver={(event) => {
+  return <div className="app" onDragOver={(event) => {
     if (event.dataTransfer.types.includes("Files")) event.preventDefault();
   }} onDrop={(event) => {
     if (event.dataTransfer.types.includes("Files")) event.preventDefault();
@@ -854,10 +864,7 @@ function App() {
                     })}
                     onContextMenu={(event) => { event.preventDefault(); setTabContext({ id: entry.id, x: event.clientX, y: event.clientY }); }}
                     onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeTab(entry.id); } }}>
-                    <button role="tab" draggable onDragStart={(event) => {
-                      event.dataTransfer.setData("application/x-kavro-tab", entry.id);
-                      event.dataTransfer.effectAllowed = "move";
-                    }} onKeyDown={(event) => {
+                    <button role="tab" {...moveByPointer("application/x-kavro-tab", entry.id)} onKeyDown={(event) => {
                       if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
                         event.preventDefault();
                         const bounds = event.currentTarget.getBoundingClientRect();
@@ -939,10 +946,10 @@ function App() {
         togglePinned={() => setLayout((value) => ({ ...value, pinned: !value.pinned }))}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
-          <div className="inspector-content" hidden={inspector !== "containers"}>
+          {inspector === "containers" && <div className="inspector-content">
             <Docker session={session} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify}
               compactHeader={inspectorTabs} />
-          </div>
+          </div>}
           {inspector === "commands" && <QuickCommands favorites clickAction={preferences.shortcutClick} connected={Boolean(session)} insert={insertCommand}
             openLibrary={showCommands} header={inspectorTabs} />}
         </section>

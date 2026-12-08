@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -9,10 +9,11 @@ import type { Preferences } from "./preferences";
 import type { EditFile } from "./FileEditor";
 import { ActionMenu, FolderIcon, Modal } from "./ui";
 
-const FileEditor = lazy(() => import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })));
+const loadEditor = () => import("./FileEditor");
+const FileEditor = lazy(() => loadEditor().then(({ FileEditor }) => ({ default: FileEditor })));
 const windowsDrop = hasDesktop && /Windows/i.test(navigator.userAgent);
 type DroppedEntry = { name: string; file: File } | { name: string; localDir: string };
-type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean };
+type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean; file?: File };
 
 export type DockMode = "collapsed" | "split" | "full";
 type DirectoryState = { data?: Directory; pending: boolean; error?: string; navigate: (path: string) => void; refresh: () => void };
@@ -36,7 +37,8 @@ function useDirectory(active: boolean, id: string | null, followPath: string, ti
     return () => { current = false; };
   }, [id, active, path, query.revision, timeout, refreshFiles]);
   useEffect(() => {
-    if (id && followPath) setQuery((query) => ({ id, path: followPath, revision: query.revision + 1 }));
+    if (id && followPath) setQuery((query) => query.id === id && query.path === followPath
+      ? query : { id, path: followPath, revision: query.revision + 1 });
   }, [id, followPath]);
   const dir = data?.id === id ? data?.dir : undefined;
   return {
@@ -103,12 +105,17 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
   }, [remote]);
   const [context, setContext] = useState<{ name: string; x: number; y: number }>();
   const [sort, setSort] = useState<{ column: "name" | "bytes" | "modified" | "type"; descending: boolean }>({ column: "name", descending: false });
-  const entries = (dir.data?.entries ?? []).filter((entry) => hiddenFiles || !entry.name.startsWith(".")).sort((a, b) => {
+  const [pageSize, setPageSize] = useState(150);
+  useEffect(() => {
+    setPageSize(150);
+    if (dropList.current) dropList.current.scrollTop = 0;
+  }, [dir.data?.path, sort]);
+  const entries = useMemo(() => (dir.data?.entries ?? []).filter((entry) => hiddenFiles || !entry.name.startsWith(".")).sort((a, b) => {
     if (a.dir !== b.dir) return a.dir ? -1 : 1;
     const delta = sort.column === "name" ? nameOrder.compare(a.name, b.name)
       : sort.column === "type" ? nameOrder.compare(fileType(a), fileType(b)) : (a[sort.column] ?? -1) - (b[sort.column] ?? -1);
     return (sort.descending ? -delta : delta) || nameOrder.compare(a.name, b.name);
-  });
+  }), [dir.data?.entries, hiddenFiles, sort]);
   function go(path: string) {
     setInput(undefined);
     manual?.();
@@ -164,7 +171,7 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
         items={[{ label: "新建文件夹", action: () => manage("create") }, { label: "刷新目录", action: dir.refresh }]} />
       {dir.error && <p className="inline-error" role="alert">{dir.error}</p>}
       {!entries.length && !dir.error && <div className="inline-empty"><FolderOpen size={22} /><span>{!enabled ? "等待 SSH 连接" : !hasDesktop ? "桌面应用中可浏览文件" : dir.pending ? "正在读取目录…" : "此目录为空"}</span></div>}
-      {entries.map((entry) => <div className={"file-row" + (selection?.path === dir.data?.path && selection?.name === entry.name ? " selected" : "")} key={entry.name}
+      {entries.slice(0, pageSize).map((entry) => <div className={"file-row" + (selection?.path === dir.data?.path && selection?.name === entry.name ? " selected" : "")} key={entry.name}
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -199,6 +206,8 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
           { label: "删除", danger: true, action: () => manage("delete", entry) },
         ]} />
       </div>)}
+      {entries.length > pageSize && <button className="pill file-more" type="button"
+        onClick={() => setPageSize((size) => size + 150)}>显示更多 · {entries.length - pageSize} 项</button>}
     </div>
   </section>;
 }
@@ -214,87 +223,79 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   const [changing, setChanging] = useState(false);
   const [actionError, setActionError] = useState("");
   const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entry?: Entry }>();
-  const [conflict, setConflict] = useState<Transfer>();
+  const [conflict, setConflict] = useState<{ name: string; resolve: (overwrite: boolean) => void }>();
   const [job, setJob] = useState<{ token: string; name: string; progress?: Progress }>();
   const transferBusy = useRef(false);
   const cancelled = useRef(false);
   const [result, setResult] = useState<{ text: string; error?: boolean }>();
   const local = useDirectory(mode !== "collapsed", null, "", options.timeout, options.localPath, refreshFiles);
   const remote = useDirectory(mode !== "collapsed" && Boolean(session), session, follow ? cwd ?? "" : "", options.timeout, "", refreshFiles);
-  async function operate(target: NonNullable<typeof conflict>, overwrite = false) {
-    if (transferBusy.current) return;
-    transferBusy.current = true;
-    const progress = new Channel<Progress>();
-    const token = id();
-    setJob({ token, name: target.name });
-    setResult(undefined);
-    progress.onmessage = (value) => setJob((current) => current ? { ...current, progress: value } : current);
-    try {
-      await request("transfer_file", { ...target, id: target.session, overwrite, progress, token });
-      setResult({ text: (target.upload ? "已上传 " : "已下载 ") + target.name });
-      (target.upload ? remote : local).refresh();
-    } catch (error) {
-      if (!overwrite && message(error) === "KAVRO_TARGET_EXISTS") setConflict(target);
-      else setResult({ text: message(error), error: true });
-    } finally {
-      transferBusy.current = false;
-      setJob(undefined);
-    }
-  }
-  async function uploadDropped(items: DroppedEntry[]) {
-    if (transferBusy.current || !session || !remote.data || !items.length) return;
+  async function operate(targets: Transfer[]) {
+    if (transferBusy.current || !targets.length) return;
     transferBusy.current = true;
     cancelled.current = false;
-    const remoteDir = remote.data.path;
-    let uploaded = 0;
+    let completed = 0;
     setResult(undefined);
     try {
-      for (const item of items) {
-        if (cancelled.current) throw new Error("传输已取消");
+      for (const { file, ...target } of targets) {
         const token = id();
         const progress = new Channel<Progress>();
-        setJob({ token, name: item.name });
         progress.onmessage = (value) => setJob((current) => current?.token === token ? { ...current, progress: value } : current);
-        const target = { id: session, localDir: "localDir" in item ? item.localDir : "", remoteDir,
-          name: item.name, upload: true, overwrite: false, progress, token };
-        if ("localDir" in item) {
-          try {
-            await request("transfer_file", target);
-            uploaded++;
-          } catch (error) {
-            if (message(error) !== "KAVRO_TARGET_EXISTS") throw error;
-            setConflict({ session, localDir: item.localDir, remoteDir, name: item.name, upload: true });
-            break;
-          }
-          continue;
-        }
-        const { file } = item;
-        const staged = await request<string>("start_dropped_file", { name: item.name });
-        try {
-          for (let offset = 0; offset < file.size; offset += 262144) {
-            if (cancelled.current) throw new Error("传输已取消");
-            const bytes = new Uint8Array(await file.slice(offset, offset + 262144).arrayBuffer());
-            await request("append_dropped_file", { token: staged, chunk: Array.from(bytes) });
-          }
+        async function send(overwrite: boolean) {
           if (cancelled.current) throw new Error("传输已取消");
-          await request("transfer_file", { ...target, staged });
-          uploaded++;
-        } finally {
-          await request("discard_dropped_file", { token: staged }).catch(() => undefined);
+          setJob({ token, name: target.name });
+          const args = { ...target, id: target.session, overwrite, progress, token };
+          if (!file) {
+            await request("transfer_file", args);
+            return;
+          }
+          const staged = await request<string>("start_dropped_file", { name: target.name });
+          try {
+            for (let offset = 0; offset < file.size; offset += 262144) {
+              if (cancelled.current) throw new Error("传输已取消");
+              const chunk = new Uint8Array(await file.slice(offset, offset + 262144).arrayBuffer());
+              await request("append_dropped_file", { token: staged, chunk: Array.from(chunk) });
+            }
+            if (cancelled.current) throw new Error("传输已取消");
+            await request("transfer_file", { ...args, staged });
+          } finally {
+            await request("discard_dropped_file", { token: staged }).catch(() => undefined);
+          }
         }
+        try {
+          await send(false);
+        } catch (error) {
+          if (message(error) !== "KAVRO_TARGET_EXISTS") throw error;
+          setJob(undefined);
+          const overwrite = await new Promise<boolean>((resolve) => setConflict({ name: target.name, resolve }));
+          if (!overwrite) continue;
+          await send(true);
+        }
+        completed++;
       }
-      setResult({ text: "已上传 " + uploaded + " 个文件" });
+      setResult({ text: (targets[0].upload ? "已上传 " : "已下载 ") + completed + " 项" });
     } catch (error) {
-      setResult({ text: message(error) === "KAVRO_TARGET_EXISTS" ? "目标文件已存在，请在 Xftp 中确认覆盖" : message(error), error: true });
+      setResult({ text: message(error), error: true });
     } finally {
-      if (uploaded) remote.refresh();
+      if (completed) (targets[0].upload ? remote : local).refresh();
       transferBusy.current = false;
       setJob(undefined);
     }
   }
+  function finishConflict(overwrite: boolean) {
+    conflict?.resolve(overwrite);
+    setConflict(undefined);
+  }
+  function uploadDropped(items: DroppedEntry[]) {
+    const remoteDir = remote.data?.path;
+    if (!session || !remoteDir || remote.pending) return;
+    void operate(items.map((item) => ({
+      ...item, session, remoteDir, localDir: "localDir" in item ? item.localDir : "", upload: true,
+    })));
+  }
   function transfer(entry: Entry, upload: boolean) {
-    if (!session || !local.data || local.data.path === "此电脑" || !remote.data || job) return;
-    void operate({ session, localDir: local.data.path, remoteDir: remote.data.path, name: entry.name, upload });
+    if (!session || !local.data || local.data.path === "此电脑" || !remote.data || local.pending || remote.pending) return;
+    void operate([{ session, localDir: local.data.path, remoteDir: remote.data.path, name: entry.name, upload }]);
   }
   function openAction(isRemote: boolean, action: FileChange["action"] | "edit", entry?: Entry) {
     const directory = (isRemote ? remote : local).data?.path;
@@ -304,7 +305,8 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       if (!session || !entry) return;
       const id = session;
       const revision = ++editRequest.current;
-      void request<string>("read_remote_text", { id, directory, name: entry.name }).then((previous) => {
+      void Promise.all([request<string>("read_remote_text", { id, directory, name: entry.name }), loadEditor()])
+        .then(([previous]) => {
         if (editRequest.current === revision) setEdit({ session: id, directory, name: entry.name, previous });
       }).catch((error) => {
         if (editRequest.current === revision) setResult({ text: message(error), error: true });
@@ -332,7 +334,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   }
   const progress = job?.progress;
   const progressValue = progress?.total ? Math.min(100, progress.copied / progress.total * 100) : 0;
-  const locked = Boolean(job) || !session || !local.data || local.data.path === "此电脑" || !remote.data;
+  const locked = Boolean(job || conflict) || !session || !local.data || local.pending || local.data.path === "此电脑" || !remote.data || remote.pending;
   return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
     {mode === "collapsed" && <header className="panel-header">
       <button className="file-restore" title="展开文件面板" onClick={() => setMode("split")}>
@@ -345,7 +347,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     {mode !== "collapsed" && <>
       <div className={"file-sides " + options.layout}>
         {options.layout !== "remote" && <FileBrowser remote={false} enabled dir={local} busy={locked} columns={options.localColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entry) => transfer(entry, true)} manage={(action, entry) => openAction(false, action, entry)} />}
-        <FileBrowser remote dropFiles={session && remote.data && !job ? uploadDropped : undefined} enabled={Boolean(session)} dir={remote} busy={locked} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entry) => transfer(entry, false)} manage={(action, entry) => openAction(true, action, entry)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
+        <FileBrowser remote dropFiles={session && remote.data && !remote.pending && !job && !conflict ? uploadDropped : undefined} enabled={Boolean(session)} dir={remote} busy={locked} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entry) => transfer(entry, false)} manage={(action, entry) => openAction(true, action, entry)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
           <button type="button" className={"icon" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
           <button type="button" className="icon" title="收起文件面板" aria-label="收起文件面板" onClick={() => setMode("collapsed")}><Minus size={16} /></button>
           <button type="button" className="icon" title={mode === "full" ? "还原文件面板" : "放大文件面板"} aria-label={mode === "full" ? "还原文件面板" : "放大文件面板"} onClick={() => setMode(mode === "full" ? "split" : "full")}>
@@ -360,11 +362,11 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
           <button type="button" className="pill" onClick={() => { cancelled.current = true; void request("cancel_transfer", { token: job.token }); }}>取消传输</button></>}
       </footer>
     </>}
-    {conflict && <Modal title="目标文件已存在" dismiss={() => setConflict(undefined)}>
+    {conflict && <Modal title="目标文件已存在" dismiss={() => finishConflict(false)}>
       <div className="dialog-content"><p>覆盖「{conflict.name}」？传输完成后会替换目标文件。</p></div>
       <footer className="dialog-actions">
-        <button className="pill" onClick={() => setConflict(undefined)}>跳过</button>
-        <button className="pill danger" onClick={() => { setConflict(undefined); void operate(conflict, true); }}>覆盖</button>
+        <button className="pill" onClick={() => finishConflict(false)}>跳过</button>
+        <button className="pill danger" onClick={() => finishConflict(true)}>覆盖</button>
       </footer>
     </Modal>}
     {manage && <Modal title={manage.action === "create" ? "新建目录" : manage.action === "rename" ? "重命名" : "删除文件"}

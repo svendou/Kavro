@@ -1,7 +1,4 @@
 {
-  "bundle": {
-    "macOS": { "signingIdentity": "-" }
-  },
   "app": {
     "windows": [
       {

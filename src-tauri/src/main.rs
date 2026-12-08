@@ -39,6 +39,9 @@ struct Workspace(Mutex<SessionRegistry>);
 #[derive(Default)]
 struct Transfers(Mutex<HashMap<String, ActiveTransfer>>);
 
+#[derive(Default)]
+struct DirectoryReads(Mutex<HashMap<(String, bool), Arc<tokio::sync::Notify>>>);
+
 struct ActiveTransfer {
     window: String,
     cancel: Arc<tokio::sync::Notify>,
@@ -160,6 +163,8 @@ async fn open_host_window(
         .min_inner_size(820.0, 570.0)
         .center()
         .decorations(!cfg!(target_os = "windows"));
+    #[cfg(target_os = "windows")]
+    let builder = builder.shadow(false);
     #[cfg(not(target_os = "windows"))]
     let builder = builder.disable_drag_drop_handler();
     #[cfg(target_os = "macos")]
@@ -171,6 +176,26 @@ async fn open_host_window(
         state.0.lock().unwrap().windows.remove(&label);
         return Err(error.to_string());
     }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+struct MacShortcuts([tauri::menu::MenuItem<tauri::Wry>; 4]);
+
+#[tauri::command]
+async fn update_mac_shortcuts(window: WebviewWindow, shortcuts: [String; 4]) -> Reply<()> {
+    #[cfg(target_os = "macos")]
+    if window.is_focused().unwrap_or(false) || window.label() == "main" {
+        let menu = window.state::<MacShortcuts>();
+        for item in &menu.0 {
+            item.set_accelerator(None::<&str>).map_err(|error| error.to_string())?;
+        }
+        for (item, shortcut) in menu.0.iter().zip(shortcuts) {
+            item.set_accelerator(Some(shortcut)).map_err(|error| error.to_string())?;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, shortcuts);
     Ok(())
 }
 
@@ -224,6 +249,7 @@ fn install_mac_menu(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
     app.set_menu(Menu::with_items(app, &[&app_items, &file, &edit, &window])?)?;
+    app.manage(MacShortcuts([close_tab, new_host, new_tab, fullscreen]));
     app.on_menu_event(|app, event| {
         let action = match event.id().as_ref() {
             "kavro-settings" => "settings",
@@ -448,7 +474,7 @@ async fn split_ssh(
 
 #[tauri::command]
 async fn terminal_input(id: String, data: String, state: State<'_, Workspace>) -> Reply<()> {
-    terminal::send(&id, terminal::Input::Write(data), &state)
+    terminal::send(&id, terminal::Input::Write(data), &state).await
 }
 
 #[tauri::command]
@@ -458,7 +484,7 @@ async fn terminal_resize(
     rows: u16,
     state: State<'_, Workspace>,
 ) -> Reply<()> {
-    terminal::send(&id, terminal::Input::Resize(cols, rows), &state)
+    terminal::send(&id, terminal::Input::Resize(cols, rows), &state).await
 }
 
 #[tauri::command]
@@ -472,20 +498,38 @@ async fn list_files(
     id: Option<String>,
     path: String,
     timeout: Option<u16>,
+    window: WebviewWindow,
     state: State<'_, Workspace>,
+    reads: State<'_, DirectoryReads>,
 ) -> Reply<files::Directory> {
+    let key = (window.label().to_owned(), id.is_some());
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    if let Some(previous) = reads.0.lock().unwrap().insert(key.clone(), cancel.clone()) {
+        previous.notify_one();
+    }
     let read = async {
-        match id {
-            Some(id) => files::list_remote(state.remote(&id)?.sftp().await?, &path).await,
-            None => files::list_local(&path).await,
+        let load = async {
+            match id {
+                Some(id) => state.remote(&id)?.list_directory(&path).await,
+                None => files::list_local(&path).await,
+            }
+        };
+        match timeout.unwrap_or(60).min(600) {
+            0 => load.await,
+            seconds => tokio::time::timeout(std::time::Duration::from_secs(seconds.into()), load)
+                .await
+                .map_err(|_| "读取文件目录超时".to_owned())?,
         }
     };
-    match timeout.unwrap_or(60).min(600) {
-        0 => read.await,
-        seconds => tokio::time::timeout(std::time::Duration::from_secs(seconds.into()), read)
-            .await
-            .map_err(|_| "读取文件目录超时".to_owned())?,
+    let result = tokio::select! {
+        _ = cancel.notified() => Err("目录读取已取消".into()),
+        result = read => result,
+    };
+    let mut current = reads.0.lock().unwrap();
+    if current.get(&key).is_some_and(|entry| Arc::ptr_eq(entry, &cancel)) {
+        current.remove(&key);
     }
+    result
 }
 
 #[tauri::command]
@@ -680,6 +724,7 @@ fn main() {
         .manage(settings::Config::default())
         .manage(logs::Streams::default())
         .manage(Transfers::default())
+        .manage(DirectoryReads::default())
         .manage(DroppedFiles::default())
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -705,6 +750,11 @@ fn main() {
                     .entries
                     .retain(|_, session| session.window != window.label());
                 window.state::<logs::Streams>().close_window(window.label());
+                window.state::<DirectoryReads>().0.lock().unwrap().retain(|(label, _), cancel| {
+                    if label != window.label() { return true; }
+                    cancel.notify_one();
+                    false
+                });
                 for transfer in window.state::<Transfers>().0.lock().unwrap().values() {
                     if transfer.window == window.label() {
                         transfer.cancel.notify_one();
@@ -720,6 +770,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             open_host_window,
+            update_mac_shortcuts,
             settings::load_config,
             settings::patch_config,
             settings::reveal_config,
@@ -729,6 +780,7 @@ fn main() {
             settings::local_backup,
             github::github_read,
             github::github_saved_token,
+            github::github_sync_repository,
             github::github_write,
             github::github_device_start,
             github::github_device_poll,

@@ -119,11 +119,11 @@ export function Telemetry({ session, expanded, pinned, toggle, togglePinned, chi
         return;
       }
       if (active) timer = setTimeout(sample, wait);
-      wait = 3000;
+      wait = expanded ? 3000 : 8000;
     }
     void sample();
     return () => { active = false; clearTimeout(timer); };
-  }, [session]);
+  }, [session, expanded]);
   const { metrics, error, unsupported, points = [] } = result && result.session === session ? result : {};
   const ram = metrics?.memoryTotal ? metrics.memoryUsed / metrics.memoryTotal * 100 : null;
   const gib = (value: number) => Number((value / 1024 ** 3).toFixed(1));
@@ -205,34 +205,28 @@ export function Docker({ session, compact, compactHeader, tools, openContainer, 
     setTemplates(next);
   }
   const [revision, setRevision] = useState(0);
-  type Listing = { items: DockerItem[]; error?: string };
-  const [snapshot, setSnapshot] = useState<{ session: string; revision: number; containers?: Listing; images?: Listing }>();
+  type Listing = { items: DockerItem[]; revision: number; error?: string };
+  const [snapshot, setSnapshot] = useState<{ session: string; containers?: Listing; images?: Listing }>();
   const [acting, setActing] = useState(false);
   const [confirmation, setConfirmation] = useState<{ session: string; key: string; label: string; name: string; id: string; running: boolean; refs?: string[] }>();
   const [force, setForce] = useState(false);
   const [volumes, setVolumes] = useState(false);
-  useEffect(() => {
-    if (!session) return;
-    let current = true;
-    const previous = { session, revision };
-    async function list(images: boolean) {
-      let listing: Listing;
-      try {
-        listing = { items: await request<DockerItem[]>("docker_list", { id: session, images }) };
-      } catch (error) {
-        listing = { items: [], error: message(error) };
-      }
-      if (current) setSnapshot((prior) => ({
-        ...(prior?.session === session ? prior : previous), ...previous, [images ? "images" : "containers"]: listing,
-      }));
-    }
-    void list(false);
-    if (!compact) void list(true);
-    return () => { current = false; };
-  }, [session, compact, revision]);
   const listings = snapshot?.session === session ? snapshot : undefined;
-  const data = images ? listings?.images : listings?.containers;
-  const pending = Boolean(session && (!data || listings?.revision !== revision));
+  const listKey = images ? "images" : "containers";
+  const data = listings?.[listKey];
+  const pending = Boolean(session && data?.revision !== revision);
+  useEffect(() => {
+    if (!session || data?.revision === revision) return;
+    let current = true;
+    void request<DockerItem[]>("docker_list", { id: session, images }).then(
+      (items) => ({ items, revision }), (error) => ({ items: [], revision, error: message(error) }),
+    ).then((result) => {
+      if (current) setSnapshot((prior) => ({
+        ...(prior?.session === session ? prior : { session }), [listKey]: result,
+      }));
+    });
+    return () => { current = false; };
+  }, [session, images, revision, data?.revision, listKey]);
   async function execute(target: string, key: string, label: string, name: string, object: string, force = false, volumes = false) {
     setActing(true);
     try {

@@ -61,9 +61,17 @@ export function portableSnapshot(snapshot: Record<string, unknown>) {
   return portable;
 }
 
-export async function replaceSnapshot(snapshot: Record<string, unknown>) {
+export async function replaceSnapshot(snapshot: Record<string, unknown>, local = false) {
   await finishConfigWrites();
   const previous = configSnapshot();
+  const portable = local ? snapshot : withDevicePreferences(snapshot, previous);
+  await invoke("restore_config", { snapshot: portable });
+  for (const key of Object.keys(previous)) if (!Object.hasOwn(portable, key)) localStorage.removeItem(key);
+  for (const [key, value] of Object.entries(portable)) localStorage.setItem(key, JSON.stringify(value));
+  window.dispatchEvent(new Event("kavro-config-restored"));
+}
+
+export function withDevicePreferences(snapshot: Record<string, unknown>, previous: Record<string, unknown>) {
   const portable = portableSnapshot(snapshot);
   type LocalPreferences = {
     hotkeys?: unknown;
@@ -84,8 +92,5 @@ export async function replaceSnapshot(snapshot: Record<string, unknown>) {
     };
   }
   if (previous["kavro-layout"]) portable["kavro-layout"] = previous["kavro-layout"];
-  await invoke("restore_config", { snapshot: portable });
-  for (const key of Object.keys(previous)) if (!Object.hasOwn(portable, key)) localStorage.removeItem(key);
-  for (const [key, value] of Object.entries(portable)) localStorage.setItem(key, JSON.stringify(value));
-  window.dispatchEvent(new Event("kavro-config-restored"));
+  return portable;
 }

@@ -64,8 +64,6 @@ code, .mono { font-family: var(--font-code); font-variant-numeric: tabular-nums;
 .icon.selected { color: var(--accent); background: var(--surface-selected); border-color: var(--border-selected); }
 .rail .icon { position: relative; width: 36px; height: 36px; border-radius: 9px; }
 .rail-update-dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.window-outline { border: 1px solid var(--muted); }
-@media (display-mode: fullscreen) { .window-outline { border-color: transparent; } }
 .desk { display: grid; flex: 1; min-width: 0; min-height: 0; grid-template-columns: minmax(0,1fr); gap: var(--work-gap); padding: var(--work-gap); }
 .desk.with-assets { grid-template-columns: clamp(174px, 17vw, 235px) minmax(0,1fr); }
 .island { min-width: 0; min-height: 0; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; overflow: hidden; }
@@ -92,6 +90,13 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .asset-row.current { background: var(--surface-selected); border-color: var(--border-selected); }
 .asset-row.current svg { color: var(--blue); }
 .asset-group { margin-top: 7px; }
+.folder-children:not(:empty) {
+  margin-inline-start: 14px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--field-border);
+  margin-block: 3px 6px;
+}
+.folder-children .asset-row.host { width: 100%; margin-inline-start: 0; }
 .group-count { color: var(--muted); font-size: 11px; }
 .asset-row.host { width: calc(100% - 10px); margin-left: 10px; }
 .asset-row strong, .asset-row small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -389,7 +394,6 @@ progress::-moz-progress-bar { background: var(--brand); }
 .favorite-commands { flex: 1; display: flex; min-height: 0; flex-direction: column; }
 .command-group + .command-group { margin-top: 4px; }
 .command-row { display: flex; align-items: center; gap: 1px; padding: 2px; border-radius: 6px; }
-.command-row.nested { margin-left: 10px; }
 .command-row:hover, .command-row:focus-within { background: var(--hover); }
 .command-open { display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px; border: 0; background: none; text-align: left; padding: 6px 4px; }
 .command-open > span { flex: 1; min-width: 0; }
@@ -625,3 +629,6 @@ progress::-moz-progress-bar { background: var(--brand); }
 .modal:has(> .fixed-form) > .panel-header, .fixed-form > .dialog-actions { flex: none; }
 .fixed-form { display: flex; min-height: 0; flex-direction: column; }
 .fixed-form > .form-contents { min-height: 0; overflow-y: auto; }
+
+.moving-item, .moving-item * { user-select: none; cursor: grabbing; }
+.file-more { margin: 8px 12px; }

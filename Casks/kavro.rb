@@ -13,4 +13,10 @@ cask "kavro" do
   depends_on macos: ">= :ventura"
 
   app "Kavro.app"
+
+  zap trash: [
+    "~/Library/Application Support/com.svendou.kavro",
+    "~/Library/Logs/com.svendou.kavro",
+    "~/Library/WebKit/com.svendou.kavro",
+  ]
 end
