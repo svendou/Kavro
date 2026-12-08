@@ -1,8 +1,6 @@
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::AppHandle;
-use tauri_plugin_opener::OpenerExt;
 
 use crate::Reply;
 
@@ -199,7 +197,7 @@ pub struct DeviceCode {
 }
 
 #[tauri::command]
-pub async fn github_device_start(app: AppHandle) -> Reply<DeviceCode> {
+pub async fn github_device_start() -> Reply<DeviceCode> {
     let response = client()?
         .post("https://github.com/login/device/code")
         .header("Accept", "application/json")
@@ -207,11 +205,11 @@ pub async fn github_device_start(app: AppHandle) -> Reply<DeviceCode> {
         .send()
         .await
         .map_err(|error| error.to_string())?;
-    let code = serde_json::from_value(json_response(response).await?)
+    let code: DeviceCode = serde_json::from_value(json_response(response).await?)
         .map_err(|_| "无法启动 GitHub 设备授权。请稍后重试")?;
-    app.opener()
-        .open_url("https://github.com/login/device", None::<&str>)
-        .map_err(|error| error.to_string())?;
+    if code.user_code.trim().is_empty() || code.device_code.is_empty() || code.expires_in == 0 {
+        return Err("GitHub 未返回可用的设备码，请重新连接".into());
+    }
     Ok(code)
 }
 

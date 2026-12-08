@@ -438,6 +438,19 @@ progress::-moz-progress-bar { background: var(--brand); }
 .key-binding { background: var(--recess); box-shadow: 0 1px var(--border-selected); }
 .key-binding.recording { border-color: var(--accent); border-style: dashed; color: var(--accent); }
 .sync-form, .sync-confirm { display: grid; gap: 8px; }
+.sync-device { display: grid; gap: 12px; }
+.sync-device-code {
+  justify-self: start;
+  padding: 8px 14px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--recess);
+  color: var(--text);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  user-select: all;
+}
 .sync-method { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .current-notes { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 .current-notes li { margin-bottom: 5px; }

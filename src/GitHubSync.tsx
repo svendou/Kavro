@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { message, request } from "./data";
 import { PasswordVisibility } from "./PasswordInput";
 import { configSnapshot, portableSnapshot, replaceSnapshot, updateConfig } from "./settings";
@@ -25,6 +26,7 @@ function snapshotCounts(snapshot: Record<string, unknown>) {
     + keys.filter((key) => key.startsWith("kavro-command:")).length + " 条指令";
 }
 const targetKey = "kavro-sync-target";
+const devicePage = "https://github.com/login/device";
 let sessionToken = "";
 let sessionLogin = "";
 
@@ -68,6 +70,7 @@ export function GitHubSync() {
   const [status, setStatus] = useState("");
   const [failure, setFailure] = useState(false);
   const [device, setDevice] = useState<DeviceCode>();
+  const deviceHeading = useRef<HTMLHeadingElement>(null);
   const [prepared, setPrepared] = useState<RequestState>();
   const inFlight = useRef(false);
 
@@ -106,12 +109,15 @@ export function GitHubSync() {
   }
 
   async function login() {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
+    report("正在获取 GitHub 设备码…");
     try {
       setDevice(await request<DeviceCode>("github_device_start"));
-      report("请在浏览器输入设备码并授权");
+      report("等待 GitHub 授权");
     } catch (error) { report(message(error), true); }
-    finally { setBusy(false); }
+    finally { setBusy(false); inFlight.current = false; }
   }
 
   async function signOut() {
@@ -132,9 +138,10 @@ export function GitHubSync() {
     let timer: ReturnType<typeof setTimeout>;
     const expiry = Date.now() + device.expires_in * 1000;
     let seconds = Math.max(5, device.interval);
+    deviceHeading.current?.focus();
     async function poll() {
       if (!device || !active) return;
-      if (Date.now() >= expiry) { report("设备码已过期", true); setDevice(undefined); return; }
+      if (Date.now() >= expiry) { report("设备码已过期，请重新连接 GitHub", true); setDevice(undefined); return; }
       try {
         const result = await request<{ access_token?: string; error?: string }>("github_device_poll", {
           deviceCode: device.device_code,
@@ -151,14 +158,14 @@ export function GitHubSync() {
         if (result.error === "slow_down") seconds += 5;
         else if (result.error !== "authorization_pending") {
           setDevice(undefined);
-          report("GitHub 未完成授权", true);
+          report(result.error === "expired_token" ? "设备码已过期，请重新连接 GitHub"
+            : result.error === "access_denied" ? "GitHub 授权已取消" : "GitHub 未完成授权，请重新连接", true);
           return;
         }
-      } catch (error) {
-        if (active) { setDevice(undefined); report(message(error), true); }
-        return;
+      } catch {
+        if (active) report("暂时无法检查授权状态，正在重试", true);
       }
-      timer = setTimeout(() => void poll(), seconds * 1000);
+      if (active) timer = setTimeout(() => void poll(), Math.min(seconds * 1000, Math.max(0, expiry - Date.now())));
     }
     timer = setTimeout(() => void poll(), seconds * 1000);
     return () => { active = false; clearTimeout(timer); };
@@ -216,22 +223,30 @@ export function GitHubSync() {
     finally { setBusy(false); inFlight.current = false; }
   }
 
+  if (device) return <section className="sync-device" aria-labelledby="github-device-heading">
+    <h3 id="github-device-heading" tabIndex={-1} ref={deviceHeading}>授权 GitHub</h3>
+    <p className="muted">复制设备码，在 GitHub 页面粘贴并完成授权。</p>
+    <code className="sync-device-code" aria-label="GitHub 设备码">{device.user_code}</code>
+    <div className="sync-method">
+      <button type="button" className="pill" onClick={() => void writeText(device.user_code)
+        .then(() => report("设备码已复制")).catch((error) => report(message(error), true))}>复制设备码</button>
+      <button type="button" className="pill primary" onClick={() => void openUrl(devicePage)
+        .then(() => report("等待 GitHub 授权")).catch((error) => report(message(error), true))}>打开 GitHub</button>
+      <button type="button" className="pill" onClick={() => { setDevice(undefined); report(""); }}>取消授权</button>
+    </div>
+    <p className={failure ? "inline-error" : "muted"} role={failure ? "alert" : "status"}>{status}</p>
+  </section>;
+
   const enabled = Boolean(repository.trim() && token.trim() && password.length >= 12);
   return <div className="sync-form">
     <h3>GitHub 同步</h3>
-    {method === "device" && <>
-      {device ? <div className="sync-method">
-        <code aria-label="GitHub 设备码">{device.user_code}</code>
-        <button type="button" className="pill" onClick={() => void openUrl("https://github.com/login/device").catch((error) => report(message(error), true))}>打开浏览器</button>
-        <button type="button" className="pill" onClick={() => { setDevice(undefined); report(""); }}>取消授权</button>
-      </div> : <div className="sync-method">
-        {token && repository ? <strong>{loginName ? "@" + loginName : "已连接 GitHub"} · {repository}</strong>
-          : <button type="button" className="pill primary" disabled={busy}
-            onClick={() => void (token ? setupRepository(token) : login())}>{token ? "准备私有仓库" : "连接 GitHub"}</button>}
-        {token && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>断开连接</button>}
-      </div>}
-    </>}
-    {!device && <details>
+    {method === "device" && <div className="sync-method">
+      {token && repository ? <strong>{loginName ? "@" + loginName : "已连接 GitHub"} · {repository}</strong>
+        : <button type="button" className="pill primary" disabled={busy}
+          onClick={() => void (token ? setupRepository(token) : login())}>{token ? "准备私有仓库" : "连接 GitHub"}</button>}
+      {token && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>断开连接</button>}
+    </div>}
+    <details>
       <summary>使用现有私有仓库或令牌</summary>
       <label>私有仓库<input value={repository} onChange={(event) => { setRepository(event.target.value); setPrepared(undefined); }}
         placeholder="owner/repository" disabled={busy} /></label>
@@ -249,7 +264,7 @@ export function GitHubSync() {
           {saved && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>清除令牌</button>}
         </div>
       </>}
-    </details>}
+    </details>
     <SecretField key="passphrase" label="加密口令" value={password} disabled={busy} placeholder="至少 12 个字符"
       change={(value) => { setPassword(value); setPrepared(undefined); }}
       hint={password.length > 0 && password.length < 12 ? `还需输入 ${12 - password.length} 个字符` : undefined} />
