@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, FormEvent } from "react";
+import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
 import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FolderOpen, List, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
@@ -185,8 +185,10 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
   </Modal>;
 }
 
-function Assets({ hosts, folders, selected, connected, onPick, actions, add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync }: {
+function Assets({ hosts, folders, selected, connected, collapsed, setCollapsed, onPick, actions,
+  add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync }: {
   hosts: Host[]; folders: Folder[]; selected?: string; connected: Set<string>;
+  collapsed: Record<string, boolean>; setCollapsed: Dispatch<SetStateAction<Record<string, boolean>>>;
   onPick: (host: Host) => void; actions: (host: Host) => MenuItem[];
   add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void;
   renameFolder: (group: string) => void; deleteFolder: (group: string) => void;
@@ -194,7 +196,6 @@ function Assets({ hosts, folders, selected, connected, onPick, actions, add, add
 }) {
   const [context, setContext] = useState<{ id?: string; group?: string; x: number; y: number; opener?: HTMLButtonElement }>();
   const [filter, setFilter] = useState("");
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const tree = folderTree(folders);
   const groups = new Map<string, Host[]>();
   const empty = !hosts.length && !folders.length;
@@ -428,6 +429,7 @@ function App() {
   }, [layout]);
   const hasAssets = hosts.length > 0 || folders.length > 0;
   const [showAssets, setShowAssets] = useState(hasAssets);
+  const [collapsedAssetFolders, setCollapsedAssetFolders] = useState<Record<string, boolean>>({});
   useEffect(() => { if (hasAssets) setShowAssets(true); }, [hasAssets]);
   const toggleMetrics = useCallback(() => setLayout((value) => ({ ...value, showMetrics: !value.showMetrics })), []);
   const [paths, setPaths] = useState<Record<string, string>>({});
@@ -1194,7 +1196,7 @@ function App() {
           insert={insertCommand} collapse={() => setLeftPane("assets")}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
-          onPick={pickHost} actions={hostActions}
+          collapsed={collapsedAssetFolders} setCollapsed={setCollapsedAssetFolders} onPick={pickHost} actions={hostActions}
           add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder}
           moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
@@ -1386,8 +1388,7 @@ function App() {
       </footer>
     </Modal>}
     {settingsOpen && <PreferencesDialog initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
-      windowSizing={windowSizing} automaticSync={automaticSync} updates={updates}
-      connected={Object.values(online).some(Boolean)} close={() => setSettingsOpen(false)} />}
+      windowSizing={windowSizing} automaticSync={automaticSync} close={() => setSettingsOpen(false)} />}
     {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
       close={() => setImportOpen(undefined)} save={(rows) => {
         const createdAt = new Date().toISOString();

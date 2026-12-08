@@ -6,8 +6,6 @@ import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcu
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
-import { UpdateButtons, UpdateStatus } from "./Updates";
-import type { useUpdates } from "./Updates";
 import type { AutomaticSync } from "./automaticSync";
 import { message, request } from "./data";
 import { finishConfigWrites, initConfig } from "./settings";
@@ -46,9 +44,9 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, updates, connected, initialPage = "theme" }: {
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, initialPage = "theme" }: {
   value: Preferences; update: (next: Preferences) => void; close: () => void;
-  windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; updates: ReturnType<typeof useUpdates>; connected: boolean; initialPage?: "theme" | "sync";
+  windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; initialPage?: "theme" | "sync";
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const viewport = useRef<HTMLDivElement>(null);
@@ -205,7 +203,6 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
           <div className="settings-field"><span>单击无参数快捷指令</span><SelectField label="单击无参数快捷指令" value={value.shortcutClick}
             change={(action) => update({ ...value, shortcutClick: action === "execute" ? "execute" : "paste" })}
             options={[{ value: "paste", label: "填入终端" }, { value: "execute", label: "直接执行" }]} /></div>
-          <p className="muted">{isMac ? "⌘" : "Ctrl"} + 加号、减号或 0 可调整或重置终端字号。</p>
           {([["middleClick", "鼠标中键"], ["rightClick", "鼠标右键"]] as const).map(([key, name]) =>
             <div className="settings-field" key={key}><span>{name}</span><SelectField label={name} value={value.terminal[key]}
               change={(action) => update({ ...value, terminal: { ...value.terminal, [key]: action } })}
@@ -221,7 +218,6 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
           <DirectoryField label="终端日志目录" value={value.terminal.logDirectory} defaultPath={defaultLogDirectory}
             change={(logDirectory) => update({ ...value, terminal: { ...value.terminal, logDirectory } })} />
           {logPathError && <p className="inline-error" role="alert">{logPathError}</p>}
-          <p className="muted">日志设置从新会话起生效。</p>
           </SettingSection>
         </>}
         {page === "sftp" && <>
@@ -242,7 +238,6 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
             change={(localPath) => update({ ...value, sftp: { ...value.sftp, localPath } })} />
           <label className="settings-row">目录读取超时（秒）<input type="number" min={0} max={600} value={value.sftp.timeout}
             onChange={(event) => update({ ...value, sftp: { ...value.sftp, timeout: Math.min(600, Math.max(0, Math.floor(Number(event.target.value)))) } })} /></label>
-          <p className="muted">超时设为 0 时持续等待目录读取。</p>
           </SettingSection>
           <SettingSection title="列表显示">
           {([["localColumns", "本地列表"], ["remoteColumns", "远端列表"]] as const).map(([key, name]) =>
@@ -307,15 +302,13 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         {page === "sync" && <GitHubSync proxy={value.networkProxy} openImport={openImport} automaticSync={automaticSync} />}
         {page === "config" && <>
           <SettingSection title="软件更新">
-          <div className="settings-field"><span>更新策略</span><SelectField label="更新策略" value={value.updatePolicy}
-            change={(updatePolicy) => update({ ...value, updatePolicy: updatePolicy as Preferences["updatePolicy"] })}
-            options={[{ value: "download", label: "自动检查并下载" }, { value: "notify", label: "仅自动检查" },
-              { value: "off", label: "关闭自动检查" }]} /></div>
-          <div className="settings-update-row">
-            <span>{updates.version ? "当前版本 v" + updates.version.replace(/^v/i, "") : "版本更新"}</span>
-            <div className="sync-method"><UpdateButtons updates={updates} /></div>
-          </div>
-          <UpdateStatus updates={updates} connected={connected} />
+            <div className="settings-field">
+              <span>更新策略</span>
+              <SelectField label="更新策略" value={value.updatePolicy}
+                change={(updatePolicy) => update({ ...value, updatePolicy: updatePolicy as Preferences["updatePolicy"] })}
+                options={[{ value: "download", label: "自动检查并下载" }, { value: "notify", label: "仅自动检查" },
+                  { value: "off", label: "关闭自动检查" }]} />
+            </div>
           </SettingSection>
           <SettingSection title="用户数据目录">
           {path && <div className="active-config-path">
@@ -405,7 +398,7 @@ function WindowSettings({ value, update, sizing }: {
     </SettingSection>
     <SettingSection title="手动调整">
       <label className="window-resize-option">
-        <span><strong>调整窗口后记住大小</strong><small>在智能适应模式下，手动拖动窗口边缘调整尺寸后自动切换到「记住上次大小」。</small></span>
+        <strong>调整窗口后记住大小</strong>
         <input type="checkbox" role="switch" checked={value.rememberOnResize} aria-label="调整窗口后记住大小"
           onChange={(event) => update({ ...value, rememberOnResize: event.target.checked })} />
       </label>
@@ -438,8 +431,8 @@ function NetworkSettings({ value, save }: { value: string; save: (proxy: string)
   }
 
   return <SettingSection title="网络代理"><form className="sync-form" onSubmit={(event) => { event.preventDefault(); void apply(false); }}>
-    <label>代理地址<input value={draft} onChange={(event) => { setDraft(event.target.value); setStatus(""); setError(""); }}
-      placeholder="http://127.0.0.1:7890" autoComplete="off" spellCheck={false} disabled={testing} /></label>
+    <input aria-label="代理地址" value={draft} onChange={(event) => { setDraft(event.target.value); setStatus(""); setError(""); }}
+      placeholder="http://127.0.0.1:7890" autoComplete="off" spellCheck={false} disabled={testing} />
     <div className="sync-method">
       <button type="button" className="pill" disabled={testing} onClick={() => void apply(true)}>{testing ? "测试中…" : "测试连接"}</button>
       <button type="submit" className="pill primary" disabled={testing}>保存代理</button>

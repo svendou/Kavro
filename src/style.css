@@ -752,7 +752,6 @@ progress::-moz-progress-bar { background: var(--brand); }
 .log-stream-state { margin-left: auto; font-size: 11px; }
 .log-latest { position: absolute; right: 18px; bottom: 12px; }
 .fingerprint-box { display: block; margin-top: 6px; font-size: 11px; }
-.settings-update-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; }
 .update-progress { display: grid; gap: 4px; }
 .update-progress > div { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
 .update-progress progress { height: 8px; }
