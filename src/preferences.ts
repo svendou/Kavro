@@ -4,11 +4,20 @@ export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.p
 export const isLinux = typeof navigator !== "undefined" && /Linux/i.test(navigator.platform);
 export const preferenceKey = "kavro-preferences";
 
-export const windowPresets = [
-  "1920x1080", "1768x992", "1680x1050", "1600x1024", "1600x900", "1440x1080",
-  "1440x900", "1366x768", "1280x1024", "1280x960", "1280x800", "1280x768", "1024x640",
+export const windowPresetGroups = [
+  { label: "常用尺寸", sizes: [
+    "1024x640", "1024x768", "1280x720", "1280x768", "1280x800", "1280x960", "1280x1024",
+    "1360x768", "1366x768", "1440x900", "1440x1080", "1536x864", "1600x900", "1600x1024",
+    "1680x1050", "1768x992", "1920x1080", "1920x1200",
+  ] },
+  { label: "2K / 4K / 高分辨率", sizes: [
+    "2048x1080", "2240x1400", "2560x1440", "2560x1600", "2880x1800", "3000x2000",
+    "3200x1800", "3840x2160", "3840x2400", "4096x2160", "5120x2880", "6016x3384", "7680x4320",
+  ] },
+  { label: "超宽屏", sizes: ["2560x1080", "3440x1440", "3840x1600", "5120x1440", "5120x2160", "7680x2160"] },
+  { label: "竖屏", sizes: ["1080x1920", "1200x1920", "1440x2560", "1600x2560", "2160x3840"] },
 ] as const;
-export type WindowPreset = "" | typeof windowPresets[number];
+export type WindowPreset = "fit" | typeof windowPresetGroups[number]["sizes"][number];
 
 export function normalizeProxy(value: string) {
   const text = value.trim();
@@ -145,7 +154,7 @@ export type Preferences = {
 };
 export const defaults: Preferences = {
   appTheme: "dark", terminalPalette: "monokai", terminalFont: "jetbrains", uiFont: "system", size: 13,
-  shortcutClick: "paste", windowPreset: "", networkProxy: "",
+  shortcutClick: "paste", windowPreset: "fit", networkProxy: "",
   hotkeyPlatform: isMac ? "macos" : "other",
   updatePolicy: "download", wheelZoom: true, suggest: true,
   hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, defaultHotkey(key, chord)])) as Preferences["hotkeys"],
@@ -175,7 +184,7 @@ export function readPreferences(): Preferences {
       uiFont: value.uiFont === "jetbrains" ? "jetbrains" : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
       shortcutClick: value.shortcutClick === "execute" ? "execute" : defaults.shortcutClick,
-      windowPreset: windowPresets.find((preset) => preset === value.windowPreset) ?? "",
+      windowPreset: windowPresetGroups.flatMap(({ sizes }) => [...sizes]).find((preset) => preset === value.windowPreset) ?? defaults.windowPreset,
       networkProxy,
       hotkeyPlatform: defaults.hotkeyPlatform,
       updatePolicy: value.updatePolicy === "notify" || value.updatePolicy === "off" ? value.updatePolicy : defaults.updatePolicy,

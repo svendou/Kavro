@@ -239,16 +239,19 @@ export function GitHubSync({ proxy }: { proxy: string }) {
   </section>;
 
   const enabled = Boolean(repository.trim() && token.trim() && confirmed);
-  return <div className="sync-form">
-    <h3>GitHub 同步</h3>
+  return <div className="sync-form sync-settings">
+    <section className="settings-section">
+      <h3>GitHub 账号</h3>
+      <div className="settings-group">
     {method === "device" && <div className="sync-method">
       {token && repository ? <strong>{loginName ? "@" + loginName : "已连接 GitHub"} · {repository}</strong>
         : <button type="button" className="pill primary" disabled={busy}
           onClick={() => void (token ? setupRepository(token) : login())}>{token ? "准备私有仓库" : "连接 GitHub"}</button>}
       {token && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>断开连接</button>}
     </div>}
-    <details>
-      <summary>使用现有私有仓库或令牌</summary>
+    <details className="sync-advanced">
+      <summary>使用现有仓库或令牌</summary>
+      <div className="sync-form">
       <label>私有仓库<input value={repository} onChange={(event) => { setRepository(event.target.value); setPrepared(undefined); }}
         placeholder="owner/repository" disabled={busy} /></label>
       <button type="button" className="pill" disabled={busy} onClick={() => setMethod(method === "token" ? "device" : "token")}>
@@ -265,14 +268,20 @@ export function GitHubSync({ proxy }: { proxy: string }) {
           {saved && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>清除令牌</button>}
         </div>
       </>}
+      </div>
     </details>
-    <form className="sync-form" onSubmit={(event) => {
+      </div>
+    </section>
+    <section className="settings-section">
+      <h3>加密口令</h3>
+      <div className="settings-group">
+    <form className="sync-passphrase" onSubmit={(event) => {
       event.preventDefault();
       if (busy || confirmed || password.length < 12) return;
       setConfirmed(true);
       report(token.trim() && repository.trim() ? "口令已确认，可上传或恢复加密配置" : "口令已确认，可操作本地加密备份");
     }}>
-      <SecretField key="passphrase" label="加密口令" value={password} disabled={busy || confirmed}
+      <SecretField key="passphrase" label="输入口令" value={password} disabled={busy || confirmed}
         placeholder="至少 12 个字符" change={setPassword} />
       <div className="sync-method">
         {confirmed
@@ -282,7 +291,12 @@ export function GitHubSync({ proxy }: { proxy: string }) {
           : <button type="submit" className="pill primary" disabled={busy || password.length < 12}>确认口令</button>}
       </div>
     </form>
-    <p className="muted">在本机加密设置、SSH 主机和快捷指令。其他设备须使用同一口令。系统凭据库中的 SSH 密码与口令独立保存。</p>
+    <p className="muted">配置在本机加密。恢复时使用上传或导出时的同一口令。</p>
+      </div>
+    </section>
+    <section className="settings-section">
+      <h3>{prepared?.direction === "local" ? "恢复本地备份" : "云同步"}</h3>
+      <div className="settings-group">
     {prepared ? <div className="sync-confirm">
       <p>本机 · {snapshotCounts(JSON.parse(prepared.before))}</p>
       <p>{prepared.direction === "local" ? "备份文件" : "远端"} · {prepared.remote || prepared.direction === "local"
@@ -296,10 +310,15 @@ export function GitHubSync({ proxy }: { proxy: string }) {
       <button type="button" className="pill" disabled={busy || !enabled} onClick={() => void prepare("download")}>恢复到本机</button>
       <button type="button" className="pill primary" disabled={busy || !enabled} onClick={() => void prepare("upload")}>加密上传</button>
     </div>}
-    {!prepared && <div className="sync-method">
-      <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(true)}>导出加密备份</button>
-      <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(false)}>导入加密备份</button>
-    </div>}
-    {status && <p role={failure ? "alert" : "status"} className={failure ? "inline-error" : "muted"}>{status}</p>}
+      </div>
+    </section>
+    {!prepared && <section className="settings-section">
+      <h3>本地备份</h3>
+      <div className="settings-group sync-method">
+        <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(true)}>导出加密备份</button>
+        <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(false)}>导入加密备份</button>
+      </div>
+    </section>}
+    {status && <p role={failure ? "alert" : "status"} className={"sync-status " + (failure ? "inline-error" : "muted")}>{status}</p>}
   </div>;
 }

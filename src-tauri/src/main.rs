@@ -148,20 +148,17 @@ enum TerminalEvent {
 
 #[tauri::command]
 async fn apply_window_preset(window: WebviewWindow, preset: String) -> Reply<()> {
-    let size = if preset.is_empty() {
-        if window.label() == "main" {
-            (1440, 860)
-        } else {
-            (1280, 800)
-        }
+    let minimum = tauri::LogicalSize::new(820.0, 570.0);
+    let requested = if preset == "fit" || preset.is_empty() {
+        None
     } else {
         let (width, height) = preset.split_once('x').ok_or("无效的窗口尺寸")?;
         let width = width.parse::<u32>().map_err(|_| "无效的窗口宽度")?;
         let height = height.parse::<u32>().map_err(|_| "无效的窗口高度")?;
-        if !(820..=4096).contains(&width) || !(570..=2160).contains(&height) {
+        if !(820..=7680).contains(&width) || !(570..=4320).contains(&height) {
             return Err("窗口尺寸超出范围".into());
         }
-        (width, height)
+        Some(tauri::LogicalSize::new(f64::from(width), f64::from(height)))
     };
     if window.is_fullscreen().map_err(|error| error.to_string())? {
         return Err("已保存窗口尺寸，退出全屏后可在下次打开窗口时应用".into());
@@ -169,12 +166,12 @@ async fn apply_window_preset(window: WebviewWindow, preset: String) -> Reply<()>
     if window.is_maximized().map_err(|error| error.to_string())? {
         window.unmaximize().map_err(|error| error.to_string())?;
     }
-    let mut width = f64::from(size.0);
-    let mut height = f64::from(size.1);
-    if let Some(monitor) = window
+    let monitor = window
         .current_monitor()
-        .map_err(|error| error.to_string())?
-    {
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
         let decorations = window.outer_size().ok().zip(window.inner_size().ok());
         let (frame_width, frame_height) = decorations.map_or((0, 0), |(outer, inner)| {
             (
@@ -183,17 +180,39 @@ async fn apply_window_preset(window: WebviewWindow, preset: String) -> Reply<()>
             )
         });
         let area = monitor.work_area().size;
+        let available = tauri::PhysicalSize::new(
+            area.width.saturating_sub(frame_width).max(1),
+            area.height.saturating_sub(frame_height).max(1),
+        );
         let scale = monitor.scale_factor();
-        width = width
-            .min((f64::from(area.width.saturating_sub(frame_width)) / scale).floor())
-            .max(820.0);
-        height = height
-            .min((f64::from(area.height.saturating_sub(frame_height)) / scale).floor())
-            .max(570.0);
+        let logical_area = available.to_logical::<f64>(scale);
+        window
+            .set_min_size(Some(tauri::LogicalSize::new(
+                minimum.width.min(logical_area.width),
+                minimum.height.min(logical_area.height),
+            )))
+            .map_err(|error| error.to_string())?;
+        let size = requested.map_or(available, |size| {
+            let size = size.to_physical::<u32>(scale);
+            tauri::PhysicalSize::new(
+                size.width.min(available.width),
+                size.height.min(available.height),
+            )
+        });
+        window.set_size(size).map_err(|error| error.to_string())?;
+    } else {
+        let size = requested.unwrap_or_else(|| {
+            if window.label() == "main" {
+                tauri::LogicalSize::new(1440.0, 860.0)
+            } else {
+                tauri::LogicalSize::new(1280.0, 800.0)
+            }
+        });
+        window
+            .set_min_size(Some(minimum))
+            .map_err(|error| error.to_string())?;
+        window.set_size(size).map_err(|error| error.to_string())?;
     }
-    window
-        .set_size(tauri::LogicalSize::new(width, height))
-        .map_err(|error| error.to_string())?;
     // Some Wayland compositors choose the window position themselves.
     let _ = window.center();
     Ok(())

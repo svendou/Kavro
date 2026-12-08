@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
-import { Activity, HardDrive, Layers, Network, Pin, RefreshCw, Server, X } from "lucide-react";
+import { Activity, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
 import { bytes, message, request } from "./data";
 import { updateConfig } from "./settings";
 import { ActionMenu, DockerIcon, IconButton, Modal } from "./ui";
@@ -67,29 +67,9 @@ function MetricChip({ label, value, detail, tone }: { label: string; value: stri
   </div>;
 }
 
-export function Telemetry({ session, expanded, pinned, toggle, togglePinned, children }: {
-  session: string | null; expanded: boolean; pinned: boolean; toggle: () => void; togglePinned: () => void; children: ReactNode;
+export function Telemetry({ session, expanded, toggle, children }: {
+  session: string | null; expanded: boolean; toggle: () => void; children: ReactNode;
 }) {
-  const dock = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!expanded || pinned) return;
-    function dismiss(event: KeyboardEvent | PointerEvent) {
-      if (document.querySelector("dialog[open]")) return;
-      if (event instanceof KeyboardEvent) {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
-      } else {
-        const target = event.target;
-        if (!(target instanceof Element) || dock.current?.contains(target) || target.closest(".action-menu")) return;
-      }
-      toggle();
-    }
-    document.addEventListener("keydown", dismiss);
-    document.addEventListener("pointerdown", dismiss);
-    return () => {
-      document.removeEventListener("keydown", dismiss);
-      document.removeEventListener("pointerdown", dismiss);
-    };
-  }, [expanded, pinned, toggle]);
   const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; unsupported?: boolean; error?: string }>();
   useEffect(() => {
     if (!session) return;
@@ -137,8 +117,13 @@ export function Telemetry({ session, expanded, pinned, toggle, togglePinned, chi
   };
   const upload = metrics?.txRate;
   const download = metrics?.rxRate;
-  const diskDetail = metrics?.diskTotal ? `根分区\n已用 ${bytes(metrics.diskUsed)}\n可用 ${bytes(Math.max(0, metrics.diskTotal - metrics.diskUsed))}\n总计 ${bytes(metrics.diskTotal)}` : undefined;
-  return <div ref={dock} className={"monitor-dock" + (expanded ? (pinned ? " pinned" : " floating") : "")}>
+  const capacities = metrics?.diskTotal ? [
+    { label: "已用", value: bytes(metrics.diskUsed) },
+    { label: "可用", value: bytes(Math.max(0, metrics.diskTotal - metrics.diskUsed)) },
+    { label: "总计", value: bytes(metrics.diskTotal) },
+  ] : [];
+  const diskDetail = capacities.length ? ["根分区", ...capacities.map(({ label, value }) => label + " " + value)].join("\n") : undefined;
+  return <div className={"monitor-dock" + (expanded ? " expanded" : "")}>
     {!expanded && <div className="monitor-strip" aria-label="主机监控摘要">
       <button type="button" className="icon" aria-expanded={false}
         aria-label="主机监控" title="展开主机监控" onClick={toggle}>
@@ -159,19 +144,24 @@ export function Telemetry({ session, expanded, pinned, toggle, togglePinned, chi
       <section className="island telemetry">
         <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div>
           <div className="panel-actions"><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : unsupported ? "不支持" : session && !error ? "采样中" : session ? "采样失败" : "离线"}</span>
-            <IconButton label={pinned ? "切换为浮动面板" : "固定停靠"} active={pinned} onClick={togglePinned}><Pin size={14} /></IconButton>
             <IconButton label="收起主机监控" onClick={toggle}><X size={16} /></IconButton>
           </div>
         </header>
         {unsupported ? <p className="dialog-content muted">该主机未提供 Linux 遥测数据。</p> : <div className="metrics">
           <div className="metric-pair"><Gauge label="CPU" value={metrics?.cpu} detail={metrics?.cpuCores ? metrics.cpuCores + " 核" : undefined} tint="var(--monitor-rx)" /><Gauge label="内存" value={ram} detail={ramDetail} tint="var(--monitor-tx)" /></div>
           <div className="network-panel">
-            <div className="metric-line"><Network size={15} /><span>网络</span><span className="mono" title="接收 / 发送">{metrics?.rxRate != null ? `${bytes(metrics.rxRate)}/s ↓ ${bytes(metrics.txRate ?? 0)}/s ↑` : "—"}</span></div>
+            <div className="metric-line"><Network size={15} /><span>网络</span></div>
+            <dl className="network-rates">
+              <div><dt>下载</dt><dd className="mono">{download == null ? "—" : bytes(download) + "/s"}</dd></div>
+              <div><dt>上传</dt><dd className="mono">{upload == null ? "—" : bytes(upload) + "/s"}</dd></div>
+            </dl>
             <NetworkChart points={points} />
           </div>
           <div className="disk"><div className="metric-line"><HardDrive size={15} /><span>根分区</span><span className="mono">{disk != null ? `${Math.round(disk)}%` : "—"}</span></div>
             <progress aria-label="根分区用量" max={100} value={disk ?? 0} />
-            {diskDetail && <div className="disk-capacity mono">{diskDetail.split("\n").slice(1).join(" / ")}</div>}</div>
+            {capacities.length > 0 && <dl className="disk-capacity">
+              {capacities.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd className="mono">{value}</dd></div>)}
+            </dl>}</div>
           {error && <p className="inline-error">{error}</p>}
           {!session && <p className="muted metric-note">连接 Linux 主机后显示实时指标</p>}
         </div>}

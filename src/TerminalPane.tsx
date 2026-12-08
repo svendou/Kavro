@@ -53,10 +53,11 @@ type Props = {
   retry: number;
   onReconnected: () => void;
   reconnect?: (automatic?: boolean) => void;
+  broadcast?: { text: string; execute: boolean };
   tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean };
 };
 
-export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool }: Props) {
+export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, broadcast }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef(autoFocus);
   focusOnOpen.current = autoFocus;
@@ -109,6 +110,12 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       if (tool.execute) terminal.input("\r", true);
     }
   }, [tool]);
+  useEffect(() => {
+    const terminal = term.current;
+    if (!terminal || !broadcast) return;
+    terminal.paste(broadcast.text);
+    if (broadcast.execute) terminal.input("\r", true);
+  }, [broadcast]);
   useEffect(() => { if (find) { findInput.current?.focus(); search(query); } }, [find]);
   const [status, setStatus] = useState("正在启动终端…");
   useEffect(() => {

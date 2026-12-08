@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
-import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -12,7 +12,7 @@ import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
 import { groupPrefix, hasDesktop, hostPrefix, id, message, moveItem, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, WorkspaceTab } from "./data";
-import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, IconButton, Modal, moveByPointer, SelectField } from "./ui";
+import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
 import { boundsStyle, changeSplit, paneStyle, remapSplit, resizeSplit, splitLayout } from "./splits";
 import type { Direction } from "./splits";
 import { Resizer } from "./Resizer";
@@ -36,6 +36,11 @@ const systemTitleBar = !!desktopWindow && isLinux;
 const macTitleBar = !!desktopWindow && isMac;
 const customTitleBar = !!desktopWindow && /Windows/i.test(navigator.userAgent);
 const initialProfile = (window as Window & { kavroInitialHost?: string }).kavroInitialHost;
+
+function orderedPanes(tab: WorkspaceTab, panes = splitLayout(tab.tree).panes) {
+  return [...tab.panes].sort((first, second) =>
+    panes[first.id].top - panes[second.id].top || panes[first.id].left - panes[second.id].left);
+}
 
 function sshTab(host: Connection): WorkspaceTab {
   const { secret: _secret, remember: _remember, previousFingerprint: _previous, ...profile } = host;
@@ -153,7 +158,7 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
   add: (group?: string) => void; addFolder: () => void; collapse: () => void; openSync: () => void;
   renameFolder: (group: string) => void; deleteFolder: (group: string) => void; moveHost: (profile: string, group: string, before?: string) => void;
 }) {
-  const [context, setContext] = useState<{ id?: string; group?: string; x: number; y: number }>();
+  const [context, setContext] = useState<{ id?: string; group?: string; x: number; y: number; opener?: HTMLButtonElement }>();
   const previouslyOpen = useRef(false);
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -224,15 +229,20 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
         <div className="asset-folder" onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          setContext({ group, x: event.clientX, y: event.clientY });
+          setContext({ group, x: event.clientX, y: event.clientY, opener: event.currentTarget.querySelector<HTMLButtonElement>(".group-row") ?? undefined });
         }} {...folderDrop(hostDragType, (profile) => {
           moveHost(profile, group);
           setCollapsed((value) => ({ ...value, [group]: false }));
         })}>
-          <button className="group-row" aria-expanded={collapsed[group] !== true} onClick={() => setCollapsed((value) => ({ ...value, [group]: !value[group] }))}>
+          <button className="group-row" type="button" aria-expanded={collapsed[group] !== true} aria-keyshortcuts="Shift+F10"
+            title={group + " · 右键操作"} onKeyDown={(event) => {
+              const position = menuKeyPosition(event);
+              if (position) setContext({ ...position, group });
+            }} onClick={() => setCollapsed((value) => ({ ...value, [group]: !value[group] }))}>
             {collapsed[group] === true ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{group}</span><span className="group-count">{children.length}</span>
           </button>
-          <ActionMenu label={group + " 操作"} context={context?.group === group ? context : undefined} items={[
+          <ActionMenu label={group + " 操作"} contextOnly context={context?.group === group ? context : undefined}
+            restoreFocus={() => context?.opener?.focus()} items={[
             { label: "在此组新建主机", action: () => add(group) },
             { label: "重命名文件夹", action: () => renameFolder(group) },
             { label: "删除文件夹", danger: true, action: () => deleteFolder(group) },
@@ -274,15 +284,54 @@ function CredentialPrompt({ prompt, done }: { prompt: Extract<Prompt, { kind: "c
   </Modal>;
 }
 
+function BroadcastDialog({ host, panes, dismiss, send }: {
+  host: string;
+  panes: Array<{ id: string; name: string; path?: string; online: boolean }>;
+  dismiss: () => void;
+  send: (paneIds: string[], text: string, execute: boolean) => void;
+}) {
+  const [selected, setSelected] = useState(() => new Set(panes.filter((pane) => pane.online).map((pane) => pane.id)));
+  const [command, setCommand] = useState("");
+  const targets = panes.filter((pane) => pane.online && selected.has(pane.id));
+  const valid = Boolean(command.trim()) && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(command);
+  return <Modal title="分屏广播" dismiss={dismiss}>
+    <div className="dialog-content broadcast-dialog">
+      <fieldset className="broadcast-targets"><legend>接收分屏 · {host}</legend>
+        {panes.map((pane) => <label key={pane.id}>
+          <input type="checkbox" checked={selected.has(pane.id) && pane.online} disabled={!pane.online}
+            onChange={(event) => {
+              const next = new Set(selected);
+              if (event.target.checked) next.add(pane.id); else next.delete(pane.id);
+              setSelected(next);
+            }} />
+          <span>{pane.name}</span>
+          <small className="mono" title={pane.path}>{pane.online ? pane.path ?? "" : "未连接"}</small>
+        </label>)}
+      </fieldset>
+      <label>命令<input type="text" className="mono" maxLength={4096} data-modal-focus value={command}
+        onChange={(event) => setCommand(event.target.value)} autoComplete="off" spellCheck={false} /></label>
+      <p className="muted">命令插入各分屏的光标位置。选择执行时会同时发送回车。</p>
+      {targets.length < 2 && <p className="muted">请选择至少两个在线分屏。</p>}
+      {!valid && command.trim() && <p className="inline-error" role="alert">请输入单行命令。</p>}
+    </div>
+    <footer className="dialog-actions">
+      <button type="button" className="pill" onClick={dismiss}>取消</button>
+      <button type="button" className="pill" disabled={!valid || targets.length < 2}
+        onClick={() => send(targets.map((pane) => pane.id), command, false)}>仅填入</button>
+      <button type="button" className="pill primary" disabled={!valid || targets.length < 2}
+        onClick={() => send(targets.map((pane) => pane.id), command, true)}>发送到 {targets.length} 个分屏并执行</button>
+    </footer>
+  </Modal>;
+}
+
 function readLayout() {
-  const defaults = { left: 235, right: 290, dock: 315, showMetrics: false, pinned: true };
+  const defaults = { left: 235, right: 290, dock: 315, showMetrics: false };
   try {
     const stored = JSON.parse(localStorage.getItem("kavro-layout") ?? "{}");
     return {
       left: Number.isFinite(stored.left) ? Math.min(380, Math.max(175, stored.left)) : defaults.left,
       right: Number.isFinite(stored.right) ? Math.min(420, Math.max(220, stored.right)) : defaults.right,
       showMetrics: stored.showMetrics === true,
-      pinned: stored.pinned !== false,
       dock: Number.isFinite(stored.dock) ? Math.min(600, Math.max(170, stored.dock)) : defaults.dock,
     };
   } catch {
@@ -304,6 +353,11 @@ function App() {
   const [dock, setDock] = useState<DockMode>("collapsed");
   const [refreshFiles, setRefreshFiles] = useState(0);
   const [layout, setLayout] = useState(readLayout);
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcast, setBroadcast] = useState<{ paneIds: string[]; text: string; execute: boolean }>();
+  useEffect(() => {
+    if (broadcast) setBroadcast(undefined);
+  }, [broadcast]);
   const [tool, setTool] = useState<{ pane: string; action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean }>();
   useEffect(() => {
     if (desktopWindow && desktopWindow.label !== "main") return;
@@ -336,12 +390,9 @@ function App() {
   const showLeftPane = workspaceView === "commands" || showAssets;
   const home = !tabs.length && page === "terminal" && dock === "collapsed";
   const [preferences, setPreferences] = useState(readPreferences);
-  const previousWindowPreset = useRef<Preferences["windowPreset"]>("");
   useEffect(() => {
-    const preset = preferences.windowPreset;
-    if (!desktopWindow || (!preset && !previousWindowPreset.current)) return;
-    previousWindowPreset.current = preset;
-    void request("apply_window_preset", { preset }).catch((error) => {
+    if (!desktopWindow) return;
+    void request("apply_window_preset", { preset: preferences.windowPreset }).catch((error) => {
       window.dispatchEvent(new CustomEvent("kavro-config-error", { detail: message(error) }));
     });
   }, [preferences.windowPreset]);
@@ -354,6 +405,12 @@ function App() {
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [help, setHelp] = useState(false);
   const tab = tabs.find((tab) => tab.id === active);
+  const broadcastPanes = tab && !tab.container ? orderedPanes(tab) : [];
+  const broadcastReady = broadcastPanes.filter((pane) => online[pane.id]).length >= 2;
+  useEffect(() => {
+    setBroadcastOpen(false);
+    setBroadcast(undefined);
+  }, [active, page]);
   const tabGroup = hosts.find((host) => host.id === tab?.host.id)?.group;
   const session = tab?.host && online[tab.focusedPaneId] ? tab.focusedPaneId : null;
   const dockerHosts = tabs.filter((entry) => !entry.container && entry.panes.some((pane) => online[pane.id]));
@@ -965,6 +1022,8 @@ function App() {
                 <div className="breadcrumb">{tabGroup && tabGroup !== rootGroup && <><span>{tabGroup}</span><ChevronRight size={13} /></>}<strong>{tab?.name ?? "终端"}</strong>
                   {session && paths[session] && <><ChevronRight size={13} /><span className="mono">{paths[session]}</span></>}</div>
                 <div className="panel-actions">
+                  <IconButton label={broadcastReady ? "广播命令到分屏" : "广播需要两个在线 SSH 分屏"}
+                    disabled={!broadcastReady} onClick={() => setBroadcastOpen(true)}><Radio size={16} /></IconButton>
                   <IconButton label="查找终端内容" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() }); }}><Search size={15} /></IconButton>
                   <IconButton label="清空终端显示" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "clear", sequence: id() }); }}><Brush size={15} /></IconButton>
                   <IconButton label="左右分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("row")}><SplitSquareHorizontal size={16} /></IconButton>
@@ -979,8 +1038,7 @@ function App() {
                   openSync={() => setSettingsOpen("sync")} openCommands={showCommands} openImport={() => setImportOpen(true)} />}
                 {tabs.map((entry) => {
                   const { panes, dividers } = splitLayout(entry.tree);
-                  const sortedPanes = [...entry.panes].sort((first, second) =>
-                    panes[first.id].top - panes[second.id].top || panes[first.id].left - panes[second.id].left);
+                  const sortedPanes = orderedPanes(entry, panes);
                   return <div key={entry.id} hidden={entry.id !== active} className="pane-set">
                   {sortedPanes.map((pane, index) => <div className={"pane-slot" + (entry.focusedPaneId === pane.id ? " focused" : "")} key={pane.id}
                     style={paneStyle(panes[pane.id])}>
@@ -989,6 +1047,7 @@ function App() {
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
                     </p></div> : <TerminalPane pane={pane} autoFocus={entry.id === active && entry.focusedPaneId === pane.id} preferences={preferences} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined}
+                      broadcast={broadcast?.paneIds.includes(pane.id) ? broadcast : undefined}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
                       onReconnected={() => reconnectAttempts.current.delete(entry.id)}
                       reconnect={!entry.container ? (automatic) => reconnect(entry, undefined, pane.id, automatic) : undefined} />}
@@ -1007,7 +1066,7 @@ function App() {
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
                 tools={dockerHosts.length > 1 && dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id}
                   options={dockerHosts.map(({ id, name }) => ({ value: id, label: name }))} change={setActive} /></div>
-                  : dockerHost ? <span className="muted filename" title={dockerHost.name}>{dockerHost.name}</span>
+                  : dockerHost ? <span className="docker-host filename" title={dockerHost.name}>{dockerHost.name}</span>
                     : <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>} />}
             </section>
           </div>
@@ -1015,8 +1074,7 @@ function App() {
           <div className={`dock-space ${dock}`} hidden={home}><FileDock mode={dock} setMode={setFileDock} session={session} dark={preferences.appTheme !== "light"} options={preferences.sftp} refreshFiles={refreshFiles} cwd={session ? paths[session] : undefined} /></div>
         </main>
       </div>
-      {!home && <Telemetry session={session} expanded={layout.showMetrics} pinned={layout.pinned} toggle={toggleMetrics}
-        togglePinned={() => setLayout((value) => ({ ...value, pinned: !value.pinned }))}>
+      {!home && <Telemetry session={session} expanded={layout.showMetrics} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
           {inspector === "containers" && <div className="inspector-content">
@@ -1028,6 +1086,12 @@ function App() {
         </section>
       </Telemetry>}
     </div>
+    {broadcastOpen && tab && !tab.container && <BroadcastDialog key={tab.id} host={tab.name}
+      panes={broadcastPanes.map((pane, index) => ({ id: pane.id, name: "分屏 " + (index + 1), path: paths[pane.id], online: online[pane.id] === true }))}
+      dismiss={() => setBroadcastOpen(false)} send={(paneIds, text, execute) => {
+        setBroadcast({ paneIds, text, execute });
+        setBroadcastOpen(false);
+      }} />}
     {renameTab && <Modal title="重命名会话" dismiss={() => setRenameTab(undefined)}>
       <form onSubmit={(event) => {
         event.preventDefault();

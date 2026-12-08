@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { MouseEventHandler, PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEventHandler, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react";
 
@@ -176,6 +176,13 @@ export function FolderIcon() {
 }
 
 export type MenuItem = { label: string; action: () => void; danger?: boolean; disabled?: boolean };
+
+export function menuKeyPosition(event: ReactKeyboardEvent<HTMLButtonElement>) {
+  if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+  event.preventDefault();
+  const { left, bottom } = event.currentTarget.getBoundingClientRect();
+  return { x: left, y: bottom, opener: event.currentTarget };
+}
 
 export function ActionMenu({ label, items, disabled, context, contextOnly, restoreFocus }: {
   label: string; items: MenuItem[]; disabled?: boolean; context?: { x: number; y: number };

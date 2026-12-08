@@ -3,7 +3,7 @@ import type { FormEvent, MouseEvent, ReactNode } from "react";
 import { ChevronDown, ChevronRight, FolderPlus, ListPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
 import { id, moveItem } from "./data";
 import { updateConfig } from "./settings";
-import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, Modal, moveByPointer, SelectField } from "./ui";
+import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
 import { commandParameters, renderCommand } from "./commandParameters";
 
 type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean; order?: number; favoriteOrder?: number };
@@ -37,7 +37,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Command>();
   const commandText = useRef<HTMLTextAreaElement>(null);
-  const [context, setContext] = useState<{ kind: "list" | "folder" | "command"; id?: string; x: number; y: number }>();
+  const [context, setContext] = useState<{ kind: "list" | "folder" | "command"; id?: string; x: number; y: number; opener?: HTMLButtonElement }>();
   const [editingFolder, setEditingFolder] = useState("");
   const [folderEdit, setFolderEdit] = useState<Folder>();
   const [remove, setRemove] = useState<{ command?: Command; folder?: Folder }>();
@@ -75,7 +75,8 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     if (event.target instanceof Element && event.target.closest("dialog, input, textarea")) return;
     event.preventDefault();
     event.stopPropagation();
-    setContext({ kind, id, x: event.clientX, y: event.clientY });
+    const opener = kind === "folder" ? event.currentTarget.querySelector<HTMLButtonElement>(".group-row") ?? undefined : undefined;
+    setContext({ kind, id, x: event.clientX, y: event.clientY, opener });
   }
 
   function insertParameter() {
@@ -252,11 +253,15 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
           <div className="asset-folder" onContextMenu={(event) => showContext(event, "folder", folder.id)}
             {...folderDrop(commandDragType, (id) => moveCommand(id, folder.id))}>
             <button className="group-row" type="button" aria-expanded={Boolean(query) || !collapsed[folder.id]}
-              onClick={() => setCollapsed((state) => ({ ...state, [folder.id]: !state[folder.id] }))}>
+              aria-keyshortcuts="Shift+F10" title={folder.name + " · 右键操作"} onKeyDown={(event) => {
+                const position = menuKeyPosition(event);
+                if (position) setContext({ ...position, kind: "folder", id: folder.id });
+              }} onClick={() => setCollapsed((state) => ({ ...state, [folder.id]: !state[folder.id] }))}>
               {!query && collapsed[folder.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
               <FolderIcon /><span className="group-name">{folder.name}</span>
             </button>
-            <ActionMenu label={folder.name + " 操作"} context={context?.kind === "folder" && context.id === folder.id ? context : undefined} items={[
+            <ActionMenu label={folder.name + " 操作"} contextOnly context={context?.kind === "folder" && context.id === folder.id ? context : undefined}
+              restoreFocus={() => context?.opener?.focus()} items={[
               { label: "在此新建快捷指令", action: () => edit(undefined, folder.id) },
               { label: "重命名文件夹", action: () => editFolder(folder) },
               { label: "删除文件夹", danger: true, action: () => setRemove({ folder }) },
