@@ -1,32 +1,126 @@
-# Kavro
+<div align="center">
+  <img src="public/kavro.png" width="112" alt="Kavro 标志">
 
-Kavro 是 Tauri v2、Rust、React 19 和 xterm.js 构建的桌面终端工作台。终端、SFTP、主机遥测与 Docker 使用同一个已验证的 SSH 连接。
+  <h1>Kavro</h1>
 
-从 [GitHub Releases](https://github.com/svendou/Kavro/releases) 获取 Windows x64/ARM64、macOS Apple Silicon/Intel 或 Linux x64/ARM64 安装包。每版的 `SHA256SUMS.txt` 包含全部下载文件的校验值。
+  <p>在一个桌面工作台中连接 SSH、传输文件、查看 Docker 和监控主机。</p>
 
-## 使用
+  <p>
+    <a href="https://github.com/svendou/Kavro/releases/latest"><img src="https://img.shields.io/github/v/release/svendou/Kavro" alt="最新发布版本"></a>
+    <a href="https://github.com/svendou/Kavro/releases"><img src="https://img.shields.io/github/downloads/svendou/Kavro/total" alt="累计下载量"></a>
+    <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20macOS%20%7C%20Linux-147E79" alt="支持 Windows、macOS 和 Linux">
+  </p>
 
-1. 打开 Kavro，在「资产列表」添加 SSH 主机。
-2. 选择密码或本机 SSH 私钥。首次连接时与管理员提供的 SHA-256 指纹核对后信任。
-3. 在 Xftp 面板查看本机和远端文件，点击文件行的箭头上传或下载。传输遇到同名目标会要求确认。
-4. 打开主机监控或 Docker 工作区，查看当前 SSH 主机的信息。Docker 操作依赖当前 SSH 账号的 Docker 权限。
+  <p><a href="https://github.com/svendou/Kavro/releases/latest"><strong>下载安装</strong></a> · <a href="#快速上手">快速上手</a> · <a href="https://github.com/svendou/Kavro/issues">问题反馈</a></p>
+</div>
 
-主机名称、地址、分组、私钥路径和受信任指纹保存在该设备的应用配置中。勾选保存凭据后，成功认证的密码或私钥口令由系统凭据库保存。Linux 需要可用的 Secret Service。
+Kavro 使用 Tauri v2、Rust、React 和 xterm.js 构建。连接服务器后，可以在同一个 SSH 会话下打开远端文件、查看主机指标、管理 Docker 容器。常用主机和命令可以分组，换设备时可通过加密备份恢复。
 
-## 开发与发布
+![Kavro 工作台显示按环境分组的演示 SSH 资产](docs/images/workspace.png)
 
-```sh
-npm ci
-npm run tauri dev
-```
+## 目录
 
-发布工作流由 `v*` 标签触发。GitHub Actions 按平台编译并在全部任务通过后上传安装包和校验文件。应用通过签名校验安装更新。
+- [主要功能](#主要功能)
+- [下载安装](#下载安装)
+- [快速上手](#快速上手)
+- [数据与安全](#数据与安全)
+- [从源码构建](#从源码构建)
+- [反馈与贡献](#反馈与贡献)
 
-### Homebrew（macOS）
+## 主要功能
+
+- **资产管理**。为 SSH 主机建立文件夹，支持密码、私钥和 SSH Agent 登录。可预览并导入 `~/.ssh/config` 中的直连主机。
+- **SSH 终端**。在多标签、分屏或独立窗口中工作。支持查找、字号缩放、划选复制和行内命令建议。按 `Tab` 接受当前显示的建议，平时仍可使用远端 Shell 的补全。
+- **SFTP 文件管理**。并排浏览本机和服务器文件，上传或下载文件与目录。可直接在内置编辑器中修改远端 UTF-8 文本，编辑器可为 JSON、YAML、Shell 等格式高亮。v0.1.14 起增加 Python、Java、JavaScript 和 TypeScript 等语言。
+- **Docker 与监控**。查看远端镜像和容器，查看容器日志或进入容器终端。在 Linux 主机上查看 CPU 核数与占用、内存、磁盘容量和网络速率。
+- **快捷指令**。将常用命令或脚本分组保存，使用占位符填写参数。右侧面板显示收藏指令。
+- **个性化设置**。独立调整界面主题与终端配色，默认终端字体为 JetBrains Mono。可自定义快捷键、终端日志目录及本地配置文件位置。
+- **同步与更新**。使用 GitHub 私有仓库加密同步设置、SSH 主机资料和快捷指令，也可导出加密备份。「关于 Kavro」提供版本说明、更新检查和下载进度。
+
+## 下载安装
+
+在发布页选择当前系统和芯片对应的文件。每个版本实际提供的文件以该版本的资产列表为准。 [下载最新版](https://github.com/svendou/Kavro/releases/latest)
+
+| 平台 | 安装文件 | 安装方式 |
+| --- | --- | --- |
+| Windows x64 | `Kavro_<版本>_x64-setup.exe` | 运行安装程序，默认目录为 `C:\Program Files\Kavro` |
+| Windows ARM64 | `Kavro_<版本>_arm64-setup.exe` | 使用 ARM64 安装程序 |
+| macOS Apple Silicon | `Kavro_<版本>_macOS_Apple-Silicon.dmg` | 打开 DMG 并将 Kavro 拖入「应用程序」 |
+| macOS Intel | `Kavro_<版本>_macOS_Intel.dmg` | 使用 Intel 版 DMG，安装方式相同 |
+| Linux | `.deb`、`.rpm`、`.AppImage` | Debian/Ubuntu 选 DEB，Fedora 等 RPM 系发行版选 RPM，也可运行 AppImage |
+
+macOS 要求 macOS 13 Ventura 或更新版本。Linux 下载时需要核对包名中的架构标识，`amd64` 与 `x86_64` 对应 x64，`arm64` 与 `aarch64` 对应 ARM64。
+
+### Homebrew
+
+Homebrew 按 Mac 芯片选择 DMG，并使用对应的 SHA-256 校验值。
 
 ```sh
 brew tap svendou/kavro https://github.com/svendou/Kavro
 brew install --cask svendou/kavro/kavro
+brew upgrade --cask svendou/kavro/kavro
 ```
 
-Homebrew 会选择对应 Apple Silicon 或 Intel 的安装包并校验 SHA-256。使用 `brew upgrade --cask svendou/kavro/kavro` 更新。
+### 校验与更新
+
+发布页提供 `SHA256SUMS.txt`。可在 Windows PowerShell 中用下面的命令获取安装包校验值，并与清单比对。将示例文件名替换为实际下载的文件名。
+
+```powershell
+Get-FileHash -LiteralPath '.\Kavro_0.1.13_x64-setup.exe' -Algorithm SHA256
+```
+
+在「关于 Kavro」检查更新。Windows、macOS 和 Linux AppImage 可使用应用内更新。DEB 和 RPM 可从发布页下载对应安装包升级。
+
+## 快速上手
+
+1. **添加主机。** 在「资产列表」点「新建 SSH 连接」，填写主机与认证信息。也可导入现有的 OpenSSH 配置。
+2. **确认连接。** 首次连接时可展开详情，与管理员提供的主机密钥指纹核对。确认后进入终端。
+3. **浏览文件。** 展开「Xftp 文件传输」查看两端目录，使用文件行的上传或下载操作。双击远端文本文件可用内置编辑器打开，保存快捷键为 Windows/Linux 的 `Ctrl+S` 或 macOS 的 `⌘S`。
+4. **查看服务。** 进入 Docker 工作区查看镜像、容器与日志。Docker 操作使用当前 SSH 账号的权限。
+5. **保存常用操作。** 在「快捷指令库」创建命令或脚本，用收藏把常用条目放到右侧面板。
+
+## 数据与安全
+
+- **本地配置。** 在「设置 → 配置文件」查看当前 `config.json` 路径、更改存放位置或恢复默认目录。终端日志在「设置 → 终端」启用，可使用系统默认日志目录或选择自定义路径。
+- **SSH 凭据。** 选择记住密码或私钥口令后，凭据由系统凭据库保管。Linux 需要当前桌面会话提供 Secret Service。
+- **GitHub 同步。** 配置储存在私有仓库的加密文件中，客户端使用口令派生密钥后，以 AES-256-GCM 加密。授权方式支持拥有仓库 Contents 读写权限的令牌，或启用了 Device Flow 的 OAuth App。其他设备恢复时需使用同一口令。
+- **同步范围。** 同步数据包括软件设置、主机资料和快捷指令。SSH 密码及私钥口令由各设备的系统凭据库独立保存。本机日志路径、SFTP 本地目录和窗口布局按设备保留。
+- **更新校验。** 应用内更新安装前会验证签名。
+
+## 从源码构建
+
+使用 Node.js 22、npm、Rust stable，以及对应平台的 Tauri 原生工具链。Windows 需要 MSVC C++ 构建工具与 WebView2，macOS 需要 Xcode 命令行工具，Linux 需要 WebKitGTK 4.1 等系统依赖。 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/)
+
+```sh
+git clone https://github.com/svendou/Kavro.git
+cd Kavro
+npm ci
+npm run tauri dev
+```
+
+<details>
+<summary><strong>项目结构</strong></summary>
+
+| 目录 | 内容 |
+| --- | --- |
+| `src/` | React 界面、xterm.js 终端、SFTP 面板与 CodeMirror 文件编辑器 |
+| `src-tauri/src/` | Rust 后端、SSH/SFTP、Docker、配置与系统凭据库 |
+| `Casks/` | Homebrew Cask |
+| `.github/` | 跨平台发布、终端验证和更新清单生成脚本 |
+
+</details>
+
+<details>
+<summary><strong>构建与发布</strong></summary>
+
+使用 `npm run build` 检查并构建前端，使用 `cargo test --locked --manifest-path src-tauri/Cargo.toml` 运行 Rust 测试。
+
+推送 `v*` 标签会触发 GitHub Actions。工作流按系统和架构编译打包，检查安装产物，并验证 Linux 安装包中的 SSH 终端。全部构建任务通过后会上传安装包、更新清单、校验文件和 Homebrew Cask。 [发布工作流](.github/workflows/release.yml)
+
+</details>
+
+## 反馈与贡献
+
+- **问题反馈。** 提供 Kavro 版本、系统版本和具体复现步骤。可以附上处理过的截图或日志片段。 [GitHub Issues](https://github.com/svendou/Kavro/issues)
+- **改动贡献。** 在 Pull Request 中说明要解决的问题、涉及的平台和验证结果。 [Pull Requests](https://github.com/svendou/Kavro/pulls)
+- **每版改动。** 查看当前开发版本的更新说明或已发布的版本记录。 [更新说明](RELEASE_NOTES.md) · [历史版本](https://github.com/svendou/Kavro/releases)
