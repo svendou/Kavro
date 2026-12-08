@@ -138,7 +138,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
         await request("github_saved_token", { save: access });
         setSaved(true);
         window.dispatchEvent(new Event(syncConnectionChanged));
-        report("私有仓库已连接。点击「加密上传」可在仓库中保存备份。");
+        report("私有仓库已连接。点击「上传」可在私有仓库保存加密备份。");
       } catch (error) {
         report("已连接 GitHub · " + message(error), true);
       }
@@ -221,7 +221,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
       const endpoint = { repository: repository.trim(), token: token.trim(), proxy };
       const { branch, snapshot: remote } = await request<RemoteBackup>("github_read", endpoint);
       const remoteData = remote ? await decryptSnapshot(remote.content, password) : undefined;
-      if (direction === "download" && !remoteData) throw new Error("该仓库还没有 Kavro 加密备份。请在原设备完成加密上传，或选择存有备份的仓库。");
+      if (direction === "download" && !remoteData) throw new Error("该仓库还没有 Kavro 加密备份。请在原设备点击「上传」，或选择存有备份的仓库。");
       updateConfig({ [syncTargetKey]: endpoint.repository });
       const before = await readConfigRevision();
       if (unlock) await confirmPassphrase();
@@ -377,8 +377,8 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
         {feedback}
       </section> : <>
         {connected && <div className="sync-method sync-card-body">
-          <button type="button" className="pill" disabled={busy} onClick={() => beginRecovery("download")}>恢复到本机</button>
-          <button type="button" className="pill primary" disabled={busy || !enabled} onClick={() => void prepare("upload")}>加密上传</button>
+          <button type="button" className="pill primary" disabled={busy || !enabled} onClick={() => void prepare("upload")}>上传</button>
+          <button type="button" className="pill" disabled={busy} onClick={() => beginRecovery("download")}>同步</button>
         </div>}
         {connected && <div className="sync-card-body sync-schedule">
           <h4>自动同步</h4>

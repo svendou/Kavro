@@ -54,6 +54,7 @@ function useDirectory(active: boolean, id: string | null, followPath: string, ti
 type FileChange = { action: "create" | "rename" | "delete"; name: string; next?: string };
 type FileAction = (action: FileChange["action"] | "edit", entries?: Entry[]) => void;
 type FileDrag = { source: string; session: string | null; names: string[] };
+type SelectionBox = { left: number; top: number; width: number; height: number };
 const selectionModifier = (event: { ctrlKey: boolean; metaKey: boolean }) => isMac ? event.metaKey : event.ctrlKey;
 function childPath(base: string, entry: string, remote: boolean) {
   const separator = !remote && base.includes("\\") ? "\\" : "/";
@@ -81,6 +82,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
 }) {
   const [input, setInput] = useState<string>();
   const [selection, setSelection] = useState<{ scope: string; anchor: string; names: Set<string> }>();
+  const [selectionBox, setSelectionBox] = useState<SelectionBox>();
   const cancelGesture = useRef<() => void>(undefined);
   const [dropHover, setDropHover] = useState(false);
   const dropList = useRef<HTMLDivElement>(null);
@@ -213,21 +215,19 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     if (event.button !== 0 || !event.isPrimary || !path || dir.pending || !entries.length
       || !(origin instanceof Element) || !list.contains(origin) || origin.closest(".file-transfer, .menu-trigger, .file-parent, .file-more")) return;
     const from = origin.closest<HTMLElement>("[data-file-name]")?.dataset.fileName;
-    const initialName = from ?? visibleEntries.at(-1)?.name;
-    if (!initialName) return;
-    const anchor: string = initialName;
     const sourcePath: string = path;
     cancelGesture.current?.();
-    const pointerId = event.pointerId;
-    const { clientX, clientY } = event;
-    const additive = selectionModifier(event);
-    const startingNames = additive ? selected?.names : undefined;
-    const dragNames = from && selected?.names.has(from) ? entries.filter((item) => selected.names.has(item.name)).map((item) => item.name) : from ? [from] : [];
+    const { pointerId, clientX, clientY } = event;
+    const startingNames = selectionModifier(event) ? selected?.names : undefined;
+    const dragNames = from && selected?.names.has(from) ? [...selected.names] : from ? [from] : [];
+    const transferNames = new Set(dragNames);
+    const listRect = list.getBoundingClientRect();
+    const startX = clientX - listRect.left - list.clientLeft + list.scrollLeft;
+    const startY = clientY - listRect.top - list.clientTop + list.scrollTop;
+    let pointerX = clientX;
+    let pointerY = clientY;
     let dragged = false;
     let target: HTMLElement | undefined;
-    let last = anchor;
-    let transferring = false;
-    const transferNames = new Set(dragNames);
     function hover(next?: HTMLElement) {
       if (next === target) return;
       target?.classList.remove("drop-target");
@@ -241,35 +241,72 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       if (!pane?.dataset.fileDirectory || pane.dataset.fileSide !== (remote ? "local" : "remote")) return;
       return element?.closest<HTMLElement>(".file-row[data-file-directory]") ?? pane;
     }
+    function selectWithinBox() {
+      const bounds = list.getBoundingClientRect();
+      const viewportLeft = list.scrollLeft;
+      const viewportTop = list.scrollTop;
+      const viewportRight = viewportLeft + list.clientWidth;
+      const viewportBottom = viewportTop + list.clientHeight;
+      const localX = pointerX - bounds.left - list.clientLeft + viewportLeft;
+      const localY = pointerY - bounds.top - list.clientTop + viewportTop;
+      const endX = Math.min(viewportRight, Math.max(viewportLeft, localX));
+      const endY = Math.min(viewportBottom, Math.max(viewportTop, localY));
+      const left = Math.min(startX, endX);
+      const top = Math.min(startY, endY);
+      const right = Math.max(startX, endX, left + 1);
+      const bottom = Math.max(startY, endY, top + 1);
+      const visibleLeft = Math.max(left, viewportLeft);
+      const visibleTop = Math.max(top, viewportTop);
+      setSelectionBox({
+        left: visibleLeft,
+        top: visibleTop,
+        width: Math.min(right, viewportRight) - visibleLeft,
+        height: Math.min(bottom, viewportBottom) - visibleTop,
+      });
+
+      const names = new Set(startingNames);
+      let firstHit: HTMLElement | undefined;
+      for (const row of list.querySelectorAll<HTMLElement>("[data-file-name]")) {
+        if (row.offsetTop >= bottom) break;
+        if (row.offsetTop + row.offsetHeight <= top) continue;
+        names.add(row.dataset.fileName!);
+        firstHit ??= row;
+      }
+      const anchor = from ?? firstHit?.dataset.fileName ?? selected?.anchor;
+      setSelection(anchor && names.size ? { scope, anchor, names } : undefined);
+      return firstHit;
+    }
+    function redraw() {
+      if (dragged && !target) selectWithinBox();
+    }
     function track(pointer: globalThis.PointerEvent) {
       if (pointer.pointerId !== pointerId) return;
-      if (!dragged && Math.hypot(pointer.clientX - clientX, pointer.clientY - clientY) < 6) return;
-      dragged = true;
+      if (!dragged) {
+        if (Math.hypot(pointer.clientX - clientX, pointer.clientY - clientY) < 6) return;
+        dragged = true;
+        setContext(undefined);
+      }
       pointer.preventDefault();
+      pointerX = pointer.clientX;
+      pointerY = pointer.clientY;
       const drop = destination(pointer);
+      const previous = target;
       hover(drop);
       if (drop) {
-        if (!transferring) setSelection({ scope, anchor, names: transferNames });
-        transferring = true;
-        return;
-      }
-      if (transferring) {
-        transferring = false;
-        last = "";
-      }
-      const element = document.elementFromPoint(pointer.clientX, pointer.clientY);
-      const row = element?.closest<HTMLElement>("[data-file-name]");
-      if (row?.dataset.fileName && list.contains(row) && row.dataset.fileName !== last) {
-        last = row.dataset.fileName;
-        setSelection({ scope, anchor, names: new Set([...(startingNames ?? []), ...range(anchor, last)]) });
-      }
+        if (!previous && from) {
+          setSelectionBox(undefined);
+          setSelection({ scope, anchor: from, names: transferNames });
+        }
+      } else redraw();
     }
     function cleanup() {
       document.removeEventListener("pointermove", track, true);
       document.removeEventListener("pointerup", finish, true);
       document.removeEventListener("pointercancel", cancel, true);
       window.removeEventListener("blur", cleanup);
+      list.removeEventListener("scroll", redraw);
       hover();
+      setSelectionBox(undefined);
       cancelGesture.current = undefined;
     }
     function cancel(pointer: globalThis.PointerEvent) {
@@ -278,14 +315,19 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     function finish(pointer: globalThis.PointerEvent) {
       if (pointer.pointerId !== pointerId) return;
       const drop = dragged ? destination(pointer)?.dataset.fileDirectory : undefined;
+      if (dragged && !drop) {
+        pointerX = pointer.clientX;
+        pointerY = pointer.clientY;
+        selectWithinBox()?.querySelector<HTMLButtonElement>(".file-name")?.focus({ preventScroll: true });
+      }
       cleanup();
       if (!dragged) return;
       pointer.preventDefault();
       const suppress = (click: globalThis.MouseEvent) => { click.preventDefault(); click.stopImmediatePropagation(); };
       window.addEventListener("click", suppress, { capture: true, once: true });
       setTimeout(() => window.removeEventListener("click", suppress, true), 0);
-      if (drop) {
-        setSelection({ scope, anchor, names: transferNames });
+      if (drop && from) {
+        setSelection({ scope, anchor: from, names: transferNames });
         latestDrag.current.transferDrop({ source: sourcePath, session, names: dragNames }, drop);
       }
     }
@@ -294,6 +336,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     document.addEventListener("pointerup", finish, true);
     document.addEventListener("pointercancel", cancel, true);
     window.addEventListener("blur", cleanup);
+    list.addEventListener("scroll", redraw);
   }
 
   function go(path: string) {
@@ -332,7 +375,12 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
         </button>)}
       <span /><span />
     </div>
-    <div ref={dropList} className={"file-list" + (dropHover ? " drop-target" : "")} onPointerDown={startGesture} onDragOver={(event) => {
+    <div ref={dropList} className={"file-list" + (dropHover ? " drop-target" : "")} onPointerDown={startGesture} onClick={(event) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !event.currentTarget.contains(target) || target.closest(".file-row, button")) return;
+      setSelection(undefined);
+      setContext(undefined);
+    }} onDragOver={(event) => {
       if (!dropFiles || !event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
@@ -348,6 +396,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       event.preventDefault();
       if (dir.data && !dir.pending) setContext({ name: "", x: event.clientX, y: event.clientY });
     }}>
+      {selectionBox && <div className="file-selection-box" style={selectionBox} aria-hidden="true" />}
       {dir.data?.parent && <div className="file-row"><button type="button" className="file-name file-parent" title="返回上一级"
         aria-label="返回上一级" disabled={dir.pending} onClick={(event) => { if (event.detail < 2) go(dir.data!.parent!); }}><FolderIcon /><span>..</span></button></div>}
       <ActionMenu label="目录操作" contextOnly context={context?.name === "" ? context : undefined}
