@@ -55,7 +55,14 @@ xdotool key Tab ctrl+a
 type_text "kavro-smoke"
 xdotool key Tab Tab
 type_text "$password"
-xdotool key Tab Tab space Tab Tab Tab Return
+# After the password, pass the visibility button and optional host metadata
+# before clearing the keyring checkbox. The footer ends with Save and Connect.
+xdotool key Tab Tab Tab space Tab Tab Tab Return
+if ! timeout 15 xdotool search --sync --onlyvisible --name '^Integration'; then
+  printf 'Save and Connect did not open the Integration SSH tab\n' >&2
+  cat "$test_dir/kavro.log"
+  exit 1
+fi
 sleep 2
 # From the dialog's close button, Tab passes the fingerprint details and Cancel.
 xdotool key Tab Tab Tab Return
