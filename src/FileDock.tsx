@@ -213,7 +213,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     const list = event.currentTarget;
     const path = dir.data?.path;
     if (event.button !== 0 || !event.isPrimary || !path || dir.pending || !entries.length
-      || !(origin instanceof Element) || !list.contains(origin) || origin.closest(".file-transfer, .menu-trigger, .file-parent, .file-more")) return;
+      || !(origin instanceof Element) || !list.contains(origin) || origin.closest(".file-columns, .file-transfer, .menu-trigger, .file-parent, .file-more")) return;
     const from = origin.closest<HTMLElement>("[data-file-name]")?.dataset.fileName;
     const sourcePath: string = path;
     cancelGesture.current?.();
@@ -367,14 +367,6 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       <button type="button" className="icon" title="新建目录" aria-label={remote ? "新建远端目录" : "新建本地目录"} disabled={!dir.data || dir.data.path === "此电脑" || dir.pending} onClick={() => manage("create")}><FolderPlus size={15} /></button>
       {actions}
     </form>
-    <div className="file-columns">
-      {([["name", "名称"], ["bytes", "大小"], ["modified", "修改时间"], ["type", "类型"]] as const).filter(([key]) => key === "name" || columns.includes(key)).map(([key, label]) =>
-        <button key={key} className={"file-sort file-" + key} aria-label={label + (sort.column === key ? (sort.descending ? "，降序" : "，升序") : "")}
-          onClick={() => setSort({ column: key, descending: sort.column === key && !sort.descending })}>
-          {label}{sort.column === key && (sort.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
-        </button>)}
-      <span /><span />
-    </div>
     <div ref={dropList} className={"file-list" + (dropHover ? " drop-target" : "")} onPointerDown={startGesture} onClick={(event) => {
       const target = event.target;
       if (!(target instanceof Element) || !event.currentTarget.contains(target) || target.closest(".file-row, button")) return;
@@ -396,6 +388,14 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       event.preventDefault();
       if (dir.data && !dir.pending) setContext({ name: "", x: event.clientX, y: event.clientY });
     }}>
+      <div className="file-columns">
+        {([["name", "名称"], ["bytes", "大小"], ["modified", "修改时间"], ["type", "类型"]] as const).filter(([key]) => key === "name" || columns.includes(key)).map(([key, label]) =>
+          <button key={key} className={"file-sort file-" + key} aria-label={label + (sort.column === key ? (sort.descending ? "，降序" : "，升序") : "")}
+            onClick={() => setSort({ column: key, descending: sort.column === key && !sort.descending })}>
+            <span>{label}{sort.column === key && (sort.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}</span>
+          </button>)}
+        <span /><span />
+      </div>
       {selectionBox && <div className="file-selection-box" style={selectionBox} aria-hidden="true" />}
       {dir.data?.parent && <div className="file-row"><button type="button" className="file-name file-parent" title="返回上一级"
         aria-label="返回上一级" disabled={dir.pending} onClick={(event) => { if (event.detail < 2) go(dir.data!.parent!); }}><FolderIcon /><span>..</span></button></div>}
