@@ -1,9 +1,9 @@
 cask "kavro" do
   arch arm: "Apple-Silicon", intel: "Intel"
 
-  version "0.1.17"
-  sha256 arm:   "4f8ce0fb281eb77890499032e3595572d9766f34fae9767a1748115e80f92183",
-         intel: "ae3da9ad69303b55790fff97e5a23c99f1e9afb31829d6091dbf8688db0d808b"
+  version "0.1.18"
+  sha256 arm:   "0f28556fe151aecc017a89f5f7b589d34a64fc8cf63f2fa268c8dcb75e242fb0",
+         intel: "232a3a9329eaf67ef5ab0b1d1a192e75553d5c9455b19acef0e8f582f0d8fd65"
 
   url "https://github.com/svendou/Kavro/releases/download/v#{version}/Kavro_#{version}_macOS_#{arch}.dmg"
   name "Kavro"
