@@ -14,10 +14,10 @@ import { TerminalPane } from "./TerminalPane";
 import type { BroadcastInput } from "./TerminalPane";
 import { assetFolderDragType, groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, moveItem, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, WorkspaceTab } from "./data";
-import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
+import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
 import type { MenuItem } from "./ui";
 import { folderTree } from "./folders";
-import type { Folder } from "./folders";
+import type { Folder, MoveFolder } from "./folders";
 import { boundsStyle, changeSplit, paneStyle, remapSplit, resizeSplit, splitLayout } from "./splits";
 import type { Direction } from "./splits";
 import { Resizer } from "./Resizer";
@@ -71,7 +71,7 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
   const [selectedGroup, setSelectedGroup] = useState(initial?.group || group || rootGroup);
   const tree = folderTree(folders);
   const groupOptions = [{ value: rootGroup, label: "未分组" },
-    ...tree.descendants().map(({ id }) => ({ value: id, label: tree.label(id) }))];
+    ...tree.descendants().map(({ id, name }) => ({ value: id, label: name, title: tree.label(id), depth: tree.lineage(id).length - 1 }))];
   const [keyFile, setKeyFile] = useState(initial?.agent ? "" : initial?.keyFile ?? "");
   const [agentKeyFile, setAgentKeyFile] = useState(initial?.agent ? initial.keyFile ?? "" : "");
   const [auth, setAuth] = useState(initial?.agent ? "agent" : initial?.keyFile ? "key" : "password");
@@ -185,17 +185,16 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
   </Modal>;
 }
 
-function Assets({ hosts, folders, selected, connected, onPick, actions, add, addFolder, renameFolder, deleteFolder, reorderFolder, moveHost, collapse, openSync }: {
+function Assets({ hosts, folders, selected, connected, onPick, actions, add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync }: {
   hosts: Host[]; folders: Folder[]; selected?: string; connected: Set<string>;
   onPick: (host: Host) => void; actions: (host: Host) => MenuItem[];
   add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void;
   renameFolder: (group: string) => void; deleteFolder: (group: string) => void;
-  reorderFolder: (moved: string, target: string) => void; moveHost: (profile: string, group: string, before?: string) => void;
+  moveFolder: MoveFolder; moveHost: (profile: string, group: string, before?: string) => void;
 }) {
   const [context, setContext] = useState<{ id?: string; group?: string; x: number; y: number; opener?: HTMLButtonElement }>();
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [showTopLevelDrop, setShowTopLevelDrop] = useState(false);
   const tree = folderTree(folders);
   const groups = new Map<string, Host[]>();
   const empty = !hosts.length && !folders.length;
@@ -230,7 +229,7 @@ function Assets({ hosts, folders, selected, connected, onPick, actions, add, add
           const position = menuKeyPosition(event);
           if (position) setContext({ ...position, id: host.id });
         }}
-        {...moveByPointer(hostDragType, host.id, host.group !== rootGroup ? setShowTopLevelDrop : undefined)}
+        {...moveByPointer(hostDragType, host.id)}
         onClick={(event) => { if (event.detail === 0) onPick(host); }}
         onDoubleClick={() => onPick(host)}
         title={host.name + " · " + host.username + "@" + host.hostname + ":" + host.port}>
@@ -253,10 +252,8 @@ function Assets({ hosts, folders, selected, connected, onPick, actions, add, add
           event.preventDefault();
           event.stopPropagation();
           setContext({ group, x: event.clientX, y: event.clientY, opener: event.currentTarget.querySelector<HTMLButtonElement>(".group-row") ?? undefined });
-        }} {...folderDrop(hostDragType, (profile) => {
-          moveHost(profile, group);
-          setCollapsed((value) => ({ ...value, [group]: false }));
-        }, { type: assetFolderDragType, move: (moved) => reorderFolder(moved, group) })}>
+        }} {...folderDrop(hostDragType, (profile) => moveHost(profile, group),
+          folderPlacement(assetFolderDragType, tree, group, moveFolder))}>
           <button className="group-row" type="button" aria-expanded={expanded} {...moveByPointer(assetFolderDragType, group)} aria-keyshortcuts="Shift+F10"
             title={name + " · 右键操作"} onKeyDown={(event) => {
               const position = menuKeyPosition(event);
@@ -279,13 +276,17 @@ function Assets({ hosts, folders, selected, connected, onPick, actions, add, add
           ]} />
         </div>
         {expanded && (children.length > 0 || subfolders.length > 0) &&
-          <div className="folder-children">{children.map(hostRow)}{subfolders.map(folderRow)}</div>}
+          <div className="folder-children" {...folderDrop(hostDragType, (profile) => moveHost(profile, group))}>
+            {subfolders.map(folderRow)}{children.map(hostRow)}
+          </div>}
       </section>;
   }
   return <aside className="island assets">
-    <header className="panel-header"><div className="panel-title"><Server size={16} /><h2>资产列表</h2></div><div className="panel-actions"><IconButton label="新建文件夹" onClick={() => addFolder()}><FolderPlus size={15} /></IconButton><IconButton label="添加 SSH 主机" onClick={() => add()}><Plus size={17} /></IconButton><IconButton label="收起资产列表" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
+    <header className="panel-header" {...folderDrop(hostDragType, (profile) => moveHost(profile, rootGroup),
+      folderPlacement(assetFolderDragType, tree, undefined, moveFolder, true))}><div className="panel-title"><Server size={16} /><h2>资产列表</h2></div><div className="panel-actions"><IconButton label="新建文件夹" onClick={() => addFolder()}><FolderPlus size={15} /></IconButton><IconButton label="添加 SSH 主机" onClick={() => add()}><Plus size={17} /></IconButton><IconButton label="收起资产列表" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
     {!empty && <div className="asset-filter"><Search size={15} /><input value={filter} onChange={(event) => { setFilter(event.target.value); setContext(undefined); }} placeholder="搜索主机、IP 或分组" aria-label="搜索资产列表" /></div>}
-    <div className={"asset-list" + (noMatches ? " is-empty" : "")} onContextMenu={(event) => {
+    <div className={"asset-list" + (noMatches ? " is-empty" : "")}
+      {...folderDrop(hostDragType, (profile) => moveHost(profile, rootGroup))} onContextMenu={(event) => {
       event.preventDefault();
       setContext({ x: event.clientX, y: event.clientY });
     }}>
@@ -294,8 +295,6 @@ function Assets({ hosts, folders, selected, connected, onPick, actions, add, add
         { label: "新建文件夹", action: () => addFolder() },
         { label: "新建 SSH 连接", action: () => add() },
       ]} />
-      {showTopLevelDrop && <div className="asset-top-level-drop command-root"
-        {...folderDrop(hostDragType, (profile) => moveHost(profile, rootGroup))}>拖到这里移到顶层</div>}
       {ungrouped.map(hostRow)}
       {tree.children().map(folderRow)}
       {noMatches && (query ? <EmptyCard icon={<Search size={18} />} title="没有匹配的主机">
@@ -776,13 +775,12 @@ function App() {
     setFolderError("");
     setFolderDialog({ rename, parent });
   }
-  function reorderFolder(moved: string, target: string) {
-    const tree = folderTree(readGroups());
-    const ordered = tree.reorderSiblings(moved, target);
-    if (!ordered) return;
-    updateConfig(Object.fromEntries(ordered.map((folder) => [groupPrefix + folder.id, folder])));
+  const moveFolder: MoveFolder = (source, target, placement) => {
+    const changes = folderTree(readGroups()).moveFolder(source, target, placement);
+    if (!changes?.length) return;
+    updateConfig(Object.fromEntries(changes.map((folder) => [groupPrefix + folder.id, folder])));
     setFolders(readGroups());
-  }
+  };
   async function removeFolder() {
     if (!folderRemoval || folderRemovalPending) return;
     const { group, mode } = folderRemoval;
@@ -820,7 +818,8 @@ function App() {
   function moveHost(profile: string, group: string, target?: string) {
     const current = readHosts();
     const host = current.find((entry) => entry.id === profile);
-    if (!host || target === profile || (!target && host.group === group)) return;
+    if (!host || target === profile || (!target && host.group === group)
+      || (group !== rootGroup && !readGroups().some((folder) => folder.id === group))) return;
     const moved = { ...host, group };
     const siblings = current.filter((item) => item.group === group && item.id !== profile);
     const existing = current.filter((item) => item.group === group);
@@ -1196,7 +1195,7 @@ function App() {
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
           onPick={pickHost} actions={hostActions}
-          add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} reorderFolder={reorderFolder}
+          add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder}
           moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
@@ -1259,7 +1258,7 @@ function App() {
                 </div>
               </header>
               <AssetsOverview shown={home} hosts={hosts} folders={folders} connected={connected} connect={pickHost} actions={hostActions}
-                latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} reorderFolder={reorderFolder} moveHost={moveHost}
+                latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder} moveHost={moveHost}
                 openSync={() => setSettingsOpen("sync")} openCommands={showCommands} openImport={() => setImportOpen("openSsh")} />
               <div className="terminal-toolbar" hidden={page !== "terminal" || !tab}>
                 <div className="breadcrumb">{tabGroup && tabGroup !== rootGroup && <><span title={assetTree.label(tabGroup)}>{assetTree.label(tabGroup)}</span><ChevronRight size={13} /></>}<strong>{tab?.name ?? "终端"}</strong>

@@ -1,4 +1,5 @@
-import { moveItem } from "./data";
+export type FolderPlacement = "before" | "inside" | "after";
+export type MoveFolder = (source: string, target: string | undefined, placement: FolderPlacement) => void;
 
 export type Folder = { id: string; name: string; parent?: string; order?: number };
 
@@ -35,10 +36,26 @@ export function folderTree(folders: Folder[]) {
     return children(parent).flatMap((folder) => [folder, ...descendants(folder.id)]);
   }
   const label = (id: string) => lineage(id).map((folder) => folder.name).join(" / ") || id;
-  function reorderSiblings(moved: string, target: string) {
-    const parent = parents.get(target);
-    if (parents.get(moved) !== parent) return;
-    return moveItem(children(parent), moved, target)?.map((folder, order) => ({ ...folder, order }));
+  function destinationFor(source: string, target: string | undefined, placement: FolderPlacement) {
+    const folder = byId.get(source);
+    if (!folder || source === target || (target && !byId.has(target))) return;
+    if (!target && placement !== "inside") return;
+    const parent = placement === "inside" ? target : target && parents.get(target);
+    if (parent && lineage(parent).some((ancestor) => ancestor.id === source)) return;
+    if (placement === "inside" && parents.get(source) === parent) return;
+    const siblings = children(parent).filter((item) => item.id !== source);
+    if (siblings.some((item) => item.name === folder.name)) return;
+    const insertion = placement === "inside" ? siblings.length
+      : siblings.findIndex((item) => item.id === target) + Number(placement === "after");
+    return { folder, parent, siblings, insertion };
   }
-  return { byId, parents, children, lineage, descendants, label, reorderSiblings };
+  function moveFolder(source: string, target: string | undefined, placement: FolderPlacement) {
+    const destination = destinationFor(source, target, placement);
+    if (!destination) return;
+    const { folder, parent, siblings, insertion } = destination;
+    siblings.splice(insertion, 0, { ...folder, parent });
+    return siblings.flatMap((item, order) => item.id === source || item.order !== order
+      ? [{ ...item, order }] : []);
+  }
+  return { byId, parents, children, lineage, descendants, label, destinationFor, moveFolder };
 }

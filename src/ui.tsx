@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEventHandler, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react";
+import type { FolderPlacement, MoveFolder, folderTree } from "./folders";
 
 export function IconButton({ label, children, onClick, onContextMenu, disabled, active, variant }: {
   label: string; children: ReactNode; onClick: () => void; onContextMenu?: MouseEventHandler<HTMLButtonElement>; disabled?: boolean; active?: boolean; variant?: "sidebar";
@@ -67,27 +68,54 @@ export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop,
   </dialog>;
 }
 
-const dropHandlers = new WeakMap<HTMLElement, Record<string, (id: string) => void>>();
+type DropRule = {
+  type: string;
+  move: (id: string, placement: FolderPlacement) => void;
+  placement?: (id: string, fraction: number) => FolderPlacement | undefined;
+};
+const dropHandlers = new WeakMap<HTMLElement, Record<string, DropRule>>();
 
-export function folderDrop(type: string, move: (id: string) => void, alternate?: { type: string; move: (id: string) => void }) {
+export function folderDrop(type: string, move: (id: string) => void, alternate?: DropRule) {
   return {
     "data-kavro-drop": alternate ? type + " " + alternate.type : type,
     ref: (element: HTMLElement | null) => {
-      if (element) dropHandlers.set(element, alternate ? { [type]: move, [alternate.type]: alternate.move } : { [type]: move });
+      if (element) dropHandlers.set(element, alternate ? { [type]: { type, move }, [alternate.type]: alternate } : { [type]: { type, move } });
     },
   };
 }
 
-export function moveByPointer(type: string, id: string, change?: (dragging: boolean) => void) {
+export function folderPlacement(type: string, tree: ReturnType<typeof folderTree>, target: string | undefined, move: MoveFolder, insideOnly = false): DropRule {
   return {
-    onPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
-      if (event.button !== 0 || !event.isPrimary) return;
+    type,
+    placement(source, fraction) {
+      const position = insideOnly ? "inside" : fraction < 0.27 ? "before" : fraction > 0.73 ? "after" : "inside";
+      return tree.destinationFor(source, target, position) ? position : undefined;
+    },
+    move: (source, position) => move(source, target, position),
+  };
+}
+
+export function moveByPointer(type: string, id: string) {
+  return {
+    onPointerDown(event: ReactPointerEvent<HTMLElement>) {
+      const origin = event.target;
+      if (event.button !== 0 || !event.isPrimary || !(origin instanceof Element) || !event.currentTarget.contains(origin)) return;
       const { pointerId, clientX, clientY } = event;
       let dragging = false;
-      let target: HTMLElement | null = null;
+      let target: ReturnType<typeof hit>;
       function hit(pointer: PointerEvent) {
-        return document.elementFromPoint(pointer.clientX, pointer.clientY)
-          ?.closest<HTMLElement>('[data-kavro-drop~="' + type + '"]') ?? null;
+        const element = document.elementFromPoint(pointer.clientX, pointer.clientY)
+          ?.closest<HTMLElement>('[data-kavro-drop~="' + type + '"]');
+        const rule = element ? dropHandlers.get(element)?.[type] : undefined;
+        if (!element || !rule) return;
+        const bounds = element.getBoundingClientRect();
+        const placement = rule.placement ? rule.placement(id, (pointer.clientY - bounds.top) / bounds.height) : "inside";
+        if (placement) return { element, rule, placement };
+      }
+      function clearMarker() {
+        if (!target) return;
+        target.element.classList.remove("drop-target");
+        delete target.element.dataset.dropPlacement;
       }
       function track(pointer: PointerEvent) {
         if (pointer.pointerId !== pointerId) return;
@@ -95,23 +123,22 @@ export function moveByPointer(type: string, id: string, change?: (dragging: bool
           if (Math.hypot(pointer.clientX - clientX, pointer.clientY - clientY) < 6) return;
           dragging = true;
           document.body.classList.add("moving-item");
-          change?.(true);
         }
         pointer.preventDefault();
         const next = hit(pointer);
-        if (next === target) return;
-        target?.classList.remove("drop-target");
+        if (next?.element === target?.element && next?.placement === target?.placement) return;
+        clearMarker();
         target = next;
-        target?.classList.add("drop-target");
+        if (target?.placement === "inside") target.element.classList.add("drop-target");
+        else if (target) target.element.dataset.dropPlacement = target.placement;
       }
       function clear() {
         document.removeEventListener("pointermove", track, true);
         document.removeEventListener("pointerup", drop, true);
         document.removeEventListener("pointercancel", cancel, true);
         window.removeEventListener("blur", clear);
-        target?.classList.remove("drop-target");
+        clearMarker();
         document.body.classList.remove("moving-item");
-        if (dragging) change?.(false);
       }
       function cancel(pointer: PointerEvent) {
         if (pointer.pointerId === pointerId) clear();
@@ -129,7 +156,7 @@ export function moveByPointer(type: string, id: string, change?: (dragging: bool
           setTimeout(() => window.removeEventListener("click", suppress, true), 0);
         }
         clear();
-        if (destination) dropHandlers.get(destination)?.[type]?.(id);
+        destination?.rule.move(id, destination.placement);
       }
       document.addEventListener("pointermove", track, { capture: true, passive: false });
       document.addEventListener("pointerup", drop, true);
@@ -155,7 +182,7 @@ export function DockerIcon({ size = 16 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.983 11.078h2.119a.186.186 0 00.186-.185V9.006a.186.186 0 00-.186-.186h-2.119a.185.185 0 00-.185.185v1.888c0 .102.083.185.185.185m-2.954-5.43h2.118a.186.186 0 00.186-.186V3.574a.186.186 0 00-.186-.185h-2.118a.185.185 0 00-.185.185v1.888c0 .102.082.185.185.185m0 2.716h2.118a.187.187 0 00.186-.186V6.29a.186.186 0 00-.186-.185h-2.118a.185.185 0 00-.185.185v1.887c0 .102.082.185.185.186m-2.93 0h2.12a.186.186 0 00.184-.186V6.29a.185.185 0 00-.185-.185H8.1a.185.185 0 00-.185.185v1.887c0 .102.083.185.185.186m-2.964 0h2.119a.186.186 0 00.185-.186V6.29a.185.185 0 00-.185-.185H5.136a.186.186 0 00-.186.185v1.887c0 .102.084.185.186.186m5.893 2.715h2.118a.186.186 0 00.186-.185V9.006a.186.186 0 00-.186-.186h-2.118a.185.185 0 00-.185.185v1.888c0 .102.082.185.185.185m-2.93 0h2.12a.185.185 0 00.184-.185V9.006a.185.185 0 00-.184-.186h-2.12a.185.185 0 00-.184.185v1.888c0 .102.083.185.185.185m-2.964 0h2.119a.185.185 0 00.185-.185V9.006a.185.185 0 00-.184-.186h-2.12a.186.186 0 00-.186.186v1.887c0 .102.084.185.186.185m-2.92 0h2.12a.185.185 0 00.184-.185V9.006a.185.185 0 00-.184-.186h-2.12a.185.185 0 00-.184.185v1.888c0 .102.082.185.185.185M23.763 9.89c-.065-.051-.672-.51-1.954-.51-.338.001-.676.03-1.01.087-.248-1.7-1.653-2.53-1.716-2.566l-.344-.199-.226.327c-.284.438-.49.922-.612 1.43-.23.97-.09 1.882.403 2.661-.595.332-1.55.413-1.744.42H.751a.751.751 0 00-.75.748 11.376 11.376 0 00.692 4.062c.545 1.428 1.355 2.48 2.41 3.124 1.18.723 3.1 1.137 5.275 1.137.983.003 1.963-.086 2.93-.266a12.248 12.248 0 003.823-1.389c.98-.567 1.86-1.288 2.61-2.136 1.252-1.418 1.998-2.997 2.553-4.4h.221c1.372 0 2.215-.549 2.68-1.009.309-.293.55-.65.707-1.046l.098-.288Z" /></svg>;
 }
 
-type SelectOption<Choice extends string> = { value: Choice; label: string; group?: string };
+type SelectOption<Choice extends string> = { value: Choice; label: string; group?: string; title?: string; depth?: number };
 
 export function SelectField<Choice extends string>({ label, options, value, change, modalFocus, disabled }: {
   label: string; options: SelectOption<Choice>[]; value: Choice; change: (value: Choice) => void;
@@ -276,7 +303,9 @@ export function SelectField<Choice extends string>({ label, options, value, chan
 
   function renderOption({ option, index }: { option: SelectOption<Choice>; index: number }) {
     return <div key={option.value} id={listId + "-" + index} role="option" aria-selected={option.value === value}
-      className={active === index ? "pointed" : undefined} onMouseDown={(event) => event.preventDefault()}
+      className={active === index ? "pointed" : undefined} title={option.title}
+      style={option.depth ? { paddingInlineStart: 7 + 12 * Math.min(option.depth, 5) } : undefined}
+      onMouseDown={(event) => event.preventDefault()}
       onClick={() => choose(index)}>
       <span>{option.label}</span>{option.value === value && <Check size={14} aria-hidden="true" />}
     </div>;
@@ -285,7 +314,7 @@ export function SelectField<Choice extends string>({ label, options, value, chan
     <button ref={trigger} type="button" className="select-trigger" role="combobox" aria-label={label}
       aria-haspopup="listbox" aria-expanded={Boolean(popup)} aria-controls={popup ? listId : undefined}
       aria-activedescendant={popup && options[active] ? listId + "-" + active : undefined}
-      data-modal-focus={modalFocus || undefined} disabled={disabled || !options.length}
+      title={options[selected]?.title} data-modal-focus={modalFocus || undefined} disabled={disabled || !options.length}
       onClick={() => popup ? setPopup(undefined) : openList(Math.max(0, selected))}
       onKeyDown={handleKey}><span>{options[selected]?.label ?? "请选择"}</span><ChevronDown size={14} aria-hidden="true" /></button>
     {popup && createPortal(<div className="select-options" ref={list} id={listId} role="listbox" aria-label={label}

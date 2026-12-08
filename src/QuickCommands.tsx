@@ -3,10 +3,10 @@ import type { FormEvent, MouseEvent, ReactNode } from "react";
 import { ChevronDown, ChevronRight, FolderPlus, ListPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
 import { id, moveItem } from "./data";
 import { updateConfig } from "./settings";
-import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
+import { ActionMenu, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
 import { commandParameters, renderCommand } from "./commandParameters";
 import { folderTree } from "./folders";
-import type { Folder } from "./folders";
+import type { Folder, MoveFolder } from "./folders";
 
 type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean; order?: number; favoriteOrder?: number };
 const commandPrefix = "kavro-command:";
@@ -34,7 +34,6 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
 }) {
   const [commands, setCommands] = useState(() => readItems<Command>(commandPrefix).filter((cmd) => typeof cmd.text === "string"));
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
-  const [showRootDrop, setShowRootDrop] = useState(false);
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Command>();
@@ -114,8 +113,6 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     const position = target ? siblings.findIndex((command) => command.id === target) : -1;
     siblings.splice(position < 0 ? siblings.length : position, 0, { ...item, folder });
     updateConfig(Object.fromEntries((reordered ?? siblings).map((command, order) => [commandPrefix + command.id, { ...command, order }])));
-    if (folder) setCollapsed((value) => ({ ...value, [folder]: false }));
-    setShowRootDrop(false);
     announce();
   }
 
@@ -163,13 +160,12 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     if (folderEdit.parent) setCollapsed((current) => ({ ...current, [folderEdit.parent!]: false }));
     setFolderEdit(undefined);
   }
-  function reorderFolder(moved: string, target: string) {
-    const tree = folderTree(readItems<Folder>(folderPrefix));
-    const ordered = tree.reorderSiblings(moved, target);
-    if (!ordered) return;
-    updateConfig(Object.fromEntries(ordered.map((folder) => [folderPrefix + folder.id, folder])));
+  const moveFolder: MoveFolder = (source, target, placement) => {
+    const changes = folderTree(readItems<Folder>(folderPrefix)).moveFolder(source, target, placement);
+    if (!changes?.length) return;
+    updateConfig(Object.fromEntries(changes.map((folder) => [folderPrefix + folder.id, folder])));
     announce();
-  }
+  };
   function confirmDelete() {
     if (remove?.command) updateConfig({}, [commandPrefix + remove.command.id]);
     if (remove?.folder) {
@@ -215,7 +211,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
       onContextMenu={(event) => showContext(event, "command", command.id)}
       {...folderDrop(dragType, (id) => favorites ? reorderFavorites(id, command.id) : moveCommand(id, command.folder, command.id))}>
       <button type="button" className="command-open"
-        {...moveByPointer(dragType, command.id, !favorites && command.folder ? setShowRootDrop : undefined)} onClick={() => open(command)} title={command.name}>
+        {...moveByPointer(dragType, command.id)} onClick={() => open(command)} title={command.name}>
         <Zap size={14} /><span><strong>{command.name}</strong></span>
       </button>
       {count > 0 && <span className="command-count" title={count + " 个参数"}>{count} 参数</span>}
@@ -258,7 +254,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     return <section className="command-group" key={folder.id}>
           <div className="asset-folder" onContextMenu={(event) => showContext(event, "folder", folder.id)}
             {...folderDrop(commandDragType, (id) => moveCommand(id, folder.id),
-              { type: folderDragType, move: (id) => reorderFolder(id, folder.id) })}>
+              folderPlacement(folderDragType, tree, folder.id, moveFolder))}>
             <button className="group-row" type="button" aria-expanded={expanded} {...moveByPointer(folderDragType, folder.id)}
               aria-keyshortcuts="Shift+F10" title={folder.name + " · 右键操作"} onKeyDown={(event) => {
                 const position = menuKeyPosition(event);
@@ -304,7 +300,10 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     {!favorites && !empty && <div className="asset-filter"><Search size={15} />
       <input type="search" aria-label="搜索快捷指令" placeholder="搜索名称或命令" value={filter} onChange={(event) => { setFilter(event.target.value); setContext(undefined); }} />
     </div>}
-    <div className={"command-list" + (empty ? " is-empty" : "")} onContextMenu={(event) => showContext(event, "list")}>
+    <div className={"command-list" + (empty ? " is-empty" : "")}
+      {...(!favorites ? folderDrop(commandDragType, moveCommand,
+        folderPlacement(folderDragType, tree, undefined, moveFolder, true)) : {})}
+      onContextMenu={(event) => showContext(event, "list")}>
       <ActionMenu label="快捷指令操作" contextOnly context={context?.kind === "list" ? context : undefined}
         onDismiss={() => setContext((current) => current?.kind === "list" ? undefined : current)} items={[
         { label: "新建快捷指令", action: () => edit() },
@@ -318,7 +317,6 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
           {openLibrary && <button type="button" className="pill" onClick={openLibrary}>打开指令库</button>}
         </EmptyCard>}
       </> : <>
-        {showRootDrop && <div className="command-root" {...folderDrop(commandDragType, moveCommand)}><FolderIcon />拖到此处移回根目录</div>}
         {tree.children().map(folderRow)}
         {matching.filter((command) => !folders.some((folder) => folder.id === command.folder)).map((command) => row(command))}
         {query && !matching.length && !visibleFolders.size && <p className="inline-empty">没有匹配的快捷指令</p>}
@@ -333,7 +331,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
         <div className="dialog-content quick-form">
           <label>名称<input name="name" data-modal-focus required maxLength={80} defaultValue={editing.name} placeholder="例如 查看容器日志" /></label>
           <div className="quick-field"><span>文件夹</span><SelectField label="文件夹" value={editingFolder} change={setEditingFolder}
-            options={[{ value: "", label: "根目录" }, ...tree.descendants().map(({ id }) => ({ value: id, label: tree.label(id) }))]} /></div>
+            options={[{ value: "", label: "根目录" }, ...tree.descendants().map(({ id, name }) => ({ value: id, label: name, title: tree.label(id), depth: tree.lineage(id).length - 1 }))]} /></div>
           <div className="quick-field">
             <div className="command-field-heading">
               <label htmlFor="shortcut-command-text">命令或 Bash 脚本</label>

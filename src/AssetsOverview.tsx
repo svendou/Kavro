@@ -3,10 +3,10 @@ import type { MouseEvent, ReactNode, RefObject } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, FileUp, FolderPlus, Github, Home, Import, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
 import { assetFolderDragType, hasDesktop, hostDragType, request, rootGroup } from "./data";
 import type { Host } from "./data";
-import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, moveByPointer } from "./ui";
+import { ActionMenu, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, moveByPointer } from "./ui";
 import type { MenuItem } from "./ui";
 import { folderTree } from "./folders";
-import type { Folder } from "./folders";
+import type { Folder, MoveFolder } from "./folders";
 
 type LatencyResult = { status: "measured"; milliseconds: number } | { status: "timedOut" | "unreachable" };
 type Latency = LatencyResult | { status: "checking" };
@@ -63,7 +63,7 @@ type Props = {
   addFolder: (parent?: string) => void;
   renameFolder: (group: string) => void;
   deleteFolder: (group: string) => void;
-  reorderFolder: (moved: string, target: string) => void;
+  moveFolder: MoveFolder;
   moveHost: (id: string, folder: string) => void;
   openImport: () => void;
   openSync: () => void;
@@ -98,7 +98,7 @@ function LatencyValue({ latency }: { latency?: Latency }) {
 }
 
 export function AssetsOverview({ shown, hosts, folders, connected, connect, actions, latency, searchRef, add, addFolder, renameFolder,
-  deleteFolder, reorderFolder, moveHost, openSync, openCommands, openImport }: Props) {
+  deleteFolder, moveFolder, moveHost, openSync, openCommands, openImport }: Props) {
   const [group, setGroup] = useState(rootGroup);
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>();
@@ -154,7 +154,6 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
     return <>
       <button type="button" className="asset-entry-name" onClick={(event) => { if (type !== hostDragType || event.detail === 0) onClick(); }}
         onDoubleClick={type === hostDragType ? onClick : undefined} title={label}
-        {...moveByPointer(type, key)}
         aria-keyshortcuts="Shift+F10" onKeyDown={(event) => {
           const point = menuKeyPosition(event);
           if (point) setMenu({ ...point, key });
@@ -171,7 +170,7 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
   }
   function sortHeader(key: SortKey, label: string) {
     const current = sort?.key === key ? sort : undefined;
-    return <th scope="col" aria-sort={current ? current.descending ? "descending" : "ascending" : undefined}>
+    return <th role="columnheader" scope="col" aria-sort={current ? current.descending ? "descending" : "ascending" : undefined}>
       <button type="button" className="asset-sort" onClick={() => setSort({ key, descending: current ? !current.descending : false })}>
         {label}{current && (current.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
       </button>
@@ -196,7 +195,8 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
 
   return <section className="assets-overview asset-workbench" id="assets-workbench" aria-label="资产列表" hidden={!shown}>
     <header className="asset-workbench-toolbar">
-      <div className="asset-location" {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup))}>
+      <div className="asset-location" {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup),
+        folderPlacement(assetFolderDragType, tree, undefined, moveFolder, true))}>
         {breadcrumbs.length ? <>
           <button type="button" className="asset-entry-name" onClick={() => browse(rootGroup)}><Home size={15} />全部资产</button>
           {breadcrumbs.map((folder) => <div key={folder.id} className="asset-location-step">
@@ -225,34 +225,33 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
         </div>
       </EmptyCard>
     </div> : <div className="asset-workbench-scroll">
-      <table className="asset-table">
-        <colgroup>
-          <col className="asset-col-name" /><col className="asset-col-latency" /><col className="asset-col-address" />
-          <col className="asset-col-user" /><col className="asset-col-date" span={2} /><col />
-        </colgroup>
-        <thead><tr>
+      <table className="asset-table" role="table" aria-label="资产列表">
+        <thead role="rowgroup"><tr role="row">
           {sortHeader("name", "名称")}{sortHeader("latency", "延迟")}
-          <th scope="col">主机地址</th><th scope="col">用户</th>
+          <th role="columnheader" scope="col" className="asset-address">主机地址</th><th role="columnheader" scope="col">用户</th>
           {sortHeader("createdAt", "创建时间")}{sortHeader("expiresAt", "到期时间")}
-          <th scope="col">备注</th>
+          <th role="columnheader" scope="col">备注</th>
         </tr></thead>
-        <tbody>
-          {parent && <tr onClick={(event) => activateRow(event, () => browse(parentGroup))}
-            {...folderDrop(hostDragType, (id) => moveHost(id, parentGroup))}><td>{parentLink}</td><td colSpan={6} /></tr>}
-          {currentFolders.map((folder) => <tr key={folder.id} onContextMenu={(event) => entryContext(folder.id, event)}
+        <tbody role="rowgroup">
+          {parent && <tr role="row" className="asset-directory" onClick={(event) => activateRow(event, () => browse(parentGroup))}
+            {...folderDrop(hostDragType, (id) => moveHost(id, parentGroup),
+              folderPlacement(assetFolderDragType, tree, parentGroup === rootGroup ? undefined : parentGroup, moveFolder, true))}>
+            <td role="cell" colSpan={7}>{parentLink}</td></tr>}
+          {currentFolders.map((folder) => <tr role="row" className="asset-directory" key={folder.id} onContextMenu={(event) => entryContext(folder.id, event)}
             onClick={(event) => activateRow(event, () => browse(folder.id))}
+            {...moveByPointer(assetFolderDragType, folder.id)}
             {...folderDrop(hostDragType, (id) => moveHost(id, folder.id),
-              { type: assetFolderDragType, move: (id) => reorderFolder(id, folder.id) })}><td>
+              folderPlacement(assetFolderDragType, tree, folder.id, moveFolder))}><td role="cell" colSpan={7}>
             {context(folder.id, <><FolderIcon /><span>{query ? tree.label(folder.id) : folder.name}</span></>, () => browse(folder.id),
               folderMenu(folder.id), folder.name, assetFolderDragType)}
-          </td><td colSpan={6} /></tr>)}
-          {visibleHosts.map((host) => <tr key={host.id} onContextMenu={(event) => entryContext(host.id, event)}
+          </td></tr>)}
+          {visibleHosts.map((host) => <tr role="row" key={host.id} {...moveByPointer(hostDragType, host.id)} onContextMenu={(event) => entryContext(host.id, event)}
             onDoubleClick={(event) => activateRow(event, () => connect(host))}>
-            <td>{hostName(host)}</td><td><LatencyValue latency={latency.get(host)} /></td>
-            <td className="mono" title={address(host)}>{address(host)}</td>
-            <td title={host.username}>{host.username}</td>
-            <td className="mono">{createdDate(host.createdAt)}</td>
-            <td className="mono">{host.expiresAt || "—"}</td><td title={host.note}>{host.note || "—"}</td>
+            <td role="cell">{hostName(host)}</td><td role="cell"><LatencyValue latency={latency.get(host)} /></td>
+            <td role="cell" className="mono asset-address" title={address(host)}>{address(host)}</td>
+            <td role="cell" title={host.username}>{host.username}</td>
+            <td role="cell" className="mono">{createdDate(host.createdAt)}</td>
+            <td role="cell" className="mono">{host.expiresAt || "—"}</td><td role="cell" title={host.note}>{host.note || "—"}</td>
           </tr>)}
         </tbody>
       </table>
