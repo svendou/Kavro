@@ -55,6 +55,7 @@ type Props = {
   zoom: (delta: number) => void;
   onPath: (id: string, path: string) => void;
   onStatus: (id: string, connected: boolean) => void;
+  onExit: (id: string) => void;
   trust: (host: Host, fingerprint: string, paneId: string, changed?: boolean) => Promise<boolean>;
   saveTrust: (host: Host, fingerprint?: string) => void;
   askCredential: (host: Host, reason: string | null, paneId: string) => Promise<Auth | undefined>;
@@ -68,7 +69,7 @@ type Props = {
   tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean };
 };
 
-export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput }: Props) {
+export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef(autoFocus);
   focusOnOpen.current = autoFocus;
@@ -456,11 +457,15 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         else if (event.type === "warning") notify(event.message);
         else {
           ended = true;
-          setInterrupted(!event.normal);
+          onStatus(pane.id, false);
+          if (event.normal && !pane.local && !pane.container) {
+            onExit(pane.id);
+            return;
+          }
+          setInterrupted(true);
           setClosed(true);
           setPrediction(undefined);
           terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
-          onStatus(pane.id, false);
           void request(closeCommand, { id: pane.id });
         }
       };
@@ -562,7 +567,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       finder.current = null;
       if (opened) void request(closeCommand, { id: pane.id });
     };
-  }, [pane, onPath, onStatus, trust, saveTrust, askCredential, notify, registerBroadcastReceiver, forwardTerminalInput]);
+  }, [pane, onPath, onStatus, onExit, trust, saveTrust, askCredential, notify, registerBroadcastReceiver, forwardTerminalInput]);
 
   useEffect(() => {
     const terminal = term.current;

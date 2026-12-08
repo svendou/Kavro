@@ -12,10 +12,12 @@ import { DockerLogs } from "./DockerLogs";
 import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
 import type { BroadcastInput } from "./TerminalPane";
-import { groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, moveItem, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
+import { assetFolderDragType, groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, moveItem, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, WorkspaceTab } from "./data";
 import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
 import type { MenuItem } from "./ui";
+import { folderTree } from "./folders";
+import type { Folder } from "./folders";
 import { boundsStyle, changeSplit, paneStyle, remapSplit, resizeSplit, splitLayout } from "./splits";
 import type { Direction } from "./splits";
 import { Resizer } from "./Resizer";
@@ -60,26 +62,27 @@ function localTab(): WorkspaceTab {
   return { id: key, name: "本地终端", panes: [{ id: key, local: true }], tree: key, focusedPaneId: key };
 }
 
-function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test }: {
-  initial: Host | null; group?: string; folders: string[]; ssh: Preferences["ssh"]; dismiss: () => void; save: (host: Host) => void;
-  connect: (host: Connection) => void; test: (host: Connection) => Promise<string | undefined>;
+function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
+  initial: Host | null; group?: string; folders: Folder[]; ssh: Preferences["ssh"]; dismiss: () => void; save: (host: Host) => void;
+  test: (host: Connection) => Promise<string | undefined>;
 }) {
   const [expiresAt, setExpiresAt] = useState(initial?.expiresAt ?? "");
   const [expiryPeriod, setExpiryPeriod] = useState<"off" | ExpiryRenewal["period"]>(initial?.expiryRenewal?.period ?? "off");
   const [selectedGroup, setSelectedGroup] = useState(initial?.group || group || rootGroup);
-  const groupOptions = Array.from(new Set([rootGroup, ...folders, ...(initial?.group ? [initial.group] : [])]));
+  const tree = folderTree(folders);
+  const groupOptions = [{ value: rootGroup, label: "未分组" },
+    ...tree.descendants().map(({ id }) => ({ value: id, label: tree.label(id) }))];
   const [keyFile, setKeyFile] = useState(initial?.agent ? "" : initial?.keyFile ?? "");
   const [agentKeyFile, setAgentKeyFile] = useState(initial?.agent ? initial.keyFile ?? "" : "");
-  const [resetTrust, setResetTrust] = useState(false);
   const [auth, setAuth] = useState(initial?.agent ? "agent" : initial?.keyFile ? "key" : "password");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [success, setSuccess] = useState<number>();
   const [profile] = useState(() => initial?.id ?? id());
   const verified = useRef<{ hostname: string; port: number; fingerprint?: string }>(undefined);
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
+  async function submit(form: HTMLFormElement, testing = false) {
+    if (pending) return;
+    const data = new FormData(form);
     const value = (key: string) => String(data.get(key) ?? "").trim();
     const hostname = value("hostname");
     const port = Number(value("port"));
@@ -87,7 +90,7 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
     if (!hostname || !username) return;
     const host: Host = {
       id: profile, name: value("name") || hostname, hostname, port, username,
-      group: groupOptions.includes(selectedGroup) ? selectedGroup : rootGroup,
+      group: groupOptions.some((option) => option.value === selectedGroup) ? selectedGroup : rootGroup,
       order: initial?.group === selectedGroup ? initial.order : undefined,
       createdAt: initial?.createdAt,
       expiresAt: expiresAt || undefined,
@@ -100,17 +103,14 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
       keyFile: auth === "password" ? undefined : value("keyFile") || undefined,
       agent: auth === "agent" || undefined,
       fingerprint: verified.current?.hostname === hostname && verified.current.port === port ? verified.current.fingerprint
-        : !resetTrust && initial?.hostname === hostname && initial.port === port ? initial.fingerprint : undefined,
+        : initial?.hostname === hostname && initial.port === port ? initial.fingerprint : undefined,
     };
-    const button = (event.nativeEvent as SubmitEvent).submitter;
-    if (pending) return;
-    const action = button instanceof HTMLButtonElement ? button.value : "connect";
     const secret = String(data.get("secret") ?? "") || undefined;
     setPending(true);
     setError(undefined);
     setSuccess(undefined);
     try {
-      if (action === "test") {
+      if (testing) {
         const fingerprint = await test({ ...host, secret });
         verified.current = { hostname, port, fingerprint };
         setSuccess(performance.now());
@@ -118,8 +118,7 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
         if (secret !== undefined && data.has("remember")) {
           await request("save_ssh_credential", { profile, identity: host, secret });
         }
-        if (action === "save") save(host);
-        else connect({ ...host, secret, remember: Boolean(secret && data.has("remember")) });
+        save(host);
       }
     } catch (error) {
       setError(message(error));
@@ -128,13 +127,13 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
     }
   }
   return <Modal title={initial ? "SSH 主机" : "添加 SSH 主机"} dismiss={() => { if (!pending) dismiss(); }}>
-    <form className="host-form fixed-form" onSubmit={(event) => void submit(event)} onChange={() => { setError(undefined); setSuccess(undefined); }}>
+    <form className="host-form fixed-form" autoComplete="off" onSubmit={(event) => { event.preventDefault(); void submit(event.currentTarget); }} onChange={() => { setError(undefined); setSuccess(undefined); }}>
       <div className="form-contents">
       <fieldset className="form-grid" disabled={pending}>
         <label>名称<input name="name" defaultValue={initial?.name} placeholder="例如 开发服务器" data-modal-focus /></label>
         <div className="auth-field"><span>分组</span><SelectField label="分组" value={selectedGroup}
-          options={groupOptions.map((name) => ({ value: name, label: name === rootGroup ? "未分组" : name }))} change={setSelectedGroup} /></div>
-        <label>主机名或 IP<input name="hostname" defaultValue={initial?.hostname} placeholder="server.example.com" required autoCapitalize="off" /></label>
+          options={groupOptions} change={setSelectedGroup} /></div>
+        <label>主机名或 IP<input name="hostname" defaultValue={initial?.hostname} placeholder="server.example.com" required autoCapitalize="off" spellCheck={false} /></label>
         <label>端口<input type="number" name="port" defaultValue={initial?.port ?? ssh.port} min={1} max={65535} required /></label>
         <label>用户名<input name="username" defaultValue={initial?.username ?? ssh.username} required /></label>
         <div className="auth-field"><span id="ssh-auth-label">认证方式</span>
@@ -169,54 +168,55 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
         </details>
       </fieldset>
       {auth !== "agent" && <label className="checkbox form-note"><input type="checkbox" name="remember" defaultChecked disabled={pending} />将输入的凭据保存到系统凭据库</label>}
-      {initial?.fingerprint && <label className="checkbox form-note"><input type="checkbox" checked={resetTrust} disabled={pending}
-        onChange={(event) => { setResetTrust(event.target.checked); verified.current = undefined; }} />下次连接重新确认主机信任</label>}
       {error && <p role="alert" className="connection-feedback inline-error">{error}</p>}
       </div>
       <footer className="dialog-actions host-actions">
-        <button className="pill" type="submit" value="test" disabled={pending}>{pending ? "处理中…" : "测试连接"}</button>
+        <button className="pill" type="button" disabled={pending} onClick={(event) => {
+          const form = event.currentTarget.form;
+          if (form?.reportValidity()) void submit(form, true);
+        }}>{pending ? "处理中…" : "测试连接"}</button>
         <span className="spacer" />
         {success !== undefined && <span key={success} className="connection-toast" role="status" onAnimationEnd={() => setSuccess(undefined)}>
           <CheckCircle2 size={15} />连接成功
         </span>}
-        <button className="pill" type="submit" value="save" disabled={pending}>保存主机</button>
-        <button className="pill primary" type="submit" value="connect" disabled={pending}>保存并连接</button>
+        <button className="pill primary" type="submit" disabled={pending}>保存主机</button>
       </footer>
     </form>
   </Modal>;
 }
 
-function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSession, actions, add, addFolder, renameFolder, deleteFolder, moveHost, collapse, openSync }: {
-  hosts: Host[]; folders: string[]; selected?: string; connected: Set<string>; isOpen: (host: Host) => boolean;
-  onPick: (host: Host) => void; newSession: (host: Host) => void; actions: (host: Host) => MenuItem[];
-  add: (group?: string) => void; addFolder: () => void; collapse: () => void; openSync: () => void;
-  renameFolder: (group: string) => void; deleteFolder: (group: string) => void; moveHost: (profile: string, group: string, before?: string) => void;
+function Assets({ hosts, folders, selected, connected, onPick, actions, add, addFolder, renameFolder, deleteFolder, reorderFolder, moveHost, collapse, openSync }: {
+  hosts: Host[]; folders: Folder[]; selected?: string; connected: Set<string>;
+  onPick: (host: Host) => void; actions: (host: Host) => MenuItem[];
+  add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void;
+  renameFolder: (group: string) => void; deleteFolder: (group: string) => void;
+  reorderFolder: (moved: string, target: string) => void; moveHost: (profile: string, group: string, before?: string) => void;
 }) {
   const [context, setContext] = useState<{ id?: string; group?: string; x: number; y: number; opener?: HTMLButtonElement }>();
-  const previouslyOpen = useRef(false);
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [showTopLevelDrop, setShowTopLevelDrop] = useState(false);
+  const tree = folderTree(folders);
   const groups = new Map<string, Host[]>();
-  const ungrouped: Host[] = [];
   const empty = !hosts.length && !folders.length;
-  const query = empty ? "" : filter.trim().toLocaleLowerCase();
-  for (const folder of folders) {
-    if (!query || folder.toLocaleLowerCase().includes(query)) groups.set(folder, []);
-  }
+  const query = filter.trim().toLocaleLowerCase();
   for (const host of hosts) {
-    const searchable = [host.name, host.hostname, host.username];
-    if (host.group !== rootGroup) searchable.push(host.group);
-    if (query && !searchable.some((value) => value.toLocaleLowerCase().includes(query))) continue;
-    if (host.group === rootGroup) {
-      ungrouped.push(host);
-    } else {
-      const group = groups.get(host.group) ?? [];
-      group.push(host);
-      groups.set(host.group, group);
+    if (query && ![host.name, host.hostname, host.username, tree.label(host.group)]
+      .some((value) => value.toLocaleLowerCase().includes(query))) continue;
+    const group = groups.get(host.group) ?? [];
+    group.push(host);
+    groups.set(host.group, group);
+  }
+  const ungrouped = groups.get(rootGroup) ?? [];
+  const visible = new Set<string>();
+  if (query) {
+    for (const folder of folders) {
+      if (groups.has(folder.id) || tree.label(folder.id).toLocaleLowerCase().includes(query)) {
+        for (const ancestor of tree.lineage(folder.id)) visible.add(ancestor.id);
+      }
     }
   }
-  const noMatches = groups.size === 0 && ungrouped.length === 0;
+  const noMatches = !ungrouped.length && !(query ? visible.size : folders.length);
   function hostRow(host: Host) {
     return <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
       {...folderDrop(hostDragType, (profile) => moveHost(profile, host.group, host.id))}
@@ -225,34 +225,30 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
         event.stopPropagation();
         setContext({ id: host.id, x: event.clientX, y: event.clientY });
       }}>
-      <button className="host-open" type="button"
+      <button className="host-open" type="button" aria-keyshortcuts="Shift+F10"
+        onKeyDown={(event) => {
+          const position = menuKeyPosition(event);
+          if (position) setContext({ ...position, id: host.id });
+        }}
         {...moveByPointer(hostDragType, host.id, host.group !== rootGroup ? setShowTopLevelDrop : undefined)}
-        onClick={(event) => {
-          if (event.detail === 1) previouslyOpen.current = isOpen(host);
-          if (event.detail < 2) onPick(host);
-        }} onDoubleClick={() => { if (previouslyOpen.current) newSession(host); }}
+        onClick={(event) => { if (event.detail === 0) onPick(host); }}
+        onDoubleClick={() => onPick(host)}
         title={host.name + " · " + host.username + "@" + host.hostname + ":" + host.port}>
         <Server size={15} /><span><strong>{host.name}</strong></span>
         <i className={connected.has(host.id) ? "status-dot connected" : "status-dot"} role="img" aria-label={connected.has(host.id) ? "已连接" : "未连接"} />
       </button>
-      <ActionMenu label={host.name + " 操作"} context={context?.id === host.id ? context : undefined} items={actions(host)} />
+      <ActionMenu label={host.name + " 操作"} context={context?.id === host.id ? context : undefined}
+        restoreFocus={() => context?.opener?.focus()}
+        onDismiss={() => setContext((current) => current?.id === host.id ? undefined : current)} items={actions(host)} />
     </div>;
   }
-  return <aside className="island assets">
-    <header className="panel-header"><div className="panel-title"><Server size={16} /><h2>资产列表</h2></div><div className="panel-actions"><IconButton label="新建文件夹" onClick={addFolder}><FolderPlus size={15} /></IconButton><IconButton label="添加 SSH 主机" onClick={() => add()}><Plus size={17} /></IconButton><IconButton label="收起资产列表" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
-    {!empty && <div className="asset-filter"><Search size={15} /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="搜索主机、IP 或分组" aria-label="搜索资产列表" /></div>}
-    <div className={"asset-list" + (noMatches ? " is-empty" : "")} onContextMenu={(event) => {
-      event.preventDefault();
-      setContext({ x: event.clientX, y: event.clientY });
-    }}>
-      <ActionMenu label="资产列表操作" contextOnly context={context && !context.id && !context.group ? context : undefined} items={[
-        { label: "新建文件夹", action: addFolder },
-        { label: "新建 SSH 连接", action: () => add() },
-      ]} />
-      {showTopLevelDrop && <div className="asset-top-level-drop command-root"
-        {...folderDrop(hostDragType, (profile) => moveHost(profile, rootGroup))}>拖到这里移到顶层</div>}
-      {ungrouped.map(hostRow)}
-      {Array.from(groups, ([group, children]) => <section className="asset-group" key={group}>
+  function folderRow(folder: Folder) {
+    const { id: group, name } = folder;
+    if (query && !visible.has(group)) return null;
+    const children = groups.get(group) ?? [];
+    const subfolders = tree.children(group);
+    const expanded = Boolean(query) || collapsed[group] !== true;
+    return <section className="asset-group" key={group}>
         <div className="asset-folder" onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -260,23 +256,48 @@ function Assets({ hosts, folders, selected, connected, isOpen, onPick, newSessio
         }} {...folderDrop(hostDragType, (profile) => {
           moveHost(profile, group);
           setCollapsed((value) => ({ ...value, [group]: false }));
-        })}>
-          <button className="group-row" type="button" aria-expanded={collapsed[group] !== true} aria-keyshortcuts="Shift+F10"
-            title={group + " · 右键操作"} onKeyDown={(event) => {
+        }, { type: assetFolderDragType, move: (moved) => reorderFolder(moved, group) })}>
+          <button className="group-row" type="button" aria-expanded={expanded} {...moveByPointer(assetFolderDragType, group)} aria-keyshortcuts="Shift+F10"
+            title={name + " · 右键操作"} onKeyDown={(event) => {
               const position = menuKeyPosition(event);
               if (position) setContext({ ...position, group });
-            }} onClick={() => setCollapsed((value) => ({ ...value, [group]: !value[group] }))}>
-            {collapsed[group] === true ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{group}</span><span className="group-count">{children.length}</span>
+            }} onClick={() => {
+              setContext(undefined);
+              setCollapsed((value) => ({ ...value, [group]: !value[group] }));
+            }}>
+            {!expanded ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{name}</span><span className="group-count">{children.length}</span>
           </button>
-          <ActionMenu label={group + " 操作"} contextOnly context={context?.group === group ? context : undefined}
-            restoreFocus={() => context?.opener?.focus()} items={[
-            { label: "在此组新建主机", action: () => add(group) },
+          <ActionMenu label={name + " 操作"} contextOnly context={context?.group === group ? context : undefined}
+            restoreFocus={() => context?.opener?.focus()} onDismiss={() => setContext((current) => current?.group === group ? undefined : current)} items={[
+            { label: "新建主机", action: () => add(group) },
+            { label: "新建子文件夹", action: () => {
+              setCollapsed((value) => ({ ...value, [group]: false }));
+              addFolder(group);
+            } },
             { label: "重命名文件夹", action: () => renameFolder(group) },
             { label: "删除文件夹", danger: true, action: () => deleteFolder(group) },
           ]} />
         </div>
-        {collapsed[group] !== true && children.length > 0 && <div className="folder-children">{children.map(hostRow)}</div>}
-      </section>)}
+        {expanded && (children.length > 0 || subfolders.length > 0) &&
+          <div className="folder-children">{children.map(hostRow)}{subfolders.map(folderRow)}</div>}
+      </section>;
+  }
+  return <aside className="island assets">
+    <header className="panel-header"><div className="panel-title"><Server size={16} /><h2>资产列表</h2></div><div className="panel-actions"><IconButton label="新建文件夹" onClick={() => addFolder()}><FolderPlus size={15} /></IconButton><IconButton label="添加 SSH 主机" onClick={() => add()}><Plus size={17} /></IconButton><IconButton label="收起资产列表" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
+    {!empty && <div className="asset-filter"><Search size={15} /><input value={filter} onChange={(event) => { setFilter(event.target.value); setContext(undefined); }} placeholder="搜索主机、IP 或分组" aria-label="搜索资产列表" /></div>}
+    <div className={"asset-list" + (noMatches ? " is-empty" : "")} onContextMenu={(event) => {
+      event.preventDefault();
+      setContext({ x: event.clientX, y: event.clientY });
+    }}>
+      <ActionMenu label="资产列表操作" contextOnly context={context && !context.id && !context.group ? context : undefined}
+        onDismiss={() => setContext((current) => current && !current.id && !current.group ? undefined : current)} items={[
+        { label: "新建文件夹", action: () => addFolder() },
+        { label: "新建 SSH 连接", action: () => add() },
+      ]} />
+      {showTopLevelDrop && <div className="asset-top-level-drop command-root"
+        {...folderDrop(hostDragType, (profile) => moveHost(profile, rootGroup))}>拖到这里移到顶层</div>}
+      {ungrouped.map(hostRow)}
+      {tree.children().map(folderRow)}
       {noMatches && (query ? <EmptyCard icon={<Search size={18} />} title="没有匹配的主机">
         <button type="button" className="pill" onClick={() => setFilter("")}>清空搜索</button>
       </EmptyCard> : <EmptyCard icon={<Server size={20} />} title="尚未添加 SSH 主机">
@@ -341,8 +362,7 @@ function BroadcastDialog({ panes, dismiss, apply }: {
           <small className="mono" title={pane.path}>{pane.online ? pane.path ?? "" : "未连接"}</small>
         </label>)}
       </fieldset>}
-      <p className="muted">{online.length < 2 ? "连接至少两个 SSH 终端后即可广播。"
-        : "在任一已选终端输入时，其他已选终端会同步接收键入、粘贴和回车。"}</p>
+      {online.length >= 2 && <p className="muted">在任一已选终端输入时，其他已选终端会同步接收键入、粘贴和回车。</p>}
     </div>
     <footer className="dialog-actions">
       <button type="button" className="pill" onClick={dismiss}>取消</button>
@@ -372,6 +392,7 @@ function readLayout() {
 function App() {
   const [hosts, setHosts] = useState(readHosts);
   const [folders, setFolders] = useState(readGroups);
+  const assetTree = useMemo(() => folderTree(folders), [folders]);
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() => {
     const host = hosts.find((host) => host.id === initialProfile);
     return host ? [sshTab(host)] : [];
@@ -417,11 +438,12 @@ function App() {
   const [hostDialog, setHostDialog] = useState<Host | null | undefined>();
   const [importOpen, setImportOpen] = useState<"openSsh" | "external">();
   const [newGroup, setNewGroup] = useState<string>();
-  const [folderDialog, setFolderDialog] = useState<{ rename?: string }>();
+  const [folderDialog, setFolderDialog] = useState<{ rename?: string; parent?: string }>();
   const [folderRemoval, setFolderRemoval] = useState<{ group: string; mode: "move" | "delete" }>();
   const [folderRemovalPending, setFolderRemovalPending] = useState(false);
   const [folderRemovalError, setFolderRemovalError] = useState("");
-  const folderMemberCount = folderRemoval ? hosts.filter((host) => host.group === folderRemoval.group).length : 0;
+  const removingGroups = folderRemoval ? new Set([folderRemoval.group, ...assetTree.descendants(folderRemoval.group).map(({ id }) => id)]) : undefined;
+  const folderMemberCount = removingGroups ? hosts.filter((host) => removingGroups.has(host.group)).length : 0;
   const [folderError, setFolderError] = useState("");
   const [inspector, setInspector] = useState<"containers" | "commands">("containers");
   const [leftPane, setLeftPane] = useState<"assets" | "commands">("assets");
@@ -480,8 +502,9 @@ function App() {
 
   useEffect(() => {
     function sync(event: StorageEvent) {
-      if (!event.key || event.key === "kavro-hosts" || event.key.startsWith(hostPrefix)) setHosts(readHosts());
-      if (!event.key || event.key.startsWith(groupPrefix)) setFolders(readGroups());
+      const hostChanged = !event.key || event.key === "kavro-hosts" || event.key.startsWith(hostPrefix);
+      if (hostChanged) setHosts(readHosts());
+      if (hostChanged || event.key?.startsWith(groupPrefix)) setFolders(readGroups());
     }
     function restore() {
       setHosts(readHosts());
@@ -640,10 +663,53 @@ function App() {
       if (initialProfile && desktopWindow?.label !== "main") void desktopWindow?.close().catch((error) => notify(message(error)));
     }
   }, [hosts, tabs, abandonPrompts, notify]);
+  const [terminatedPanes, setTerminatedPanes] = useState<string[]>([]);
+  const closeTerminatedPane = useCallback((paneId: string) => {
+    setTerminatedPanes((current) => [...current, paneId]);
+  }, []);
+  useLayoutEffect(() => {
+    if (!terminatedPanes.length) return;
+    const ids = new Set(terminatedPanes);
+    setTerminatedPanes([]);
+    abandonPrompts(terminatedPanes);
+    setLogs((current) => current && ids.has(current.session) ? undefined : current);
+    let changed = false;
+    const remaining = tabs.flatMap((entry) => {
+      const removed = entry.panes.filter((pane) => ids.has(pane.id));
+      if (!removed.length) return [entry];
+      changed = true;
+      let panes = entry.panes.filter((pane) => !ids.has(pane.id));
+      if (!panes.length) {
+        restoringSession.current.delete(entry.id);
+        reconnectAttempts.current.delete(entry.id);
+        return [];
+      }
+      const detached = panes.filter((pane) => pane.waitingForSource && pane.source && ids.has(pane.source));
+      if (detached.length) {
+        const existing = panes.find((pane) => !pane.waitingForSource);
+        const source = existing ?? detached[0];
+        if (!existing) restoringSession.current.set(entry.id, source.id);
+        panes = panes.map((pane) => !detached.includes(pane) ? pane : pane.id === source.id
+          ? { id: pane.id, host: entry.host } : { ...pane, source: source.id, waitingForSource: !existing });
+      } else if (ids.has(restoringSession.current.get(entry.id) ?? "")) restoringSession.current.delete(entry.id);
+      let tree = entry.tree;
+      for (const pane of removed) tree = changeSplit(tree, pane.id, undefined) ?? panes[0].id;
+      return [{ ...entry, panes, tree, focusedPaneId: ids.has(entry.focusedPaneId) ? panes[0].id : entry.focusedPaneId }];
+    });
+    if (!changed) return;
+    setTabs(remaining);
+    setActive((current) => remaining.some((tab) => tab.id === current) ? current : remaining.at(-1)?.id ?? "");
+    if (!remaining.length) {
+      setPage("assets");
+      setDock("collapsed");
+      if (initialProfile && desktopWindow?.label !== "main") void desktopWindow?.close().catch((error) => notify(message(error)));
+    }
+  }, [terminatedPanes, tabs, abandonPrompts, notify]);
   function saveHost(host: Host) {
     const createdAt = host.createdAt ?? (hosts.some((entry) => entry.id === host.id) ? undefined : new Date().toISOString());
     writeHost(host.id, { ...host, createdAt });
     setHosts(readHosts());
+    setFolders(readGroups());
     setHostDialog(undefined);
   }
   async function forgetHost(host: Host) {
@@ -682,11 +748,6 @@ function App() {
     setPage("terminal");
     setDock((current) => current === "full" ? "split" : current);
   }
-  function openSSH(connection: Connection) {
-    const { secret: _secret, remember: _remember, ...host } = connection;
-    saveHost(host);
-    activate(sshTab(connection));
-  }
   function addHost(group?: string) {
     setNewGroup(group);
     setHostDialog(null);
@@ -695,31 +756,39 @@ function App() {
     event.preventDefault();
     const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
     if (!name) return;
-    const before = folderDialog?.rename;
-    const current = readHosts();
-    if (before === name) { setFolderDialog(undefined); return; }
-    if (name === rootGroup || readGroups().includes(name) || current.some((host) => host.group === name)) {
-      setFolderError("同名文件夹已存在");
+    const tree = folderTree(readGroups());
+    const before = folderDialog?.rename ? tree.byId.get(folderDialog.rename) : undefined;
+    const parent = before ? tree.parents.get(before.id) : folderDialog?.parent;
+    if (parent && !tree.byId.has(parent)) {
+      setFolderError("上级文件夹已移除");
       return;
     }
-    const changes: Record<string, unknown> = { [groupPrefix + name]: 1 };
-    for (const host of current) {
-      if (host.group === before) changes[hostPrefix + host.id] = { ...host, group: name };
+    if (name === rootGroup || tree.children(parent).some((folder) => folder.id !== before?.id && folder.name === name)) {
+      setFolderError("当前层级已有同名文件夹");
+      return;
     }
-    updateConfig(changes, before ? [groupPrefix + before] : []);
+    const folder: Folder = { id: before?.id ?? id(), name, parent, order: before?.order };
+    updateConfig({ [groupPrefix + folder.id]: folder });
     setFolders(readGroups());
-    setHosts(readHosts());
     setFolderDialog(undefined);
   }
-  function editFolder(rename?: string) {
+  function editFolder(rename?: string, parent?: string) {
     setFolderError("");
-    setFolderDialog({ rename });
+    setFolderDialog({ rename, parent });
+  }
+  function reorderFolder(moved: string, target: string) {
+    const tree = folderTree(readGroups());
+    const ordered = tree.reorderSiblings(moved, target);
+    if (!ordered) return;
+    updateConfig(Object.fromEntries(ordered.map((folder) => [groupPrefix + folder.id, folder])));
+    setFolders(readGroups());
   }
   async function removeFolder() {
     if (!folderRemoval || folderRemovalPending) return;
     const { group, mode } = folderRemoval;
     const current = readHosts();
-    const members = current.filter((host) => host.group === group);
+    const branch = new Set([group, ...folderTree(readGroups()).descendants(group).map(({ id }) => id)]);
+    const members = current.filter((host) => branch.has(host.group));
     const changes: Record<string, Host | null> = {};
     if (mode === "move" && members.length) {
       const root = current.filter((host) => host.group === rootGroup);
@@ -732,7 +801,7 @@ function App() {
     setFolderRemovalPending(true);
     setFolderRemovalError("");
     try {
-      await commitConfig(changes, [groupPrefix + group]);
+      await commitConfig(changes, [...branch].map((folder) => groupPrefix + folder));
       setHosts(readHosts());
       setFolders(readGroups());
       setFolderRemoval(undefined);
@@ -761,7 +830,6 @@ function App() {
       siblings.splice(index < 0 ? siblings.length : index, 0, moved);
     } else siblings.push(moved);
     updateConfig({
-      ...(group !== rootGroup ? { [groupPrefix + group]: 1 } : {}),
       ...Object.fromEntries((ordered ?? siblings).map((item, order) => [hostPrefix + item.id, { ...item, order }])),
     });
     setFolders(readGroups());
@@ -889,20 +957,7 @@ function App() {
     } : item));
   }
   function closePane(key: string) {
-    if (!tab || tab.panes.length === 1) return;
-    abandonPrompts([key]);
-    const nextSource = tab.panes.find((pane) => pane.source === key && pane.waitingForSource);
-    if (nextSource) restoringSession.current.set(tab.id, nextSource.id);
-    else if (restoringSession.current.get(tab.id) === key) restoringSession.current.delete(tab.id);
-    setTabs((current) => current.map((entry) => {
-      if (entry.id !== tab.id) return entry;
-      const panes = entry.panes.filter((pane) => pane.id !== key).map((pane): Pane => {
-        if (!nextSource || pane.source !== key || !pane.waitingForSource) return pane;
-        return pane.id === nextSource.id ? { id: pane.id, host: entry.host } : { ...pane, source: nextSource.id };
-      });
-      return { ...entry, panes, tree: changeSplit(entry.tree, key, undefined) ?? panes[0].id,
-        focusedPaneId: entry.focusedPaneId === key ? panes[0].id : entry.focusedPaneId };
-    }));
+    if (tab && tab.panes.length > 1) closeTerminatedPane(key);
   }
   function openContainer(container: string, name: string, source = session, host = tab?.host) {
     if (!source || !host) return;
@@ -1140,9 +1195,8 @@ function App() {
           insert={insertCommand} collapse={() => setLeftPane("assets")}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
-          onPick={pickHost} actions={hostActions} isOpen={(host) => tabs.some((entry) => entry.host?.id === host.id && !entry.container)}
-          newSession={(host) => activate(sshTab(host))}
-          add={addHost} addFolder={() => editFolder()} renameFolder={editFolder} deleteFolder={deleteFolder}
+          onPick={pickHost} actions={hostActions}
+          add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} reorderFolder={reorderFolder}
           moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
@@ -1203,13 +1257,12 @@ function App() {
                       ]} />
                   </div>)}
                 </div>
-                <IconButton label="打开本地终端" disabled={!hasDesktop} onClick={openLocal}><Plus size={17} /></IconButton>
               </header>
               <AssetsOverview shown={home} hosts={hosts} folders={folders} connected={connected} connect={pickHost} actions={hostActions}
-                latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={() => editFolder()} renameFolder={editFolder} deleteFolder={deleteFolder} moveHost={moveHost}
+                latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} reorderFolder={reorderFolder} moveHost={moveHost}
                 openSync={() => setSettingsOpen("sync")} openCommands={showCommands} openImport={() => setImportOpen("openSsh")} />
               <div className="terminal-toolbar" hidden={page !== "terminal" || !tab}>
-                <div className="breadcrumb">{tabGroup && tabGroup !== rootGroup && <><span>{tabGroup}</span><ChevronRight size={13} /></>}<strong>{tab?.name ?? "终端"}</strong>
+                <div className="breadcrumb">{tabGroup && tabGroup !== rootGroup && <><span title={assetTree.label(tabGroup)}>{assetTree.label(tabGroup)}</span><ChevronRight size={13} /></>}<strong>{tab?.name ?? "终端"}</strong>
                   {session && paths[session] && <><ChevronRight size={13} /><span className="mono">{paths[session]}</span></>}</div>
                 <div className="panel-actions">
                   <IconButton label="查找终端内容" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() }); }}><Search size={15} /></IconButton>
@@ -1239,7 +1292,7 @@ function App() {
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
                     {pane.waitingForSource ? <div className="terminal-pane"><p className="terminal-status" role="status">
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
-                    </p></div> : <TerminalPane pane={pane} autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={preferences} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
+                    </p></div> : <TerminalPane pane={pane} autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={preferences} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined}
                       registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
@@ -1305,10 +1358,10 @@ function App() {
     </Modal>}
 
     {hostDialog !== undefined && <HostDialog initial={hostDialog} group={newGroup} folders={folders} ssh={preferences.ssh} dismiss={() => setHostDialog(undefined)}
-      save={saveHost} connect={openSSH} test={testConnection} />}
-    {folderDialog && <Modal title={folderDialog.rename ? "重命名文件夹" : "新建文件夹"} dismiss={() => setFolderDialog(undefined)}>
+      save={saveHost} test={testConnection} />}
+    {folderDialog && <Modal title={folderDialog.rename ? "重命名文件夹" : folderDialog.parent ? "新建子文件夹" : "新建文件夹"} dismiss={() => setFolderDialog(undefined)}>
       <form className="folder-form" onSubmit={addFolder}>
-        <div className="dialog-content"><label className="file-name-input">文件夹名称<input name="name" data-modal-focus defaultValue={folderDialog.rename} placeholder="输入名称" required maxLength={80} /></label>
+        <div className="dialog-content"><label className="file-name-input">文件夹名称<input name="name" data-modal-focus defaultValue={folderDialog.rename ? assetTree.byId.get(folderDialog.rename)?.name : undefined} placeholder="输入名称" required maxLength={80} /></label>
           {folderError && <p className="inline-error" role="alert">{folderError}</p>}</div>
         <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setFolderDialog(undefined)}>取消</button>
           <button className="pill primary">{folderDialog.rename ? "保存" : "创建"}</button></footer>
@@ -1316,7 +1369,8 @@ function App() {
     </Modal>}
     {folderRemoval && <Modal title="删除文件夹" dismiss={() => { if (!folderRemovalPending) setFolderRemoval(undefined); }}>
       <div className="dialog-content">
-        <p>删除「{folderRemoval.group}」{folderMemberCount ? "后如何处理其中的 " + folderMemberCount + " 台服务器？" : "？"}</p>
+        <p>删除「{assetTree.label(folderRemoval.group)}」{(removingGroups?.size ?? 0) > 1 ? "及其所有子文件夹" : ""}？
+          {folderMemberCount > 0 && "请选择其中 " + folderMemberCount + " 台服务器的处理方式。"}</p>
         {folderMemberCount > 0 && <fieldset className="auth-options" aria-label="服务器处理方式" disabled={folderRemovalPending}>
           <label><input type="radio" name="folder-removal" checked={folderRemoval.mode === "move"} data-modal-focus
             onChange={() => setFolderRemoval({ ...folderRemoval, mode: "move" })} /><span>移到顶层</span></label>
@@ -1329,17 +1383,20 @@ function App() {
       <footer className="dialog-actions">
         <button type="button" className="pill" disabled={folderRemovalPending} onClick={() => setFolderRemoval(undefined)}>取消</button>
         <button type="button" disabled={folderRemovalPending} className={folderMemberCount && folderRemoval.mode === "move" ? "pill primary" : "pill danger"}
-          onClick={() => void removeFolder()}>{folderRemovalPending ? "正在删除…" : folderMemberCount && folderRemoval.mode === "move" ? "删除文件夹并移动" : "确认删除"}</button>
+          onClick={() => void removeFolder()}>{folderRemovalPending ? "正在删除…" : folderMemberCount && folderRemoval.mode === "move" ? "删除文件夹并移到顶层" : "确认删除"}</button>
       </footer>
     </Modal>}
     {settingsOpen && <PreferencesDialog initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
-      windowSizing={windowSizing} automaticSync={automaticSync} close={() => setSettingsOpen(false)} />}
+      windowSizing={windowSizing} automaticSync={automaticSync} updates={updates}
+      connected={Object.values(online).some(Boolean)} close={() => setSettingsOpen(false)} />}
     {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
       close={() => setImportOpen(undefined)} save={(rows) => {
         const createdAt = new Date().toISOString();
         updateConfig({
-          ...Object.fromEntries(rows.filter((host) => host.group !== rootGroup).map((host) => [groupPrefix + host.group, 1])),
-          ...Object.fromEntries(rows.map((host) => [hostPrefix + host.id, { ...host, createdAt }])),
+          ...Object.fromEntries(rows.filter((host) => host.group !== rootGroup && !assetTree.byId.has(host.group)
+            && !assetTree.children().some((folder) => folder.name === host.group)).map((host) => [groupPrefix + host.group, 1])),
+          ...Object.fromEntries(rows.map((host) => [hostPrefix + host.id, { ...host, createdAt,
+            group: assetTree.children().find((folder) => folder.name === host.group)?.id ?? host.group }])),
         });
         setHosts(readHosts());
         setFolders(readGroups());
@@ -1351,7 +1408,7 @@ function App() {
       <form onSubmit={(event) => {
         event.preventDefault();
         const { host, group } = moveDialog;
-        if (group !== rootGroup && !folders.includes(group)) return;
+        if (group !== rootGroup && !assetTree.byId.has(group)) return;
         if (group === host.group) { setMoveDialog(undefined); return; }
         moveHost(host.id, group);
         setMoveDialog(undefined);
@@ -1359,7 +1416,7 @@ function App() {
       }}>
         <div className="form-grid"><div className="form-wide auth-field"><span>将「{moveDialog.host.name}」移动到</span>
           <SelectField label="目标文件夹" value={moveDialog.group} modalFocus
-            options={[{ value: rootGroup, label: "顶层" }, ...folders.map((group) => ({ value: group, label: group }))]}
+            options={[{ value: rootGroup, label: "顶层" }, ...assetTree.descendants().map(({ id }) => ({ value: id, label: assetTree.label(id) }))]}
             change={(group) => setMoveDialog({ ...moveDialog, group })} />
         </div></div>
         <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setMoveDialog(undefined)}>取消</button>

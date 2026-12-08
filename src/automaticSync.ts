@@ -29,8 +29,8 @@ function readLocal<T>(key: string): T | undefined {
 function readSchedule(): AutoSyncSchedule {
   const stored = readLocal<AutoSyncSchedule>(scheduleKey);
   return {
-    pull: stored && syncIntervals.includes(stored.pull) ? stored.pull : 1,
-    push: stored && syncIntervals.includes(stored.push) ? stored.push : 0,
+    pull: stored && syncIntervals.includes(stored.pull) ? stored.pull : 0,
+    push: stored && syncIntervals.includes(stored.push) ? stored.push : 1,
   };
 }
 

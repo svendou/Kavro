@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode, RefObject } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, FileUp, FolderPlus, Github, Home, Import, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
-import { hasDesktop, hostDragType, request, rootGroup } from "./data";
+import { assetFolderDragType, hasDesktop, hostDragType, request, rootGroup } from "./data";
 import type { Host } from "./data";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, moveByPointer } from "./ui";
 import type { MenuItem } from "./ui";
+import { folderTree } from "./folders";
+import type { Folder } from "./folders";
 
 type LatencyResult = { status: "measured"; milliseconds: number } | { status: "timedOut" | "unreachable" };
 type Latency = LatencyResult | { status: "checking" };
@@ -51,16 +53,17 @@ export function useAssetLatency() {
 type Props = {
   shown: boolean;
   hosts: Host[];
-  folders: string[];
+  folders: Folder[];
   connected: ReadonlySet<string>;
   connect: (host: Host) => void;
   actions: (host: Host) => MenuItem[];
   latency: ReturnType<typeof useAssetLatency>;
   searchRef: RefObject<HTMLInputElement | null>;
   add: (group?: string) => void;
-  addFolder: () => void;
+  addFolder: (parent?: string) => void;
   renameFolder: (group: string) => void;
   deleteFolder: (group: string) => void;
+  reorderFolder: (moved: string, target: string) => void;
   moveHost: (id: string, folder: string) => void;
   openImport: () => void;
   openSync: () => void;
@@ -95,17 +98,22 @@ function LatencyValue({ latency }: { latency?: Latency }) {
 }
 
 export function AssetsOverview({ shown, hosts, folders, connected, connect, actions, latency, searchRef, add, addFolder, renameFolder,
-  deleteFolder, moveHost, openSync, openCommands, openImport }: Props) {
+  deleteFolder, reorderFolder, moveHost, openSync, openCommands, openImport }: Props) {
   const [group, setGroup] = useState(rootGroup);
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>();
   const [menu, setMenu] = useState<Anchor>();
-  const groups = [...new Set([...folders, ...hosts.map((host) => host.group)])].filter((item) => item !== rootGroup);
-  const currentGroup = groups.includes(group) ? group : rootGroup;
+  const tree = useMemo(() => folderTree(folders), [folders]);
+  const currentGroup = tree.byId.has(group) ? group : rootGroup;
+  const parentGroup = tree.parents.get(currentGroup) ?? rootGroup;
+  const breadcrumbs = tree.lineage(currentGroup);
   const query = filter.trim().toLocaleLowerCase();
-  const currentFolders = currentGroup === rootGroup ? groups.filter((folder) => !query || folder.toLocaleLowerCase().includes(query)) : [];
-  const matchingHosts = useMemo(() => hosts.filter((host) => query ? [host.name, host.hostname, host.username, host.group, host.note ?? ""]
-    .some((field) => field.toLocaleLowerCase().includes(query)) : host.group === currentGroup), [hosts, query, currentGroup]);
+  const currentFolders = query
+    ? tree.descendants().filter((folder) => tree.label(folder.id).toLocaleLowerCase().includes(query))
+    : tree.children(currentGroup === rootGroup ? undefined : currentGroup);
+  const matchingHosts = useMemo(() => hosts.filter((host) => query
+    ? [host.name, host.hostname, host.username, tree.label(host.group), host.note ?? ""].some((field) =>
+      field.toLocaleLowerCase().includes(query)) : host.group === currentGroup), [hosts, query, currentGroup, tree]);
   const { measureMissing } = latency;
   useEffect(() => {
     if (shown && hasDesktop) measureMissing(matchingHosts);
@@ -129,22 +137,24 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
   const checking = visibleHosts.some((host) => latency.get(host)?.status === "checking");
   useEffect(() => { if (!shown) setMenu(undefined); }, [shown]);
   function browse(folder: string) {
+    setMenu(undefined);
     setGroup(folder);
     setFilter("");
-    setMenu(undefined);
   }
   const parent = currentGroup !== rootGroup && !query;
-  const empty = !hosts.length && !groups.length;
+  const empty = !hosts.length && !folders.length;
   const folderMenu = (folder: string): MenuItem[] => [
     { label: "打开文件夹", action: () => browse(folder) },
-    { label: "在此文件夹添加主机", action: () => add(folder) },
+    { label: "新建主机", action: () => add(folder) },
+    { label: "新建子文件夹", action: () => addFolder(folder) },
     { label: "重命名文件夹", action: () => renameFolder(folder) },
     { label: "删除文件夹", action: () => deleteFolder(folder), danger: true },
   ];
-  function context(key: string, content: ReactNode, onClick: () => void, items: MenuItem[], label: string, drag = false) {
+  function context(key: string, content: ReactNode, onClick: () => void, items: MenuItem[], label: string, type: string) {
     return <>
-      <button type="button" className="asset-entry-name" onClick={onClick} title={label}
-        {...(drag ? moveByPointer(hostDragType, key) : {})}
+      <button type="button" className="asset-entry-name" onClick={(event) => { if (type !== hostDragType || event.detail === 0) onClick(); }}
+        onDoubleClick={type === hostDragType ? onClick : undefined} title={label}
+        {...moveByPointer(type, key)}
         aria-keyshortcuts="Shift+F10" onKeyDown={(event) => {
           const point = menuKeyPosition(event);
           if (point) setMenu({ ...point, key });
@@ -157,7 +167,7 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
   function hostName(host: Host) {
     return context(host.id, <><Server size={15} /><span>{host.name}</span>
       {connected.has(host.id) && <i className="status-dot connected" role="img" aria-label="已有连接" title="已有连接" />}</>,
-      () => connect(host), actions(host), host.name, true);
+      () => connect(host), actions(host), host.name, hostDragType);
   }
   function sortHeader(key: SortKey, label: string) {
     const current = sort?.key === key ? sort : undefined;
@@ -177,25 +187,31 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
     const target = event.target;
     if (!(target instanceof Element) || !event.currentTarget.contains(target) || target.closest("button, a, input")) return;
     const selection = window.getSelection();
-    if (selection?.anchorNode && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
+    if (event.type !== "dblclick" && selection?.anchorNode && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
     action();
   }
-  const parentLink = <button className="asset-entry-name" type="button" onClick={() => browse(rootGroup)} aria-label="返回上一级" title="返回上一级">
+  const parentLink = <button className="asset-entry-name" type="button" onClick={() => browse(parentGroup)} aria-label="返回上一级" title="返回上一级">
     <FolderIcon /><span>..</span>
   </button>;
 
   return <section className="assets-overview asset-workbench" id="assets-workbench" aria-label="资产列表" hidden={!shown}>
     <header className="asset-workbench-toolbar">
       <div className="asset-location" {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup))}>
-        {currentGroup !== rootGroup && <><button type="button" className="asset-entry-name" onClick={() => browse(rootGroup)}><Home size={15} />全部资产</button><ChevronRight size={13} /></>}
-        <h2 title={currentGroup}>{currentGroup === rootGroup ? "全部资产" : currentGroup}</h2>
+        {breadcrumbs.length ? <>
+          <button type="button" className="asset-entry-name" onClick={() => browse(rootGroup)}><Home size={15} />全部资产</button>
+          {breadcrumbs.map((folder) => <div key={folder.id} className="asset-location-step">
+            <ChevronRight size={13} />
+            {folder.id === currentGroup ? <h2 title={folder.name}>{folder.name}</h2>
+              : <button type="button" className="asset-entry-name" title={folder.name} onClick={() => browse(folder.id)}>{folder.name}</button>}
+          </div>)}
+        </> : <h2>全部资产</h2>}
       </div>
       <div className="asset-toolbar-actions">
         <label className="asset-filter"><Search size={15} /><input type="search" ref={searchRef} aria-label="搜索资产工作台"
           placeholder="名称、地址或用户" value={filter} onChange={(event) => { setFilter(event.target.value); setMenu(undefined); }} /></label>
         <IconButton label={checking ? "正在测量延迟" : "测量当前列表的服务器延迟"} disabled={!hasDesktop || !visibleHosts.length || checking}
           onClick={() => { void latency.measure(visibleHosts); }}><RefreshCw size={16} className={checking ? "spin" : undefined} /></IconButton>
-        <IconButton label="新建资产文件夹" onClick={addFolder}><FolderPlus size={17} /></IconButton>
+        <IconButton label="新建资产文件夹" onClick={() => addFolder(currentGroup === rootGroup ? undefined : currentGroup)}><FolderPlus size={17} /></IconButton>
         <IconButton label="导入 SSH 配置" onClick={openImport}><Import size={17} /></IconButton>
         <button type="button" className="pill primary" onClick={() => add(currentGroup)}><Plus size={15} />添加 SSH</button>
       </div>
@@ -221,15 +237,17 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
           <th scope="col">备注</th>
         </tr></thead>
         <tbody>
-          {parent && <tr onClick={(event) => activateRow(event, () => browse(rootGroup))}
-            {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup))}><td>{parentLink}</td><td colSpan={6} /></tr>}
-          {currentFolders.map((folder) => <tr key={folder} onContextMenu={(event) => entryContext("folder:" + folder, event)}
-            onClick={(event) => activateRow(event, () => browse(folder))}
-            {...folderDrop(hostDragType, (id) => moveHost(id, folder))}><td>
-            {context("folder:" + folder, <><FolderIcon /><span>{folder}</span></>, () => browse(folder), folderMenu(folder), folder)}
+          {parent && <tr onClick={(event) => activateRow(event, () => browse(parentGroup))}
+            {...folderDrop(hostDragType, (id) => moveHost(id, parentGroup))}><td>{parentLink}</td><td colSpan={6} /></tr>}
+          {currentFolders.map((folder) => <tr key={folder.id} onContextMenu={(event) => entryContext(folder.id, event)}
+            onClick={(event) => activateRow(event, () => browse(folder.id))}
+            {...folderDrop(hostDragType, (id) => moveHost(id, folder.id),
+              { type: assetFolderDragType, move: (id) => reorderFolder(id, folder.id) })}><td>
+            {context(folder.id, <><FolderIcon /><span>{query ? tree.label(folder.id) : folder.name}</span></>, () => browse(folder.id),
+              folderMenu(folder.id), folder.name, assetFolderDragType)}
           </td><td colSpan={6} /></tr>)}
           {visibleHosts.map((host) => <tr key={host.id} onContextMenu={(event) => entryContext(host.id, event)}
-            onClick={(event) => activateRow(event, () => connect(host))}>
+            onDoubleClick={(event) => activateRow(event, () => connect(host))}>
             <td>{hostName(host)}</td><td><LatencyValue latency={latency.get(host)} /></td>
             <td className="mono" title={address(host)}>{address(host)}</td>
             <td title={host.username}>{host.username}</td>

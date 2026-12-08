@@ -5,13 +5,15 @@ import { id, moveItem } from "./data";
 import { updateConfig } from "./settings";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
 import { commandParameters, renderCommand } from "./commandParameters";
+import { folderTree } from "./folders";
+import type { Folder } from "./folders";
 
 type Command = { id: string; name: string; text: string; folder?: string; favorite?: boolean; order?: number; favoriteOrder?: number };
-type Folder = { id: string; name: string };
 const commandPrefix = "kavro-command:";
 const commandDragType = "application/x-kavro-command";
 const favoriteDragType = "application/x-kavro-favorite";
 const folderPrefix = "kavro-command-folder:";
+const folderDragType = "application/x-kavro-command-folder";
 function readItems<T>(prefix: string) {
   return Object.keys(localStorage).filter((key) => key.startsWith(prefix)).flatMap((key) => {
     try {
@@ -60,9 +62,9 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     setEditingFolder(command?.folder ?? folder ?? "");
     setEditing(command ?? { id: id(), name: "", text: "", folder, favorite: favorites });
   }
-  function editFolder(folder?: Folder) {
+  function editFolder(folder?: Folder, parent?: string) {
     setError("");
-    setFolderEdit(folder ?? { id: id(), name: "" });
+    setFolderEdit(folder ?? { id: id(), name: "", parent });
   }
   useEffect(() => {
     if (!create) return;
@@ -147,20 +149,45 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     if (!folderEdit) return;
     const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
     if (!name) return;
-    if (folders.some((folder) => folder.id !== folderEdit.id && folder.name === name)) {
-      setError("已有同名文件夹");
+    const tree = folderTree(readItems<Folder>(folderPrefix));
+    if (folderEdit.parent && !tree.byId.has(folderEdit.parent)) {
+      setError("上级文件夹已移除");
+      return;
+    }
+    if (tree.children(folderEdit.parent).some((folder) => folder.id !== folderEdit.id && folder.name === name)) {
+      setError("当前层级已有同名文件夹");
       return;
     }
     updateConfig({ [folderPrefix + folderEdit.id]: { ...folderEdit, name } });
     announce();
+    if (folderEdit.parent) setCollapsed((current) => ({ ...current, [folderEdit.parent!]: false }));
     setFolderEdit(undefined);
+  }
+  function reorderFolder(moved: string, target: string) {
+    const tree = folderTree(readItems<Folder>(folderPrefix));
+    const ordered = tree.reorderSiblings(moved, target);
+    if (!ordered) return;
+    updateConfig(Object.fromEntries(ordered.map((folder) => [folderPrefix + folder.id, folder])));
+    announce();
   }
   function confirmDelete() {
     if (remove?.command) updateConfig({}, [commandPrefix + remove.command.id]);
     if (remove?.folder) {
-      const orphaned = commands.filter((command) => command.folder === remove.folder?.id);
-      updateConfig(Object.fromEntries(orphaned.map((command) => [commandPrefix + command.id, { ...command, folder: undefined }])),
-        [folderPrefix + remove.folder.id]);
+      const removed = remove.folder;
+      const tree = folderTree(readItems<Folder>(folderPrefix));
+      const parent = tree.parents.get(removed.id);
+      const orphaned = readItems<Command>(commandPrefix).filter((command) => command.folder === removed.id);
+      const names = new Set(tree.children(parent).filter((folder) => folder.id !== removed.id).map((folder) => folder.name));
+      const promoted = tree.children(removed.id).map((folder) => {
+        let name = folder.name;
+        for (let suffix = 2; names.has(name); suffix++) name = folder.name + " (" + suffix + ")";
+        names.add(name);
+        return [folderPrefix + folder.id, { ...folder, parent, name, order: undefined }];
+      });
+      updateConfig({
+        ...Object.fromEntries(orphaned.map((command) => [commandPrefix + command.id, { ...command, folder: parent }])),
+        ...Object.fromEntries(promoted),
+      }, [folderPrefix + removed.id]);
     }
     announce();
     setRemove(undefined);
@@ -196,7 +223,8 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
         onClick={() => open(command, clickAction !== "execute")}><Play size={13} /></IconButton>}
       <IconButton label={command.favorite ? "取消收藏" : "收藏"} active={!!command.favorite}
         onClick={() => store({ ...command, favorite: !command.favorite })}><Star size={15} fill={command.favorite ? "currentColor" : "none"} /></IconButton>
-      <ActionMenu label={command.name + " 操作"} context={context?.kind === "command" && context.id === command.id ? context : undefined} items={[
+      <ActionMenu label={command.name + " 操作"} context={context?.kind === "command" && context.id === command.id ? context : undefined}
+        onDismiss={() => setContext((current) => current?.kind === "command" && current.id === command.id ? undefined : current)} items={[
         { label: "编辑", action: () => edit(command) },
         { label: "预览", action: () => { setError(""); setParameters(command); } },
         { label: "删除", danger: true, action: () => setRemove({ command }) },
@@ -206,7 +234,14 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
   const query = filter.trim().toLocaleLowerCase();
   const matching = commands.filter(({ name, text }) => name.toLocaleLowerCase().includes(query) || text.toLocaleLowerCase().includes(query))
     .sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
-  const visibleFolders = folders.filter(({ id }) => !query || matching.some((command) => command.folder === id));
+  const tree = folderTree(folders);
+  const matchingGroups = new Set(matching.map((command) => command.folder));
+  const visibleFolders = new Set<string>();
+  for (const folder of folders) {
+    if (!query || matchingGroups.has(folder.id) || tree.label(folder.id).toLocaleLowerCase().includes(query)) {
+      for (const ancestor of tree.lineage(folder.id)) visibleFolders.add(ancestor.id);
+    }
+  }
   const favoriteItems = commands.filter((command) => command.favorite)
     .sort((a, b) => (a.favoriteOrder ?? Infinity) - (b.favoriteOrder ?? Infinity));
   const empty = favorites ? !favoriteItems.length : !folders.length && !commands.length;
@@ -215,6 +250,40 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     try { parameterNames = commandParameters(parameters.text); } catch { /* Show the validation error in the dialog. */ }
   }
 
+  function folderRow(folder: Folder) {
+    if (!visibleFolders.has(folder.id)) return null;
+    const expanded = Boolean(query) || !collapsed[folder.id];
+    const children = matching.filter((command) => command.folder === folder.id);
+    const subfolders = tree.children(folder.id);
+    return <section className="command-group" key={folder.id}>
+          <div className="asset-folder" onContextMenu={(event) => showContext(event, "folder", folder.id)}
+            {...folderDrop(commandDragType, (id) => moveCommand(id, folder.id),
+              { type: folderDragType, move: (id) => reorderFolder(id, folder.id) })}>
+            <button className="group-row" type="button" aria-expanded={expanded} {...moveByPointer(folderDragType, folder.id)}
+              aria-keyshortcuts="Shift+F10" title={folder.name + " · 右键操作"} onKeyDown={(event) => {
+                const position = menuKeyPosition(event);
+                if (position) setContext({ ...position, kind: "folder", id: folder.id });
+              }} onClick={() => {
+                setContext(undefined);
+                setCollapsed((state) => ({ ...state, [folder.id]: !state[folder.id] }));
+              }}>
+              {!query && collapsed[folder.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+              <FolderIcon /><span className="group-name">{folder.name}</span>
+            </button>
+            <ActionMenu label={folder.name + " 操作"} contextOnly context={context?.kind === "folder" && context.id === folder.id ? context : undefined}
+              restoreFocus={() => context?.opener?.focus()}
+              onDismiss={() => setContext((current) => current?.kind === "folder" && current.id === folder.id ? undefined : current)} items={[
+              { label: "新建快捷指令", action: () => edit(undefined, folder.id) },
+              { label: "新建子文件夹", action: () => editFolder(undefined, folder.id) },
+              { label: "重命名文件夹", action: () => editFolder(folder) },
+              { label: "删除文件夹", danger: true, action: () => setRemove({ folder }) },
+            ]} />
+          </div>
+          {expanded && (children.length > 0 || subfolders.length > 0) && <div className="folder-children">
+            {children.map(row)}{subfolders.map(folderRow)}
+          </div>}
+        </section>;
+  }
   return <section className={favorites ? "favorite-commands" : "island assets command-library"}
     aria-label={favorites ? "收藏的快捷指令" : "快捷指令"}
     onContextMenu={(event) => { if (!favorites) showContext(event, "list"); }}>
@@ -233,10 +302,11 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
       </div>
     </header>}
     {!favorites && !empty && <div className="asset-filter"><Search size={15} />
-      <input type="search" aria-label="搜索快捷指令" placeholder="搜索名称或命令" value={filter} onChange={(event) => setFilter(event.target.value)} />
+      <input type="search" aria-label="搜索快捷指令" placeholder="搜索名称或命令" value={filter} onChange={(event) => { setFilter(event.target.value); setContext(undefined); }} />
     </div>}
     <div className={"command-list" + (empty ? " is-empty" : "")} onContextMenu={(event) => showContext(event, "list")}>
-      <ActionMenu label="快捷指令操作" contextOnly context={context?.kind === "list" ? context : undefined} items={[
+      <ActionMenu label="快捷指令操作" contextOnly context={context?.kind === "list" ? context : undefined}
+        onDismiss={() => setContext((current) => current?.kind === "list" ? undefined : current)} items={[
         { label: "新建快捷指令", action: () => edit() },
         ...(!favorites ? [{ label: "新建文件夹", action: () => editFolder() }] : []),
       ]} />
@@ -249,42 +319,21 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
         </EmptyCard>}
       </> : <>
         {showRootDrop && <div className="command-root" {...folderDrop(commandDragType, moveCommand)}><FolderIcon />拖到此处移回根目录</div>}
-        {visibleFolders.map((folder) => <section className="command-group" key={folder.id}>
-          <div className="asset-folder" onContextMenu={(event) => showContext(event, "folder", folder.id)}
-            {...folderDrop(commandDragType, (id) => moveCommand(id, folder.id))}>
-            <button className="group-row" type="button" aria-expanded={Boolean(query) || !collapsed[folder.id]}
-              aria-keyshortcuts="Shift+F10" title={folder.name + " · 右键操作"} onKeyDown={(event) => {
-                const position = menuKeyPosition(event);
-                if (position) setContext({ ...position, kind: "folder", id: folder.id });
-              }} onClick={() => setCollapsed((state) => ({ ...state, [folder.id]: !state[folder.id] }))}>
-              {!query && collapsed[folder.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-              <FolderIcon /><span className="group-name">{folder.name}</span>
-            </button>
-            <ActionMenu label={folder.name + " 操作"} contextOnly context={context?.kind === "folder" && context.id === folder.id ? context : undefined}
-              restoreFocus={() => context?.opener?.focus()} items={[
-              { label: "在此新建快捷指令", action: () => edit(undefined, folder.id) },
-              { label: "重命名文件夹", action: () => editFolder(folder) },
-              { label: "删除文件夹", danger: true, action: () => setRemove({ folder }) },
-            ]} />
-          </div>
-          {(query || !collapsed[folder.id]) && <div className="folder-children">
-            {matching.filter((command) => command.folder === folder.id).map((command) => row(command))}
-          </div>}
-        </section>)}
+        {tree.children().map(folderRow)}
         {matching.filter((command) => !folders.some((folder) => folder.id === command.folder)).map((command) => row(command))}
-        {query && !matching.length && <p className="inline-empty">没有匹配的快捷指令</p>}
+        {query && !matching.length && !visibleFolders.size && <p className="inline-empty">没有匹配的快捷指令</p>}
         {empty && <EmptyCard icon={<Zap size={19} />} title="还没有快捷指令" text="保存常用命令或带参数的脚本。">
           <button type="button" className="pill primary" onClick={() => edit()}>添加快捷指令</button>
         </EmptyCard>}
       </>}
     </div>
-    {!favorites && <footer className="asset-footer"><span>{matching.length} 条指令</span><span>{visibleFolders.length} 个文件夹</span></footer>}
+    {!favorites && <footer className="asset-footer"><span>{matching.length} 条指令</span><span>{visibleFolders.size} 个文件夹</span></footer>}
     {editing && <Modal title={editing.name ? "编辑快捷指令" : "添加快捷指令"} dismiss={() => setEditing(undefined)}>
-      <form onSubmit={saveCommand}>
+      <form autoComplete="off" onSubmit={saveCommand}>
         <div className="dialog-content quick-form">
           <label>名称<input name="name" data-modal-focus required maxLength={80} defaultValue={editing.name} placeholder="例如 查看容器日志" /></label>
           <div className="quick-field"><span>文件夹</span><SelectField label="文件夹" value={editingFolder} change={setEditingFolder}
-            options={[{ value: "", label: "根目录" }, ...folders.map(({ id, name }) => ({ value: id, label: name }))]} /></div>
+            options={[{ value: "", label: "根目录" }, ...tree.descendants().map(({ id }) => ({ value: id, label: tree.label(id) }))]} /></div>
           <div className="quick-field">
             <div className="command-field-heading">
               <label htmlFor="shortcut-command-text">命令或 Bash 脚本</label>
@@ -302,8 +351,8 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
           <button className="pill primary">保存</button></footer>
       </form>
     </Modal>}
-    {folderEdit && <Modal title={folderEdit.name ? "重命名文件夹" : "新建文件夹"} dismiss={() => setFolderEdit(undefined)}>
-      <form className="folder-form" onSubmit={saveFolder}>
+    {folderEdit && <Modal title={folderEdit.name ? "重命名文件夹" : folderEdit.parent ? "新建子文件夹" : "新建文件夹"} dismiss={() => setFolderEdit(undefined)}>
+      <form className="folder-form" autoComplete="off" onSubmit={saveFolder}>
         <div className="dialog-content"><label className="file-name-input">文件夹名称
           <input name="name" data-modal-focus required maxLength={80} defaultValue={folderEdit.name} /></label>
           {error && <p className="inline-error" role="alert">{error}</p>}</div>
@@ -313,12 +362,12 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     </Modal>}
     {remove && <Modal title={remove.command ? "删除快捷指令" : "删除文件夹"} dismiss={() => setRemove(undefined)}>
       <div className="dialog-content"><p>删除「{remove.command?.name ?? remove.folder?.name}」？</p>
-        {remove.folder && <p className="muted">文件夹内的指令会移到根目录。</p>}</div>
+        {remove.folder && <p className="muted">此文件夹的快捷指令和子文件夹会移到上一级。</p>}</div>
       <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setRemove(undefined)}>取消</button>
         <button type="button" className="pill danger" onClick={confirmDelete}>删除</button></footer>
     </Modal>}
     {parameters && <Modal title={parameters.name} dismiss={() => setParameters(undefined)}>
-      <form onSubmit={fill}>
+      <form autoComplete="off" onSubmit={fill}>
         <div className="dialog-content quick-form">
           <pre className="command-preview mono">{parameters.text}</pre>
           {!connected && <p className="muted">连接 SSH 主机后可填入终端。</p>}

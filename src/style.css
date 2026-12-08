@@ -147,7 +147,7 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .file-columns, .file-row { display: grid; grid-template-columns: minmax(0,1fr) 69px 27px; align-items: center; gap: 3px; padding: 0 7px; }
 .file-columns { min-height: 24px; background: var(--surface-subtle); color: var(--muted); font-size: 11px; }
 .file-columns > .file-bytes, .file-bytes { text-align: right; }
-.file-list { flex: 1; min-height: 0; overflow: auto; }
+.file-list { flex: 1; min-height: 0; overflow: auto; user-select: none; }
 .file-row { min-height: 30px; border-bottom: 1px solid var(--edge); }
 .file-row:hover { background: var(--hover); }
 .file-name { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 26px; padding: 0; text-align: left; background: transparent; border: 0; }
@@ -428,8 +428,8 @@ progress::-moz-progress-bar { background: var(--brand); }
 .asset-workbench { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--recess); container-type: inline-size; }
 .asset-workbench > .asset-workbench-toolbar { display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 9px 12px; border-bottom: 1px solid var(--edge); }
 .asset-workbench-toolbar h2 { font-size: 14px; }
-.asset-location, .asset-toolbar-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.asset-location h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.asset-location, .asset-location-step, .asset-toolbar-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.asset-location-step button, .asset-location h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .asset-location .asset-entry-name { color: var(--muted); }
 .asset-toolbar-actions { flex-wrap: wrap; }
 .asset-toolbar-actions .asset-filter { flex: 1 1 150px; margin: 0; max-width: 240px; }
@@ -438,17 +438,18 @@ progress::-moz-progress-bar { background: var(--brand); }
 .asset-table {
   table-layout: fixed;
   width: 100%;
-  min-width: 750px;
+  min-width: 690px;
   border-collapse: separate;
   border-spacing: 0;
 }
-.asset-col-name { width: 19%; }
-.asset-col-latency { width: 76px; }
-.asset-col-address { width: clamp(156px, 21cqw, 260px); }
-.asset-col-user { width: 82px; }
-.asset-col-date { width: 100px; }
-.asset-table th, .asset-table td { text-align: start; padding: 5px 10px; height: 37px; border-bottom: 1px solid var(--edge); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-col-name { width: 22%; }
+.asset-col-latency { width: 72px; }
+.asset-col-address { width: clamp(148px, 19cqw, 250px); }
+.asset-col-user { width: 76px; }
+.asset-col-date { width: 96px; }
+.asset-table th, .asset-table td { text-align: start; padding: 5px 8px; height: 37px; border-bottom: 1px solid var(--edge); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asset-table tr > :first-child { padding-inline-start: 14px; }
+.asset-table tr > :nth-child(2) { font-variant-numeric: tabular-nums; }
 .asset-table :is(.asset-sort, .asset-entry-name) { padding-inline: 0; }
 .asset-table thead { position: sticky; top: 0; z-index: 1; background: var(--surface-toolbar); }
 .asset-table thead tr > * { color: var(--muted); font-weight: 560; height: 33px; font-size: 12px; }
@@ -732,6 +733,7 @@ progress::-moz-progress-bar { background: var(--brand); }
 .log-stream-state { margin-left: auto; font-size: 11px; }
 .log-latest { position: absolute; right: 18px; bottom: 12px; }
 .fingerprint-box { display: block; margin-top: 6px; font-size: 11px; }
+.settings-update-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; }
 .update-progress { display: grid; gap: 4px; }
 .update-progress > div { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
 .update-progress progress { height: 8px; }

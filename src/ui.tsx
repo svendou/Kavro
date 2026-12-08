@@ -67,13 +67,13 @@ export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop,
   </dialog>;
 }
 
-const dropHandlers = new WeakMap<HTMLElement, (id: string) => void>();
+const dropHandlers = new WeakMap<HTMLElement, Record<string, (id: string) => void>>();
 
-export function folderDrop(type: string, move: (id: string) => void) {
+export function folderDrop(type: string, move: (id: string) => void, alternate?: { type: string; move: (id: string) => void }) {
   return {
-    "data-kavro-drop": type,
+    "data-kavro-drop": alternate ? type + " " + alternate.type : type,
     ref: (element: HTMLElement | null) => {
-      if (element) dropHandlers.set(element, move);
+      if (element) dropHandlers.set(element, alternate ? { [type]: move, [alternate.type]: alternate.move } : { [type]: move });
     },
   };
 }
@@ -87,7 +87,7 @@ export function moveByPointer(type: string, id: string, change?: (dragging: bool
       let target: HTMLElement | null = null;
       function hit(pointer: PointerEvent) {
         return document.elementFromPoint(pointer.clientX, pointer.clientY)
-          ?.closest<HTMLElement>('[data-kavro-drop="' + type + '"]') ?? null;
+          ?.closest<HTMLElement>('[data-kavro-drop~="' + type + '"]') ?? null;
       }
       function track(pointer: PointerEvent) {
         if (pointer.pointerId !== pointerId) return;
@@ -129,7 +129,7 @@ export function moveByPointer(type: string, id: string, change?: (dragging: bool
           setTimeout(() => window.removeEventListener("click", suppress, true), 0);
         }
         clear();
-        if (destination) dropHandlers.get(destination)?.(id);
+        if (destination) dropHandlers.get(destination)?.[type]?.(id);
       }
       document.addEventListener("pointermove", track, { capture: true, passive: false });
       document.addEventListener("pointerup", drop, true);

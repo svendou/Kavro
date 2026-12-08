@@ -1,5 +1,6 @@
 
 import { invoke } from "@tauri-apps/api/core";
+import type { Folder } from "./folders";
 import type { ExpiryRenewal } from "./expiry";
 import type { Split } from "./splits";
 import { updateConfig } from "./settings";
@@ -50,6 +51,7 @@ export const hasDesktop = "__TAURI_INTERNALS__" in window;
 
 export const hostPrefix = "kavro-host:";
 export const hostDragType = "application/x-kavro-profile";
+export const assetFolderDragType = "application/x-kavro-asset-folder";
 export const rootGroup = "根目录";
 export const groupPrefix = "kavro-group:";
 export function readHosts(): Host[] {
@@ -82,9 +84,23 @@ export function writeHost(profile: string, host: Host | null) {
   updateConfig({ [hostPrefix + profile]: host });
 }
 
-export function readGroups() {
-  return Object.keys(localStorage).filter((key) => key.startsWith(groupPrefix) && key !== groupPrefix + rootGroup)
-    .map((key) => key.slice(groupPrefix.length));
+export function readGroups(): Folder[] {
+  const groups = new Map<string, Folder>();
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(groupPrefix) || key === groupPrefix + rootGroup) continue;
+    const id = key.slice(groupPrefix.length);
+    let saved: Partial<Folder> | null = null;
+    try { saved = JSON.parse(localStorage.getItem(key) ?? "null"); } catch { /* Legacy keys still label their folders. */ }
+    groups.set(id, {
+      id, name: typeof saved?.name === "string" ? saved.name : id,
+      parent: typeof saved?.parent === "string" ? saved.parent : undefined,
+      order: Number.isFinite(saved?.order) ? saved?.order : undefined,
+    });
+  }
+  for (const host of readHosts()) {
+    if (host.group !== rootGroup && !groups.has(host.group)) groups.set(host.group, { id: host.group, name: host.group });
+  }
+  return [...groups.values()];
 }
 
 export function bytes(value: number) {

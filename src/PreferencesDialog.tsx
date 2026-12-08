@@ -6,6 +6,8 @@ import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcu
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
+import { UpdateButtons, UpdateStatus } from "./Updates";
+import type { useUpdates } from "./Updates";
 import type { AutomaticSync } from "./automaticSync";
 import { message, request } from "./data";
 import { finishConfigWrites, initConfig } from "./settings";
@@ -44,9 +46,9 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, initialPage = "theme" }: {
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, updates, connected, initialPage = "theme" }: {
   value: Preferences; update: (next: Preferences) => void; close: () => void;
-  windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; initialPage?: "theme" | "sync";
+  windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; updates: ReturnType<typeof useUpdates>; connected: boolean; initialPage?: "theme" | "sync";
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const viewport = useRef<HTMLDivElement>(null);
@@ -309,6 +311,11 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
             change={(updatePolicy) => update({ ...value, updatePolicy: updatePolicy as Preferences["updatePolicy"] })}
             options={[{ value: "download", label: "自动检查并下载" }, { value: "notify", label: "仅自动检查" },
               { value: "off", label: "关闭自动检查" }]} /></div>
+          <div className="settings-update-row">
+            <span>{updates.version ? "当前版本 v" + updates.version.replace(/^v/i, "") : "版本更新"}</span>
+            <div className="sync-method"><UpdateButtons updates={updates} /></div>
+          </div>
+          <UpdateStatus updates={updates} connected={connected} />
           </SettingSection>
           <SettingSection title="用户数据目录">
           {path && <div className="active-config-path">

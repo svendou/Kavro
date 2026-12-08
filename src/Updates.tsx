@@ -136,43 +136,57 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   return { version, available, ready, pending, status, progress, installable, installFailed, installer, checkForUpdate, downloadAvailable, install, openRelease };
 }
 
-export function Updates({ updates, connected }: { updates: ReturnType<typeof useUpdates>; connected: boolean }) {
+type UpdateState = ReturnType<typeof useUpdates>;
+const versionLabel = (value: string) => value ? "v" + value.replace(/^v/i, "") : "";
+
+export function UpdateStatus({ updates, connected }: { updates: UpdateState; connected: boolean }) {
   const progress = updates.progress;
   const percent = progress?.total ? Math.min(100, Math.floor(progress.received * 100 / progress.total)) : undefined;
+  return <>
+    {updates.status && <p role="status">{updates.status}</p>}
+    {progress && <div className="update-progress">
+      <progress aria-label="更新下载进度" max={100} value={percent} />
+      <div><span>{bytes(progress.received)}{progress.total ? " / " + bytes(progress.total) : ""}</span>
+        {percent !== undefined && <strong>{percent}%</strong>}</div>
+    </div>}
+    {updates.ready && connected && <p className="muted">重启会结束当前 SSH 会话。</p>}
+  </>;
+}
+
+export function UpdateButtons({ updates, releaseLink }: { updates: UpdateState; releaseLink?: boolean }) {
+  return <>
+    {(releaseLink || (updates.available && !updates.installable && !updates.installer) || updates.installFailed) &&
+      <button type="button" className="pill" disabled={!hasDesktop} onClick={() => void updates.openRelease()}>发布页</button>}
+    {updates.installer && <button type="button" className="pill primary" onClick={() => void updates.openRelease(updates.installer?.url)}>下载 {updates.installer.kind}</button>}
+    <button type="button" className="pill" disabled={!hasDesktop || updates.pending} onClick={() => void updates.checkForUpdate()}>检查更新</button>
+    {updates.available && updates.installable && !updates.installFailed && !updates.ready && !updates.progress && <button type="button" className="pill primary"
+      disabled={updates.pending} onClick={() => void updates.downloadAvailable()}>下载更新</button>}
+    {updates.ready && <button type="button" className="pill primary" disabled={updates.pending} onClick={() => void updates.install()}>重启更新</button>}
+  </>;
+}
+
+export function Updates({ updates, connected }: { updates: UpdateState; connected: boolean }) {
   const [showCurrent, setShowCurrent] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => { if (body.current) body.current.scrollTop = 0; }, [showCurrent, updates.available?.version]);
   const displayed = updates.available && !showCurrent ? updates.available.body ?? "" : notes;
-  const version = (value: string) => value ? "v" + value.replace(/^v/i, "") : "";
   const entries = displayed.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
   return <div className="update-dialog">
     <div ref={body} className="dialog-content updates">
-      <div className="update-versions"><strong>当前版本 {version(updates.version)}</strong>
-        {updates.available && <strong>可用版本 {version(updates.available.version)}</strong>}
+      <div className="update-versions"><strong>当前版本 {versionLabel(updates.version)}</strong>
+        {updates.available && <strong>可用版本 {versionLabel(updates.available.version)}</strong>}
       </div>
-      {updates.status && <p role="status">{updates.status}</p>}
-      {progress && <div className="update-progress">
-        <progress aria-label="更新下载进度" max={100} value={percent} />
-        <div><span>{bytes(progress.received)}{progress.total ? ` / ${bytes(progress.total)}` : ""}</span>
-          {percent !== undefined && <strong>{percent}%</strong>}</div>
-      </div>}
+      <UpdateStatus updates={updates} connected={connected} />
       {updates.available && <div className="update-notes-tabs">
         <button type="button" className={!showCurrent ? "pill selected" : "pill"} aria-pressed={!showCurrent} onClick={() => setShowCurrent(false)}>新版改动</button>
         <button type="button" className={showCurrent ? "pill selected" : "pill"} aria-pressed={showCurrent} onClick={() => setShowCurrent(true)}>当前版本改动</button>
       </div>}
       {entries.length ? <ul className="current-notes">{entries.map((line, index) =>
         <li key={index}>{line.replace(/^[-*]\s+/, "").replaceAll("`", "")}</li>)}</ul> : <p className="muted">发布说明可在发布页查看。</p>}
-      {updates.ready && connected && <p className="muted">重启会结束当前 SSH 会话。</p>}
-
     </div>
     <footer className="dialog-actions">
       <span className="spacer" />
-      <button className="pill" disabled={!hasDesktop} onClick={() => void updates.openRelease()}>发布页</button>
-      {updates.installer && <button className="pill primary" onClick={() => void updates.openRelease(updates.installer?.url)}>下载 {updates.installer.kind}</button>}
-      <button className="pill" disabled={!hasDesktop || updates.pending} onClick={() => void updates.checkForUpdate()}>检查更新</button>
-      {updates.available && updates.installable && !updates.installFailed && !updates.ready && !updates.progress && <button className="pill primary"
-        disabled={updates.pending} onClick={() => void updates.downloadAvailable()}>下载更新</button>}
-      {updates.ready && <button className="pill primary" disabled={updates.pending} onClick={() => void updates.install()}>重启更新</button>}
+      <UpdateButtons updates={updates} releaseLink />
     </footer>
   </div>;
 }

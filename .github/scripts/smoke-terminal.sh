@@ -55,17 +55,26 @@ xdotool key Tab ctrl+a
 type_text "kavro-smoke"
 xdotool key Tab Tab
 type_text "$password"
-# After the password, pass the visibility button and optional host metadata
-# before clearing the keyring checkbox. The footer ends with Save and Connect.
-xdotool key Tab Tab Tab space Tab Tab Tab Return
+# Save the profile separately, then open it from the asset workbench.
+xdotool key Tab Tab Tab space Tab Tab Return
+config_file="$test_dir/config/com.svendou.kavro/config.json"
+timeout 10 bash -c 'until grep -Fq Integration "$1"; do sleep .1; done' _ "$config_file"
+xdotool key ctrl+shift+f
+type_text Integration
+# Search, latency refresh, new folder, import, add SSH, and four sortable headers.
+sleep 2
+xdotool key Tab Tab Tab Tab Tab Tab Tab Tab Tab Return
 if ! timeout 15 xdotool search --sync --onlyvisible --name '^Integration'; then
-  printf 'Save and Connect did not open the Integration SSH tab\n' >&2
+  printf 'The saved Integration SSH host did not open from the asset list\n' >&2
   cat "$test_dir/kavro.log"
   exit 1
 fi
 sleep 2
-# From the dialog's close button, Tab passes the fingerprint details and Cancel.
+# Confirm the host, then supply the password in the connection prompt.
 xdotool key Tab Tab Tab Return
+sleep 1
+type_text "$password"
+xdotool key Return
 wait_for_output() {
   local expected="$1" file="$2"
   for _ in $(seq 1 35); do

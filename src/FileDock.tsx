@@ -1,10 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronUp, File, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2 } from "lucide-react";
 import { bytes, hasDesktop, id, message, request } from "./data";
 import type { Directory, Entry, Progress } from "./data";
+import { isMac } from "./preferences";
 import type { Preferences } from "./preferences";
 import type { EditFile } from "./FileEditor";
 import { ActionMenu, FolderIcon, Modal } from "./ui";
@@ -51,17 +52,25 @@ function useDirectory(active: boolean, id: string | null, followPath: string, ti
 }
 
 type FileChange = { action: "create" | "rename" | "delete"; name: string; next?: string };
-type FileAction = (action: FileChange["action"] | "edit", entry?: Entry) => void;
+type FileAction = (action: FileChange["action"] | "edit", entries?: Entry[]) => void;
+type FileDrag = { source: string; session: string | null; names: string[] };
+const selectionModifier = (event: { ctrlKey: boolean; metaKey: boolean }) => isMac ? event.metaKey : event.ctrlKey;
+function childPath(base: string, entry: string, remote: boolean) {
+  const separator = !remote && base.includes("\\") ? "\\" : "/";
+  return base.endsWith(separator) ? base + entry : base + separator + entry;
+}
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const fileType = (entry: Entry) => entry.dir ? "文件夹" : entry.name.match(/\.([^.]+)$/)?.[1]?.toUpperCase() ?? "文件";
 
-function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles }: {
+function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDrop, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles }: {
   remote: boolean;
+  session: string | null;
   enabled: boolean;
   dir: DirectoryState;
   busy: boolean;
-  transfer: (entry: Entry) => void;
+  transfer: (entries: Entry[]) => void;
+  transferDrop: (drag: FileDrag, destination: string) => void;
   manual?: () => void;
   actions?: ReactNode;
   manage: FileAction;
@@ -71,7 +80,8 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
   dropFiles?: (files: DroppedEntry[]) => void;
 }) {
   const [input, setInput] = useState<string>();
-  const [selection, setSelection] = useState<{ path: string; name: string }>();
+  const [selection, setSelection] = useState<{ scope: string; anchor: string; names: Set<string> }>();
+  const cancelGesture = useRef<() => void>(undefined);
   const [dropHover, setDropHover] = useState(false);
   const dropList = useRef<HTMLDivElement>(null);
   const dropHandler = useRef(dropFiles);
@@ -116,23 +126,196 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
       : sort.column === "type" ? nameOrder.compare(fileType(a), fileType(b)) : (a[sort.column] ?? -1) - (b[sort.column] ?? -1);
     return (sort.descending ? -delta : delta) || nameOrder.compare(a.name, b.name);
   }), [dir.data?.entries, hiddenFiles, sort]);
+  const scope = JSON.stringify([remote ? session : null, dir.data?.path]);
+  const selected = selection?.scope === scope ? selection : undefined;
+  const visibleEntries = entries.slice(0, pageSize);
+  const latestDrag = useRef({ scope, busy, transferDrop });
+  latestDrag.current = { scope, busy, transferDrop };
+  useEffect(() => {
+    setSelection(undefined);
+    setContext(undefined);
+    return () => cancelGesture.current?.();
+  }, [scope]);
+
+  function groupFor(entry: Entry) {
+    return selected?.names.has(entry.name) ? entries.filter((item) => selected.names.has(item.name)) : [entry];
+  }
+
+  function range(from: string, to: string) {
+    const first = entries.findIndex((entry) => entry.name === from);
+    const last = entries.findIndex((entry) => entry.name === to);
+    return first < 0 || last < 0 ? [to] : entries.slice(Math.min(first, last), Math.max(first, last) + 1).map((entry) => entry.name);
+  }
+
+  function select(name: string, extend: boolean, append: boolean) {
+    setContext(undefined);
+    if (extend && selected) {
+      const names = new Set(append ? selected.names : []);
+      for (const member of range(selected.anchor, name)) names.add(member);
+      setSelection({ scope, names, anchor: selected.anchor });
+      return;
+    }
+    const names = new Set(append ? selected?.names : []);
+    if (append && names.has(name)) names.delete(name);
+    else names.add(name);
+    setSelection({ scope, names, anchor: name });
+  }
+
+  function selectRow(event: MouseEvent<HTMLDivElement>, entry: Entry) {
+    const target = event.target;
+    if (!(target instanceof Element) || !event.currentTarget.contains(target) || target.closest(".file-transfer, .menu-trigger")) return;
+    if (event.detail > 1) return;
+    event.currentTarget.querySelector<HTMLButtonElement>(".file-name")?.focus({ preventScroll: true });
+    select(entry.name, event.shiftKey, selectionModifier(event));
+  }
+
+  function fileKey(event: KeyboardEvent<HTMLButtonElement>, entry: Entry) {
+    const append = selectionModifier(event);
+    if (append && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      event.stopPropagation();
+      setSelection({ scope, names: new Set(entries.map((item) => item.name)), anchor: entry.name });
+      return;
+    }
+    if (append && event.key === " ") {
+      event.preventDefault();
+      select(entry.name, false, true);
+      return;
+    }
+    if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const index = visibleEntries.indexOf(entry);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? visibleEntries.length - 1
+        : Math.min(visibleEntries.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)));
+      const name = visibleEntries[next]?.name;
+      if (!name) return;
+      const row = Array.from(dropList.current?.querySelectorAll<HTMLElement>("[data-file-name]") ?? []).find((item) => item.dataset.fileName === name);
+      row?.querySelector<HTMLButtonElement>(".file-name")?.focus();
+      if (!append || event.shiftKey) {
+        if (event.shiftKey && !selected) setSelection({ scope, names: new Set(range(entry.name, name)), anchor: entry.name });
+        else select(name, event.shiftKey, append);
+      }
+      return;
+    }
+    if (!["Enter", "F2", "Delete"].includes(event.key)) return;
+    event.preventDefault();
+    if (event.key === "Enter") openEntry(entry);
+    else if (dir.data?.path !== "此电脑") {
+      if (event.key === "Delete") manage("delete", groupFor(entry));
+      else manage("rename", [entry]);
+    }
+  }
+
+  function startGesture(event: PointerEvent<HTMLDivElement>) {
+    const origin = event.target;
+    const list = event.currentTarget;
+    const path = dir.data?.path;
+    if (event.button !== 0 || !event.isPrimary || !path || dir.pending || !entries.length
+      || !(origin instanceof Element) || !list.contains(origin) || origin.closest(".file-transfer, .menu-trigger, .file-parent, .file-more")) return;
+    const from = origin.closest<HTMLElement>("[data-file-name]")?.dataset.fileName;
+    const initialName = from ?? visibleEntries.at(-1)?.name;
+    if (!initialName) return;
+    const anchor: string = initialName;
+    const sourcePath: string = path;
+    cancelGesture.current?.();
+    const pointerId = event.pointerId;
+    const { clientX, clientY } = event;
+    const additive = selectionModifier(event);
+    const startingNames = additive ? selected?.names : undefined;
+    const dragNames = from && selected?.names.has(from) ? entries.filter((item) => selected.names.has(item.name)).map((item) => item.name) : from ? [from] : [];
+    let dragged = false;
+    let target: HTMLElement | undefined;
+    let last = anchor;
+    let transferring = false;
+    const transferNames = new Set(dragNames);
+    function hover(next?: HTMLElement) {
+      if (next === target) return;
+      target?.classList.remove("drop-target");
+      target = next;
+      target?.classList.add("drop-target");
+    }
+    function destination(pointer: globalThis.PointerEvent) {
+      if (!dragNames.length || latestDrag.current.busy || latestDrag.current.scope !== scope) return;
+      const element = document.elementFromPoint(pointer.clientX, pointer.clientY);
+      const pane = element?.closest<HTMLElement>("[data-file-side]");
+      if (!pane?.dataset.fileDirectory || pane.dataset.fileSide !== (remote ? "local" : "remote")) return;
+      return element?.closest<HTMLElement>(".file-row[data-file-directory]") ?? pane;
+    }
+    function track(pointer: globalThis.PointerEvent) {
+      if (pointer.pointerId !== pointerId) return;
+      if (!dragged && Math.hypot(pointer.clientX - clientX, pointer.clientY - clientY) < 6) return;
+      dragged = true;
+      pointer.preventDefault();
+      const drop = destination(pointer);
+      hover(drop);
+      if (drop) {
+        if (!transferring) setSelection({ scope, anchor, names: transferNames });
+        transferring = true;
+        return;
+      }
+      if (transferring) {
+        transferring = false;
+        last = "";
+      }
+      const element = document.elementFromPoint(pointer.clientX, pointer.clientY);
+      const row = element?.closest<HTMLElement>("[data-file-name]");
+      if (row?.dataset.fileName && list.contains(row) && row.dataset.fileName !== last) {
+        last = row.dataset.fileName;
+        setSelection({ scope, anchor, names: new Set([...(startingNames ?? []), ...range(anchor, last)]) });
+      }
+    }
+    function cleanup() {
+      document.removeEventListener("pointermove", track, true);
+      document.removeEventListener("pointerup", finish, true);
+      document.removeEventListener("pointercancel", cancel, true);
+      window.removeEventListener("blur", cleanup);
+      hover();
+      cancelGesture.current = undefined;
+    }
+    function cancel(pointer: globalThis.PointerEvent) {
+      if (pointer.pointerId === pointerId) cleanup();
+    }
+    function finish(pointer: globalThis.PointerEvent) {
+      if (pointer.pointerId !== pointerId) return;
+      const drop = dragged ? destination(pointer)?.dataset.fileDirectory : undefined;
+      cleanup();
+      if (!dragged) return;
+      pointer.preventDefault();
+      const suppress = (click: globalThis.MouseEvent) => { click.preventDefault(); click.stopImmediatePropagation(); };
+      window.addEventListener("click", suppress, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", suppress, true), 0);
+      if (drop) {
+        setSelection({ scope, anchor, names: transferNames });
+        latestDrag.current.transferDrop({ source: sourcePath, session, names: dragNames }, drop);
+      }
+    }
+    cancelGesture.current = cleanup;
+    document.addEventListener("pointermove", track, { capture: true, passive: false });
+    document.addEventListener("pointerup", finish, true);
+    document.addEventListener("pointercancel", cancel, true);
+    window.addEventListener("blur", cleanup);
+  }
+
   function go(path: string) {
+    setSelection(undefined);
+    setContext(undefined);
     setInput(undefined);
     manual?.();
     dir.navigate(path);
   }
   function openEntry(entry: Entry) {
     if (!entry.dir) {
-      if (remote && openFile === "edit") manage("edit", entry);
-      else if (!busy) transfer(entry);
+      if (remote && openFile === "edit") manage("edit", [entry]);
+      else if (!busy) transfer([entry]);
       return;
     }
     const base = dir.data!.path;
     if (!remote && base === "此电脑") { go(entry.name); return; }
-    const separator = !remote && base.includes("\\") ? "\\" : "/";
-    go(base.endsWith(separator) ? base + entry.name : base + separator + entry.name);
+    go(childPath(base, entry.name, remote));
   }
-  return <section className={"file-browser" + (columns.includes("bytes") ? "" : " no-size") + (columns.includes("modified") ? "" : " no-date") + (columns.includes("type") ? " with-type" : "")} aria-label={remote ? "远端文件" : "本地文件"}>
+  return <section className={"file-browser" + (columns.includes("bytes") ? "" : " no-size") + (columns.includes("modified") ? "" : " no-date") + (columns.includes("type") ? " with-type" : "")} aria-label={remote ? "远端文件" : "本地文件"}
+    data-file-side={remote ? "remote" : "local"}
+    data-file-directory={dir.data?.path && dir.data.path !== "此电脑" ? dir.data.path : undefined}>
     <form className="file-toolbar" onSubmit={(event) => { event.preventDefault(); go(input ?? dir.data?.path ?? ""); }}>
       <span>{remote ? "远端" : "本地"}</span>
       <input aria-label={remote ? "远端路径" : "本地路径"} spellCheck={false} disabled={!enabled} placeholder={remote ? "连接 SSH 后可用" : "~"} value={input ?? dir.data?.path ?? ""} onChange={(event) => setInput(event.target.value)} onBlur={() => setInput(undefined)} />
@@ -149,7 +332,7 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
         </button>)}
       <span /><span />
     </div>
-    <div ref={dropList} className={"file-list" + (dropHover ? " drop-target" : "")} onDragOver={(event) => {
+    <div ref={dropList} className={"file-list" + (dropHover ? " drop-target" : "")} onPointerDown={startGesture} onDragOver={(event) => {
       if (!dropFiles || !event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
@@ -168,25 +351,22 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
       {dir.data?.parent && <div className="file-row"><button type="button" className="file-name file-parent" title="返回上一级"
         aria-label="返回上一级" disabled={dir.pending} onClick={(event) => { if (event.detail < 2) go(dir.data!.parent!); }}><FolderIcon /><span>..</span></button></div>}
       <ActionMenu label="目录操作" contextOnly context={context?.name === "" ? context : undefined}
-        items={[{ label: "新建文件夹", action: () => manage("create") }, { label: "刷新目录", action: dir.refresh }]} />
+        onDismiss={() => setContext((current) => current?.name === "" ? undefined : current)} items={[{ label: "新建文件夹", action: () => manage("create") }, { label: "刷新目录", action: dir.refresh }]} />
       {dir.error && <p className="inline-error" role="alert">{dir.error}</p>}
       {!entries.length && !dir.error && <div className="inline-empty"><FolderOpen size={22} /><span>{!enabled ? "等待 SSH 连接" : !hasDesktop ? "桌面应用中可浏览文件" : dir.pending ? "正在读取目录…" : "此目录为空"}</span></div>}
-      {entries.slice(0, pageSize).map((entry) => <div className={"file-row" + (selection?.path === dir.data?.path && selection?.name === entry.name ? " selected" : "")} key={entry.name}
+      {visibleEntries.map((entry) => <div className={"file-row" + (selected?.names.has(entry.name) ? " selected" : "")} key={entry.name}
+        data-file-name={entry.name} data-file-directory={entry.dir && dir.data && dir.data.path !== "此电脑" ? childPath(dir.data.path, entry.name, remote) : undefined}
+        onClick={(event) => selectRow(event, entry)}
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
+          if (!selected?.names.has(entry.name)) setSelection({ scope, names: new Set([entry.name]), anchor: entry.name });
           setContext({ name: entry.name, x: event.clientX, y: event.clientY });
         }}>
         <button type="button" className="file-name" title={entry.name}
-          aria-pressed={selection?.path === dir.data?.path && selection?.name === entry.name}
-          onClick={() => setSelection({ path: dir.data!.path, name: entry.name })}
-          onDoubleClick={() => openEntry(entry)}
-          onKeyDown={(event) => {
-            if (!["Enter", "F2", "Delete"].includes(event.key)) return;
-            event.preventDefault();
-            if (event.key === "Enter") openEntry(entry);
-            else if (dir.data?.path !== "此电脑") manage(event.key === "F2" ? "rename" : "delete", entry);
-          }}>
+          aria-pressed={selected?.names.has(entry.name) ?? false}
+          onDoubleClick={(event) => { if (!event.shiftKey && !selectionModifier(event)) openEntry(entry); }}
+          onKeyDown={(event) => fileKey(event, entry)}>
           {entry.dir ? <FolderIcon /> : /\.(sh|bash|zsh|fish|ps1|bat|cmd|py|rb|pl)$/i.test(entry.name) ? <FileCode2 size={15} className="file-script" />
             : /\.(log|out|txt|md)$/i.test(entry.name) ? <FileText size={15} className="file-text" />
             : /\.(conf|cfg|ya?ml|json|toml|ini|env)(\.|$)/i.test(entry.name) || entry.name === "Dockerfile"
@@ -196,14 +376,15 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
         {columns.includes("bytes") && <span className="mono file-bytes">{entry.bytes !== null ? bytes(entry.bytes) : "—"}</span>}
         {columns.includes("modified") && <time className="mono file-modified" title={entry.modified == null ? undefined : dateFormat.format(entry.modified * 1000)}>{entry.modified == null ? "—" : dateFormat.format(entry.modified * 1000)}</time>}
         {columns.includes("type") && <span className="file-type" title={fileType(entry)}>{fileType(entry)}</span>}
-        {dir.data?.path !== "此电脑" ? <button className="icon file-transfer" type="button" disabled={busy} title={remote ? "下载到本地目录" : "上传到远端目录"} aria-label={(remote ? "下载 " : "上传 ") + entry.name} onClick={() => transfer(entry)}>
+        {dir.data?.path !== "此电脑" ? <button className="icon file-transfer" type="button" disabled={busy} title={remote ? "下载到本地目录" : "上传到远端目录"} aria-label={(remote ? "下载 " : "上传 ") + entry.name} onClick={() => transfer(groupFor(entry))}>
           {remote ? <ArrowDownToLine size={15} /> : <ArrowUpFromLine size={15} />}
         </button> : <span />}
-        <ActionMenu disabled={dir.data?.path === "此电脑"} label={entry.name + " 操作"} context={context?.name === entry.name ? context : undefined} items={[
-          ...(remote && !entry.dir ? [{ label: "在线编辑", action: () => manage("edit", entry) }] : []),
-          { label: remote ? "下载" : "上传", disabled: busy, action: () => transfer(entry) },
-          { label: "重命名", action: () => manage("rename", entry) },
-          { label: "删除", danger: true, action: () => manage("delete", entry) },
+        <ActionMenu disabled={dir.data?.path === "此电脑"} label={entry.name + " 操作"} context={context?.name === entry.name ? context : undefined}
+          onDismiss={() => setContext((current) => current?.name === entry.name ? undefined : current)} items={[
+          ...(remote && !entry.dir ? [{ label: "在线编辑", action: () => manage("edit", [entry]) }] : []),
+          { label: remote ? "下载" : "上传", disabled: busy, action: () => transfer(groupFor(entry)) },
+          { label: "重命名", action: () => manage("rename", [entry]) },
+          { label: "删除", danger: true, action: () => manage("delete", groupFor(entry)) },
         ]} />
       </div>)}
       {entries.length > pageSize && <button className="pill file-more" type="button"
@@ -222,7 +403,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   const editRequest = useRef(0);
   const [changing, setChanging] = useState(false);
   const [actionError, setActionError] = useState("");
-  const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entry?: Entry }>();
+  const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entries: Entry[] }>();
   const [conflict, setConflict] = useState<{ name: string; resolve: (overwrite: boolean) => void }>();
   const [job, setJob] = useState<{ token: string; name: string; progress?: Progress }>();
   const transferBusy = useRef(false);
@@ -293,11 +474,20 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       ...item, session, remoteDir, localDir: "localDir" in item ? item.localDir : "", upload: true,
     })));
   }
-  function transfer(entry: Entry, upload: boolean) {
+  function transfer(entries: Entry[], upload: boolean, destination?: string) {
     if (!session || !local.data || local.data.path === "此电脑" || !remote.data || local.pending || remote.pending) return;
-    void operate([{ session, localDir: local.data.path, remoteDir: remote.data.path, name: entry.name, upload }]);
+    const localDir = !upload && destination ? destination : local.data.path;
+    const remoteDir = upload && destination ? destination : remote.data.path;
+    void operate(entries.map((entry) => ({ session, localDir, remoteDir, name: entry.name, upload })));
   }
-  function openAction(isRemote: boolean, action: FileChange["action"] | "edit", entry?: Entry) {
+  function transferDrop(drag: FileDrag, destination: string, upload: boolean) {
+    const source = (upload ? local : remote).data;
+    if (!source || source.path !== drag.source || drag.session !== session) return;
+    const names = new Set(drag.names);
+    transfer(source.entries.filter((entry) => names.has(entry.name)), upload, destination);
+  }
+  function openAction(isRemote: boolean, action: FileChange["action"] | "edit", entries: Entry[] = []) {
+    const entry = entries[0];
     const directory = (isRemote ? remote : local).data?.path;
     if (!directory || directory === "此电脑" || (isRemote && !session)) return;
     setActionError("");
@@ -311,21 +501,39 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       }).catch((error) => {
         if (editRequest.current === revision) setResult({ text: message(error), error: true });
       });
-    } else setManage({ session: isRemote ? session : null, directory, action, entry });
+    } else setManage({ session: isRemote ? session : null, directory, action, entries });
   }
   async function finishChange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!manage || changing) return;
     const next = String(new FormData(event.currentTarget).get("name") ?? "");
-    const change = { action: manage.action, name: manage.entry?.name ?? next, next };
-    if (manage.action === "rename" && change.name === next) { setManage(undefined); return; }
+    const entry = manage.entries[0];
+    const changes = manage.action === "delete"
+      ? manage.entries.map((item) => ({ action: "delete", name: item.name }))
+      : [{ action: manage.action, name: entry?.name ?? next, next }];
+    if (manage.action === "rename" && entry?.name === next) { setManage(undefined); return; }
     setChanging(true);
     setActionError("");
     try {
-      await request("change_file", { id: manage.session, directory: manage.directory, change });
+      const failed: Entry[] = [];
+      const errors: string[] = [];
+      for (const [index, change] of changes.entries()) {
+        try {
+          await request("change_file", { id: manage.session, directory: manage.directory, change });
+        } catch (error) {
+          if (manage.action !== "delete") throw error;
+          failed.push(manage.entries[index]);
+          errors.push(change.name + " · " + message(error));
+        }
+      }
       (manage.session ? remote : local).refresh();
+      if (failed.length) {
+        setManage({ ...manage, entries: failed });
+        setActionError(errors.join("\n"));
+        return;
+      }
       setManage(undefined);
-      setResult({ text: "文件操作已完成" });
+      setResult({ text: manage.action === "delete" ? "已删除 " + changes.length + " 项" : "文件操作已完成" });
     } catch (error) {
       setActionError(message(error));
     } finally {
@@ -346,8 +554,10 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     </header>}
     {mode !== "collapsed" && <>
       <div className={"file-sides " + options.layout}>
-        {options.layout !== "remote" && <FileBrowser remote={false} enabled dir={local} busy={locked} columns={options.localColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entry) => transfer(entry, true)} manage={(action, entry) => openAction(false, action, entry)} />}
-        <FileBrowser remote dropFiles={session && remote.data && !remote.pending && !job && !conflict ? uploadDropped : undefined} enabled={Boolean(session)} dir={remote} busy={locked} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entry) => transfer(entry, false)} manage={(action, entry) => openAction(true, action, entry)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
+        {options.layout !== "remote" && <FileBrowser remote={false} session={session} enabled dir={local} busy={locked} columns={options.localColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => transfer(entries, true)} transferDrop={(drag, destination) => transferDrop(drag, destination, true)}
+          manage={(action, entries) => openAction(false, action, entries)} />}
+        <FileBrowser remote session={session} dropFiles={session && remote.data && !remote.pending && !job && !conflict ? uploadDropped : undefined} enabled={Boolean(session)} dir={remote} busy={locked} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => transfer(entries, false)} transferDrop={(drag, destination) => transferDrop(drag, destination, false)}
+          manage={(action, entries) => openAction(true, action, entries)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
           <button type="button" className={"icon" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
           <button type="button" className="icon" title="收起文件面板" aria-label="收起文件面板" onClick={() => setMode("collapsed")}><Minus size={16} /></button>
           <button type="button" className="icon" title={mode === "full" ? "还原文件面板" : "放大文件面板"} aria-label={mode === "full" ? "还原文件面板" : "放大文件面板"} onClick={() => setMode(mode === "full" ? "split" : "full")}>
@@ -369,18 +579,18 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
         <button className="pill danger" onClick={() => finishConflict(true)}>覆盖</button>
       </footer>
     </Modal>}
-    {manage && <Modal title={manage.action === "create" ? "新建目录" : manage.action === "rename" ? "重命名" : "删除文件"}
+    {manage && <Modal title={manage.action === "create" ? "新建目录" : manage.action === "rename" ? "重命名" : "请确认是否删除"}
       dismiss={() => { if (!changing) setManage(undefined); }}>
       <form onSubmit={finishChange}>
         <div className="dialog-content">
           {manage.action === "delete"
-            ? <p>删除「{manage.entry?.name}」？目录必须为空。</p>
-            : <label className="file-name-input">名称<input name="name" defaultValue={manage.entry?.name} required autoFocus /></label>}
+            ? <p>确定要删除所选择的 {manage.entries.length} 个项目吗？</p>
+            : <label className="file-name-input">名称<input name="name" defaultValue={manage.entries[0]?.name} required autoFocus /></label>}
           {actionError && <p className="inline-error" role="alert">{actionError}</p>}
         </div>
         <footer className="dialog-actions">
           <button type="button" className="pill" disabled={changing} onClick={() => setManage(undefined)}>取消</button>
-          <button className={manage.action === "delete" ? "pill danger" : "pill primary"} disabled={changing}>{changing ? "正在处理…" : "确认"}</button>
+          <button className={manage.action === "delete" ? "pill danger" : "pill primary"} disabled={changing}>{changing ? "正在处理…" : "确定"}</button>
         </footer>
       </form>
     </Modal>}
