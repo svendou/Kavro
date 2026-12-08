@@ -26,6 +26,8 @@ import { clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey,
 import type { Preferences } from "./preferences";
 import { Updates, useUpdates } from "./Updates";
 import { commitConfig, initConfig, updateConfig } from "./settings";
+import { localCalendarDate, rollExpiry } from "./expiry";
+import type { ExpiryRenewal } from "./expiry";
 import { useWindowSizing } from "./windowSizing";
 import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/fira-code";
@@ -59,6 +61,8 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
   initial: Host | null; group?: string; folders: string[]; ssh: Preferences["ssh"]; dismiss: () => void; save: (host: Host) => void;
   connect: (host: Connection) => void; test: (host: Connection) => Promise<string | undefined>;
 }) {
+  const [expiresAt, setExpiresAt] = useState(initial?.expiresAt ?? "");
+  const [expiryPeriod, setExpiryPeriod] = useState<"off" | ExpiryRenewal["period"]>(initial?.expiryRenewal?.period ?? "off");
   const [selectedGroup, setSelectedGroup] = useState(initial?.group || group || rootGroup);
   const groupOptions = Array.from(new Set([rootGroup, ...folders, ...(initial?.group ? [initial.group] : [])]));
   const [keyFile, setKeyFile] = useState(initial?.agent ? "" : initial?.keyFile ?? "");
@@ -83,7 +87,12 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
       group: groupOptions.includes(selectedGroup) ? selectedGroup : rootGroup,
       order: initial?.group === selectedGroup ? initial.order : undefined,
       createdAt: initial?.createdAt,
-      expiresAt: value("expiresAt") || undefined,
+      expiresAt: expiresAt || undefined,
+      expiryRenewal: expiresAt && expiryPeriod !== "off" ? {
+        period: expiryPeriod,
+        anchor: initial?.expiresAt === expiresAt && initial.expiryRenewal?.period === expiryPeriod
+          ? initial.expiryRenewal.anchor : expiresAt,
+      } : undefined,
       note: value("note") || undefined,
       keyFile: auth === "password" ? undefined : value("keyFile") || undefined,
       agent: auth === "agent" || undefined,
@@ -143,8 +152,17 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, connect, test
         {auth !== "agent" && <PasswordInput key={auth} label={auth === "key" ? "私钥密码（可选）" : "密码"} host={!initial?.agent && auth === (initial?.keyFile ? "key" : "password") ? initial : null} />}
         <details className="form-wide host-metadata" open={initial?.note || initial?.expiresAt ? true : undefined}>
           <summary>备注与到期时间</summary>
-          <div><label>到期时间<input name="expiresAt" type="date" defaultValue={initial?.expiresAt} /></label>
-            <label>备注<input name="note" maxLength={240} defaultValue={initial?.note} /></label></div>
+          <div>
+            <label>到期时间<input type="date" value={expiresAt} onChange={(event) => {
+              setExpiresAt(event.target.value);
+              if (!event.target.value) setExpiryPeriod("off");
+            }} /></label>
+            <div className="auth-field"><span>到期日自动顺延</span>
+              <SelectField label="到期日自动顺延" value={expiryPeriod} disabled={!expiresAt} change={setExpiryPeriod}
+                options={[{ value: "off", label: "关闭" }, { value: "monthly", label: "每月" }, { value: "yearly", label: "每年" }]} />
+            </div>
+            <label className="form-wide">备注<input name="note" maxLength={240} defaultValue={initial?.note} /></label>
+          </div>
         </details>
       </fieldset>
       {auth !== "agent" && <label className="checkbox form-note"><input type="checkbox" name="remember" defaultChecked disabled={pending} />将输入的凭据保存到系统凭据库</label>}
@@ -342,15 +360,13 @@ function BroadcastDialog({ panes, dismiss, send }: {
 }
 
 function readLayout() {
-  const defaults = { left: 235, right: 290, dock: 315, showMetrics: false, assetView: "list" as "list" | "grid", assetDetails: false };
+  const defaults = { left: 235, right: 290, dock: 315, showMetrics: false };
   try {
     const stored = JSON.parse(localStorage.getItem("kavro-layout") ?? "{}");
     return {
       left: Number.isFinite(stored.left) ? Math.min(380, Math.max(175, stored.left)) : defaults.left,
       right: Number.isFinite(stored.right) ? Math.min(420, Math.max(220, stored.right)) : defaults.right,
       showMetrics: stored.showMetrics === true,
-      assetView: stored.assetView === "grid" ? "grid" as const : "list" as const,
-      assetDetails: stored.assetDetails === true,
       dock: Number.isFinite(stored.dock) ? Math.min(600, Math.max(170, stored.dock)) : defaults.dock,
     };
   } catch {
@@ -417,7 +433,7 @@ function App() {
   const [output, setOutput] = useState<{ title: string; content: string }>();
   const [prompt, setPrompt] = useState<Prompt>();
   const [removal, setRemoval] = useState<Host>();
-  const [moveDialog, setMoveDialog] = useState<Host>();
+  const [moveDialog, setMoveDialog] = useState<{ host: Host; group: string }>();
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [help, setHelp] = useState(false);
@@ -465,6 +481,31 @@ function App() {
       window.removeEventListener("kavro-config-restored", restore);
     };
   }, []);
+  useEffect(() => {
+    if ((desktopWindow && desktopWindow.label !== "main") || hostDialog !== undefined || settingsOpen || folderRemovalPending) return;
+    function renewExpiredAssets() {
+      const today = localCalendarDate();
+      const changes: Record<string, Host> = {};
+      for (const host of readHosts()) {
+        if (!host.expiresAt || !host.expiryRenewal) continue;
+        const expiresAt = rollExpiry(host.expiresAt, host.expiryRenewal, today);
+        if (expiresAt !== host.expiresAt) changes[hostPrefix + host.id] = { ...host, expiresAt };
+      }
+      if (Object.keys(changes).length) {
+        updateConfig(changes);
+        setHosts(readHosts());
+      }
+    }
+    renewExpiredAssets();
+    const timer = window.setInterval(renewExpiredAssets, 60_000);
+    window.addEventListener("focus", renewExpiredAssets);
+    window.addEventListener("kavro-config-restored", renewExpiredAssets);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", renewExpiredAssets);
+      window.removeEventListener("kavro-config-restored", renewExpiredAssets);
+    };
+  }, [hostDialog, settingsOpen, folderRemovalPending]);
   const onPath = useCallback((key: string, path: string) => setPaths((current) => current[key] === path ? current : { ...current, [key]: path }), []);
   const onStatus = useCallback((key: string, value: boolean) => {
     setOnline((current) => ({ ...current, [key]: value }));
@@ -959,7 +1000,7 @@ function App() {
         void writeText(host.username + "@" + address + ":" + host.port).then(() => notify("已复制连接地址")).catch((error) => notify(message(error)));
       } },
       { label: "编辑主机", action: () => setHostDialog(host) },
-      { label: "移动到文件夹", action: () => setMoveDialog(host) },
+      { label: "移动到文件夹", action: () => setMoveDialog({ host, group: host.group }) },
       { label: "复制主机配置", action: () => saveHost({ ...host, id: id(), name: host.name + " 副本", createdAt: undefined }) },
       { label: "清除已保存凭据", action: () => void forgetHost(host) },
       { label: "移除主机", danger: true, action: () => setRemoval(host) },
@@ -1090,8 +1131,6 @@ function App() {
               </header>
               <AssetsOverview shown={home} hosts={hosts} folders={folders} connected={connected} connect={pickHost} actions={hostActions}
                 latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={() => editFolder()} renameFolder={editFolder} deleteFolder={deleteFolder} moveHost={moveHost}
-                view={layout.assetView} details={layout.assetDetails} setView={(assetView) => setLayout((current) => ({ ...current, assetView }))}
-                setDetails={(assetDetails) => setLayout((current) => ({ ...current, assetDetails }))}
                 openSync={() => setSettingsOpen("sync")} openCommands={showCommands} openImport={() => setImportOpen(true)} />
               <div className="terminal-toolbar" hidden={page !== "terminal" || !tab}>
                 <div className="breadcrumb">{tabGroup && tabGroup !== rootGroup && <><span>{tabGroup}</span><ChevronRight size={13} /></>}<strong>{tab?.name ?? "终端"}</strong>
@@ -1218,18 +1257,18 @@ function App() {
     {moveDialog && <Modal title="移动主机" dismiss={() => setMoveDialog(undefined)}>
       <form onSubmit={(event) => {
         event.preventDefault();
-        const group = String(new FormData(event.currentTarget).get("group"));
+        const { host, group } = moveDialog;
         if (group !== rootGroup && !folders.includes(group)) return;
-        if (group === moveDialog.group) { setMoveDialog(undefined); return; }
-        moveHost(moveDialog.id, group);
+        if (group === host.group) { setMoveDialog(undefined); return; }
+        moveHost(host.id, group);
         setMoveDialog(undefined);
-        notify("已移动「" + moveDialog.name + "」");
+        notify("已移动「" + host.name + "」");
       }}>
-        <div className="form-grid"><label className="form-wide">将「{moveDialog.name}」移动到
-          <select name="group" defaultValue={moveDialog.group} data-modal-focus>
-            <option value={rootGroup}>顶层</option>
-            {folders.map((group) => <option value={group} key={group}>{group}</option>)}
-          </select></label></div>
+        <div className="form-grid"><div className="form-wide auth-field"><span>将「{moveDialog.host.name}」移动到</span>
+          <SelectField label="目标文件夹" value={moveDialog.group} modalFocus
+            options={[{ value: rootGroup, label: "顶层" }, ...folders.map((group) => ({ value: group, label: group }))]}
+            change={(group) => setMoveDialog({ ...moveDialog, group })} />
+        </div></div>
         <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setMoveDialog(undefined)}>取消</button>
           <button type="submit" className="pill primary">移动</button></footer>
       </form>

@@ -52,7 +52,6 @@ export function SshImport({ existing, ssh, close, save }: {
       {loading && <p role="status" className="muted">正在读取配置文件…</p>}
       {error && <p role="alert" className="inline-error">{error}</p>}
       {preview?.extended && <p className="muted">本次预览只读取主配置中的 Host 条目，请核对包含 Include 或 Match 的主机。</p>}
-      {preview && !preview.hosts.length && <p className="muted">配置文件没有具名 Host。</p>}
       {preview && <div className="ssh-import-list">
         {preview.hosts.map((row) => {
           const item = host(row);

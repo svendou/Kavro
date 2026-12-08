@@ -1,5 +1,6 @@
 
 import { invoke } from "@tauri-apps/api/core";
+import type { ExpiryRenewal } from "./expiry";
 import type { Split } from "./splits";
 import { updateConfig } from "./settings";
 
@@ -13,6 +14,7 @@ export type Host = {
   order?: number;
   createdAt?: string;
   expiresAt?: string;
+  expiryRenewal?: ExpiryRenewal;
   note?: string;
   keyFile?: string;
   agent?: boolean;

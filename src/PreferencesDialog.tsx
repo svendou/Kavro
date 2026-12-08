@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { AppWindow, Check, ChevronDown, Copy, FileCog, FolderOpen, Github, Keyboard, Network, Palette, Server, SquareTerminal } from "lucide-react";
+import { AppWindow, Check, Copy, FileCog, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal } from "lucide-react";
 import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
-import { IconButton, Modal } from "./ui";
+import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
 import { message, request } from "./data";
 import { finishConfigWrites, initConfig } from "./settings";
@@ -22,7 +22,7 @@ const settingsCategories = [
     { id: "network", label: "网络", icon: Network },
   ] },
   { label: "数据", pages: [
-    { id: "sync", label: "GitHub 同步", icon: Github },
+    { id: "sync", label: "同步与备份", icon: ShieldCheck },
     { id: "config", label: "配置与更新", icon: FileCog },
   ] },
 ] as const;
@@ -34,23 +34,6 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
     <h3>{title}</h3>
     <div className="settings-group">{children}</div>
   </section>;
-}
-
-function SettingsSelect({ label, value, change, children }: {
-  label: string; value: string; change: (value: string) => void; children: ReactNode;
-}) {
-  return <span className="settings-select">
-    <select aria-label={label} value={value} onChange={(event) => change(event.target.value)}>{children}</select>
-    <ChevronDown size={14} aria-hidden="true" />
-  </span>;
-}
-
-function SelectField<Choice extends string>({ label, value, change, options }: {
-  label: string; value: Choice; change: (value: Choice) => void; options: { value: Choice; label: string }[];
-}) {
-  return <SettingsSelect label={label} value={value} change={(value) => change(value as Choice)}>
-    {options.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
-  </SettingsSelect>;
 }
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
@@ -108,6 +91,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, initialP
     setError("");
   };
   const selected = settingsPages.find(({ id }) => id === page)!;
+  const palette = palettes[value.terminalPalette].terminal;
 
   return <Modal title="设置" dismiss={close} dismissOnBackdrop={!moving}>
     <div className="settings-layout">
@@ -120,44 +104,36 @@ export function PreferencesDialog({ value, update, close, windowSizing, initialP
         </div>)}
       </nav>
       <div className="settings-page-picker">
-        <span className="settings-select">
-          <select aria-label="设置分类" value={page} data-modal-focus onChange={(event) => mountedTab(event.target.value as SettingsPage)}>
-            {settingsCategories.map(({ label, pages }) => <optgroup key={label} label={label}>
-              {pages.map(({ id, label: name }) => <option key={id} value={id}>{name}</option>)}
-            </optgroup>)}
-          </select>
-          <ChevronDown size={14} aria-hidden="true" />
-        </span>
+        <SelectField label="设置分类" value={page} change={mountedTab} modalFocus
+          options={settingsPages.map(({ id, label }) => ({ value: id, label,
+            group: settingsCategories.find(({ pages }) => pages.some((item) => item.id === id))?.label }))} />
       </div>
       <section className="settings-pane" aria-labelledby="settings-page-title">
         <header className="settings-page-header">
-          <span className="settings-page-icon"><selected.icon size={19} aria-hidden="true" /></span>
           <h2 id="settings-page-title">{selected.label}</h2>
         </header>
         <div className="settings-content" ref={viewport}>
         {page === "theme" && <>
-          <SettingSection title="主题配色">
-          <div className="theme-options">{Object.entries(appThemes).map(([key, theme]) => <button type="button" key={key}
-            className={"theme-choice" + (value.appTheme === key ? " selected" : "")} aria-pressed={value.appTheme === key}
-            onClick={() => update({ ...value, appTheme: key as Preferences["appTheme"] })}>
-            <span className="app-theme-preview" style={{ background: theme.swatches[0] }} aria-hidden="true">
-              <i style={{ background: theme.swatches[1] }}><b style={{ background: theme.swatches[2] }} /></i>
-              <i style={{ background: theme.swatches[1] }} />
-            </span>
-            <span className="theme-option-label">{theme.name}{value.appTheme === key && <Check size={15} aria-hidden="true" />}</span>
-          </button>)}</div>
-          </SettingSection>
-          <SettingSection title="终端配色">
-          <div className="theme-options">{Object.entries(palettes).map(([key, palette]) => <button type="button" key={key}
-            className={"theme-choice" + (value.terminalPalette === key ? " selected" : "")} aria-pressed={value.terminalPalette === key}
-            onClick={() => update({ ...value, terminalPalette: key as Preferences["terminalPalette"] })}>
-            <span className="terminal-theme-preview mono" aria-hidden="true"
-              style={{ background: palette.terminal.background, color: palette.terminal.foreground }}>
-              <span><b style={{ color: palette.terminal.green }}>$</b> git status</span>
-              <span style={{ color: palette.terminal.cyan }}>On branch main</span>
-            </span>
-            <span className="theme-option-label">{palette.name}{value.terminalPalette === key && <Check size={15} aria-hidden="true" />}</span>
-          </button>)}</div>
+          <SettingSection title="配色">
+            <div className="settings-field"><span>应用主题</span>
+              <SelectField label="应用主题" value={value.appTheme}
+                change={(appTheme) => update({ ...value, appTheme })}
+                options={(Object.keys(appThemes) as (keyof typeof appThemes)[]).map((key) => ({ value: key, label: appThemes[key].name }))} />
+            </div>
+            <div className="settings-field"><span>终端配色</span>
+              <SelectField label="终端配色" value={value.terminalPalette}
+                change={(terminalPalette) => update({ ...value, terminalPalette })}
+                options={(Object.keys(palettes) as (keyof typeof palettes)[]).map((key) => ({ value: key, label: palettes[key].name }))} />
+            </div>
+            <div className="terminal-theme-preview" aria-label="终端配色预览"
+              style={{ background: palette.background, color: palette.foreground, fontFamily: terminalFonts[value.terminalFont] }}>
+              <span><b style={{ color: palette.green }}>$</b> ls --color=auto</span>
+              <span><b style={{ color: palette.blue }}>src/</b>{"  "}README.md{"  "}<b style={{ color: palette.green }}>deploy.sh</b></span>
+              <div className="terminal-preview-colors" aria-hidden="true">
+                {[palette.red, palette.yellow, palette.green, palette.cyan, palette.blue, palette.magenta].map((color, index) =>
+                  <i key={index} style={{ background: color }} />)}
+              </div>
+            </div>
           </SettingSection>
           <SettingSection title="字体">
           <div className="settings-field"><span>界面字体</span><SelectField label="界面字体" value={value.uiFont}
@@ -266,10 +242,15 @@ export function PreferencesDialog({ value, update, close, windowSizing, initialP
           <SettingSection title="列表显示">
           {([["localColumns", "本地列表"], ["remoteColumns", "远端列表"]] as const).map(([key, name]) =>
             <fieldset className="settings-column-options" key={key}><legend>{name}</legend>
-              {([["bytes", "大小"], ["modified", "修改时间"], ["type", "类型"]] as const).map(([column, label]) =>
-                <label className="checkbox" key={column}><input type="checkbox" checked={value.sftp[key].includes(column)}
-                  onChange={(event) => update({ ...value, sftp: { ...value.sftp, [key]: event.target.checked
-                    ? [...value.sftp[key], column] : value.sftp[key].filter((item) => item !== column) } })} />{label}</label>)}
+              <div className="settings-column-toggles">
+                {([["bytes", "大小"], ["modified", "修改时间"], ["type", "类型"]] as const).map(([column, label]) =>
+                  <label className="settings-column-toggle" key={column}>
+                    <input type="checkbox" checked={value.sftp[key].includes(column)}
+                      onChange={(event) => update({ ...value, sftp: { ...value.sftp, [key]: event.target.checked
+                        ? [...value.sftp[key], column] : value.sftp[key].filter((item) => item !== column) } })} />
+                    <Check size={13} aria-hidden="true" />{label}
+                  </label>)}
+              </div>
             </fieldset>)}
           </SettingSection>
         </>}
@@ -381,8 +362,7 @@ function WindowSettings({ value, update, sizing }: {
         {windowModes.map(({ mode, label, description }) => <label className="window-strategy" key={mode}>
           <input type="radio" name={modeId} checked={value.windowMode === mode}
             aria-label={label} onChange={() => update({ ...value, windowMode: mode })} />
-          <strong>{label}{value.windowMode === mode && <Check size={15} aria-hidden="true" />}</strong>
-          <span>{description}</span>
+          <span><strong>{label}</strong><small>{description}</small></span>
         </label>)}
       </div>
       {value.windowMode === "remember" && <div className="window-record">
@@ -391,17 +371,17 @@ function WindowSettings({ value, update, sizing }: {
         <button type="button" className="pill" disabled={!sizing.bounds} onClick={sizing.resetBounds}>重置记录</button>
       </div>}
       {value.windowMode === "fixed" && <>
-        <label className="settings-row">尺寸预设
-          <SettingsSelect label="尺寸预设" value={value.windowPreset} change={(preset) => {
+        <div className="settings-field"><span>尺寸预设</span>
+          <SelectField label="尺寸预设" value={value.windowPreset} change={(windowPreset) => {
             setSizeSaved(false);
-            update({ ...value, windowPreset: preset as WindowPreset });
-          }}>
-            {windowPresetGroups.map(({ label, sizes }) => <optgroup key={label} label={label}>
-              {sizes.map((size) => <option key={size} value={size}>{size.replace("x", " × ")}</option>)}
-            </optgroup>)}
-            <option value="custom">自定义尺寸</option>
-          </SettingsSelect>
-        </label>
+            update({ ...value, windowPreset });
+          }} options={[
+            ...windowPresetGroups.flatMap(({ label, sizes }) => sizes.map((size) => ({
+              value: size as WindowPreset, label: size.replace("x", " × "), group: label,
+            }))),
+            { value: "custom", label: "自定义尺寸" },
+          ]} />
+        </div>
         {value.windowPreset === "custom" && <form className="window-custom-size"
           key={value.windowCustomSize.width + "x" + value.windowCustomSize.height} onSubmit={saveSize} onChange={() => setSizeSaved(false)}>
           <label>宽度<input className="mono" name="width" type="number" min={minWidth} max={maxWidth}
@@ -412,7 +392,6 @@ function WindowSettings({ value, update, sizing }: {
           {sizeSaved && <p className="settings-success" role="status">自定义尺寸已保存</p>}
         </form>}
       </>}
-      {value.windowMode !== "fit" && <p className="muted">窗口超出当前屏幕可用范围时会自动缩小并移回可见区域。</p>}
     </SettingSection>
     <SettingSection title="手动调整">
       <label className="window-resize-option">
@@ -451,7 +430,6 @@ function NetworkSettings({ value, save }: { value: string; save: (proxy: string)
   return <SettingSection title="网络代理"><form className="sync-form" onSubmit={(event) => { event.preventDefault(); void apply(false); }}>
     <label>代理地址<input value={draft} onChange={(event) => { setDraft(event.target.value); setStatus(""); setError(""); }}
       placeholder="http://127.0.0.1:7890" autoComplete="off" spellCheck={false} disabled={testing} /></label>
-    <p className="muted">支持 HTTP、HTTPS 和 SOCKS5。应用内的 GitHub 登录、同步和更新会使用这个代理。留空恢复默认连接。</p>
     <div className="sync-method">
       <button type="button" className="pill" disabled={testing} onClick={() => void apply(true)}>{testing ? "测试中…" : "测试连接"}</button>
       <button type="submit" className="pill primary" disabled={testing}>保存代理</button>

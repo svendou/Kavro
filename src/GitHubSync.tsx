@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { Github, HardDrive, Lock } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { message, request } from "./data";
@@ -35,18 +37,31 @@ function readTarget() {
   catch { return ""; }
 }
 
-function SecretField({ label, value, placeholder, disabled, change, hint }: {
-  label: string; value: string; placeholder: string; disabled: boolean; change: (value: string) => void; hint?: string;
+function SecretField({ label, value, placeholder, disabled, change, compact }: {
+  label: string; value: string; placeholder: string; disabled: boolean; change: (value: string) => void; compact?: boolean;
 }) {
   const [visible, setVisible] = useState(false);
-  return <div>
-    <label>{label}<span className="password-control">
-      <input type={visible ? "text" : "password"} autoComplete="off" spellCheck={false}
-        value={value} disabled={disabled} placeholder={placeholder} onChange={(event) => change(event.target.value)} />
-      <PasswordVisibility label={label} visible={visible} toggle={() => setVisible(!visible)} />
-    </span></label>
-    {hint && <p className="secret-hint muted" role="status">{hint}</p>}
-  </div>;
+  const field = <span className={"password-control" + (compact ? " sync-password" : "")}>
+    <input aria-label={label} type={visible ? "text" : "password"} autoComplete="off" spellCheck={false}
+      value={value} disabled={disabled} placeholder={placeholder} onChange={(event) => change(event.target.value)} />
+    {compact && !disabled && <span className="sync-count mono" aria-hidden="true">{value.length} / 12</span>}
+    <PasswordVisibility label={label} visible={visible} toggle={() => setVisible(!visible)} />
+  </span>;
+  return compact ? field : <label>{label}{field}</label>;
+}
+
+function SyncCard({ title, description, icon, action, children }: {
+  title: string; description?: string; icon: ReactNode; action?: ReactNode; children?: ReactNode;
+}) {
+  const heading = useId();
+  return <section className="sync-card" aria-labelledby={heading}>
+    <header className="sync-card-heading">
+      <span className="sync-card-icon" aria-hidden="true">{icon}</span>
+      <div><h3 id={heading}>{title}</h3>{description && <p>{description}</p>}</div>
+      {action && <div className="sync-card-action">{action}</div>}
+    </header>
+    {children}
+  </section>;
 }
 
 export function GitHubSync({ proxy }: { proxy: string }) {
@@ -70,6 +85,7 @@ export function GitHubSync({ proxy }: { proxy: string }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [failure, setFailure] = useState(false);
+  const [localStatus, setLocalStatus] = useState(false);
   const [device, setDevice] = useState<DeviceCode>();
   const deviceHeading = useRef<HTMLHeadingElement>(null);
   const [prepared, setPrepared] = useState<RequestState>();
@@ -83,7 +99,8 @@ export function GitHubSync({ proxy }: { proxy: string }) {
     setToken(value);
     setPrepared(undefined);
   }
-  function report(value: string, error = false) {
+  function report(value: string, error = false, local = false) {
+    setLocalStatus(local);
     setStatus(value);
     setFailure(error);
   }
@@ -199,13 +216,13 @@ export function GitHubSync({ proxy }: { proxy: string }) {
       if (JSON.stringify(configSnapshot()) !== prepared.before) throw new Error("本机配置已变化，请重新读取同步状态");
       if (prepared.direction !== "upload") {
         await replaceSnapshot(prepared.snapshot, prepared.direction === "local");
-        report("已恢复到本机");
+        report("已恢复到本机", false, prepared.direction === "local");
       } else {
         const content = await encryptSnapshot(prepared.snapshot, password);
         await request("github_write", { repository: repository.trim(), token: token.trim(), content, sha: prepared.sha, proxy });
         report("已加密上传");
       }
-    } catch (error) { report(message(error), true); }
+    } catch (error) { report(message(error), true, prepared.direction === "local"); }
     finally { setBusy(false); inFlight.current = false; setPrepared(undefined); }
   }
 
@@ -214,111 +231,108 @@ export function GitHubSync({ proxy }: { proxy: string }) {
     inFlight.current = true;
     setBusy(true);
     setPrepared(undefined);
+    report("", false, true);
     try {
       const before = configSnapshot();
       const content = await request<string | null>("local_backup", { content: save ? await encryptSnapshot(before, password) : null });
       if (content === null) return;
-      if (save) report("已导出加密备份");
+      if (save) report("已导出加密备份", false, true);
       else setPrepared({ direction: "local", before: JSON.stringify(before), snapshot: await decryptSnapshot(content.trim(), password) });
-    } catch (error) { report(message(error), true); }
+    } catch (error) { report(message(error), true, true); }
     finally { setBusy(false); inFlight.current = false; }
   }
 
-  if (device) return <section className="sync-device" aria-labelledby="github-device-heading">
-    <h3 id="github-device-heading" tabIndex={-1} ref={deviceHeading}>授权 GitHub</h3>
-    <p className="muted">复制设备码，在 GitHub 页面粘贴并完成授权。</p>
-    <code className="sync-device-code" aria-label="GitHub 设备码">{device.user_code}</code>
-    <div className="sync-method">
-      <button type="button" className="pill" onClick={() => void writeText(device.user_code)
-        .then(() => report("设备码已复制")).catch((error) => report(message(error), true))}>复制设备码</button>
-      <button type="button" className="pill primary" onClick={() => void openUrl(devicePage)
-        .then(() => report("等待 GitHub 授权")).catch((error) => report(message(error), true))}>打开 GitHub</button>
-      <button type="button" className="pill" onClick={() => { setDevice(undefined); report(""); }}>取消授权</button>
-    </div>
-    <p className={failure ? "inline-error" : "muted"} role={failure ? "alert" : "status"}>{status}</p>
-  </section>;
+  const connected = Boolean(repository.trim() && token.trim());
+  const enabled = connected && confirmed;
+  const feedback = status && <p role={failure ? "alert" : "status"} className={"sync-status " + (failure ? "inline-error" : "muted")}>{status}</p>;
+  const confirmation = prepared && <div className="sync-confirm sync-card-body">
+    <p>本机 · {snapshotCounts(JSON.parse(prepared.before))}</p>
+    <p>{prepared.direction === "local" ? "备份文件" : "远端"} · {prepared.remote || prepared.direction === "local"
+      ? snapshotCounts(prepared.remote ?? prepared.snapshot) : "暂无备份"}</p>
+    <p>{prepared.direction !== "upload" ? "恢复会替换本机配置，当前配置会先备份。" :
+      prepared.sha ? "上传会替换仓库中的加密配置。" : "在仓库中创建加密配置文件。"}</p>
+    <div className="sync-method"><button type="button" className="pill" disabled={busy} onClick={() => setPrepared(undefined)}>取消</button>
+      <button type="button" className="pill primary" disabled={busy} onClick={() => void apply()}>
+        {prepared.direction === "upload" ? "确认上传" : "确认恢复"}</button></div>
+  </div>;
 
-  const enabled = Boolean(repository.trim() && token.trim() && confirmed);
-  return <div className="sync-form sync-settings">
-    <section className="settings-section">
-      <h3>GitHub 账号</h3>
-      <div className="settings-group">
-    {method === "device" && <div className="sync-method">
-      {token && repository ? <strong>{loginName ? "@" + loginName : "已连接 GitHub"} · {repository}</strong>
-        : <button type="button" className="pill primary" disabled={busy}
-          onClick={() => void (token ? setupRepository(token) : login())}>{token ? "准备私有仓库" : "连接 GitHub"}</button>}
-      {token && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>断开连接</button>}
-    </div>}
-    <details className="sync-advanced">
-      <summary>使用现有仓库或令牌</summary>
-      <div className="sync-form">
-      <label>私有仓库<input value={repository} onChange={(event) => { setRepository(event.target.value); setPrepared(undefined); }}
-        placeholder="owner/repository" disabled={busy} /></label>
-      <button type="button" className="pill" disabled={busy} onClick={() => setMethod(method === "token" ? "device" : "token")}>
-        {method === "token" ? "返回 GitHub 登录" : "使用仓库令牌"}
-      </button>
-      {method === "token" && <>
-        <SecretField key="token" label="仓库令牌" value={token} disabled={busy}
-          placeholder="需要 Contents 读写权限" change={setAccess} />
-        <div className="sync-method">
-          <button type="button" className="pill" disabled={busy || !token.trim()} onClick={() => {
-            void request("github_saved_token", { save: token.trim() }).then(() => { setSaved(true); report("令牌已存入系统凭据库"); })
-              .catch((failure) => report(message(failure), true));
-          }}>记住令牌</button>
-          {saved && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>清除令牌</button>}
-        </div>
-      </>}
-      </div>
-    </details>
-      </div>
-    </section>
-    <section className="settings-section">
-      <h3>加密口令</h3>
-      <div className="settings-group">
-    <form className="sync-passphrase" onSubmit={(event) => {
-      event.preventDefault();
-      if (busy || confirmed || password.length < 12) return;
-      setConfirmed(true);
-      report(token.trim() && repository.trim() ? "口令已确认，可上传或恢复加密配置" : "口令已确认，可操作本地加密备份");
-    }}>
-      <SecretField key="passphrase" label="输入口令" value={password} disabled={busy || confirmed}
-        placeholder="至少 12 个字符" change={setPassword} />
-      <div className="sync-method">
+  return <div className="sync-settings">
+    <SyncCard title="加密口令" icon={<Lock size={15} />} action={
+      <span className={"sync-badge" + (confirmed ? " confirmed" : "")}>{confirmed ? "已确认" : "未确认"}</span>
+    }>
+      <form className="sync-passphrase" onSubmit={(event) => {
+        event.preventDefault();
+        if (busy || confirmed || password.length < 12) return;
+        setConfirmed(true);
+        report("");
+      }}>
+        <SecretField key="passphrase" label="加密口令" value={password} disabled={busy || confirmed} compact
+          placeholder="输入至少 12 个字符" change={setPassword} />
         {confirmed
           ? <button type="button" className="pill" disabled={busy} onClick={() => {
             setConfirmed(false); setPrepared(undefined); report("");
           }}>修改口令</button>
           : <button type="submit" className="pill primary" disabled={busy || password.length < 12}>确认口令</button>}
-      </div>
-    </form>
-    <p className="muted">配置在本机加密。恢复时使用上传或导出时的同一口令。</p>
-      </div>
-    </section>
-    <section className="settings-section">
-      <h3>{prepared?.direction === "local" ? "恢复本地备份" : "云同步"}</h3>
-      <div className="settings-group">
-    {prepared ? <div className="sync-confirm">
-      <p>本机 · {snapshotCounts(JSON.parse(prepared.before))}</p>
-      <p>{prepared.direction === "local" ? "备份文件" : "远端"} · {prepared.remote || prepared.direction === "local"
-        ? snapshotCounts(prepared.remote ?? prepared.snapshot) : "暂无备份"}</p>
-      <p>{prepared.direction !== "upload" ? "恢复会替换本机配置，当前配置会先备份。" :
-        prepared.sha ? "上传会替换仓库中的加密配置。" : "在仓库中创建加密配置文件。"}</p>
-      <div className="sync-method"><button type="button" className="pill" disabled={busy} onClick={() => setPrepared(undefined)}>取消</button>
-        <button type="button" className="pill primary" disabled={busy} onClick={() => void apply()}>
-          {prepared.direction !== "upload" ? "确认恢复" : "确认上传"}</button></div>
-    </div> : <div className="sync-method">
-      <button type="button" className="pill" disabled={busy || !enabled} onClick={() => void prepare("download")}>恢复到本机</button>
-      <button type="button" className="pill primary" disabled={busy || !enabled} onClick={() => void prepare("upload")}>加密上传</button>
-    </div>}
-      </div>
-    </section>
-    {!prepared && <section className="settings-section">
-      <h3>本地备份</h3>
-      <div className="settings-group sync-method">
-        <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(true)}>导出加密备份</button>
-        <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(false)}>导入加密备份</button>
-      </div>
-    </section>}
-    {status && <p role={failure ? "alert" : "status"} className={"sync-status " + (failure ? "inline-error" : "muted")}>{status}</p>}
+      </form>
+      <p className="sync-card-note">配置在本机加密。恢复时需要使用同一口令。</p>
+    </SyncCard>
+
+    <SyncCard title="GitHub 云同步" icon={<Github size={16} />}
+      description={connected ? (loginName ? "@" + loginName + " · " : "") + repository : "通过私有仓库跨设备同步加密配置。"}
+      action={device ? undefined : connected ? <button type="button" className="pill" disabled={busy}
+        onClick={() => void signOut()}>断开连接</button> : <button type="button" className="pill primary" disabled={busy}
+        onClick={() => void (token ? setupRepository(token) : login())}>{token ? "准备私有仓库" : "连接 GitHub"}</button>}>
+      {device ? <section className="sync-device sync-card-body" aria-labelledby="github-device-heading">
+        <h3 id="github-device-heading" tabIndex={-1} ref={deviceHeading}>授权 GitHub</h3>
+        <p className="muted">复制设备码，在 GitHub 页面粘贴并完成授权。</p>
+        <code className="sync-device-code" aria-label="GitHub 设备码">{device.user_code}</code>
+        <div className="sync-method">
+          <button type="button" className="pill" onClick={() => void writeText(device.user_code)
+            .then(() => report("设备码已复制")).catch((error) => report(message(error), true))}>复制设备码</button>
+          <button type="button" className="pill primary" onClick={() => void openUrl(devicePage)
+            .then(() => report("等待 GitHub 授权")).catch((error) => report(message(error), true))}>打开 GitHub</button>
+          <button type="button" className="pill" onClick={() => { setDevice(undefined); report(""); }}>取消授权</button>
+        </div>
+        {feedback}
+      </section> : <>
+        {connected && <div className="sync-method sync-card-body">
+          <button type="button" className="pill" disabled={busy || !enabled} onClick={() => void prepare("download")}>恢复到本机</button>
+          <button type="button" className="pill primary" disabled={busy || !enabled} onClick={() => void prepare("upload")}>加密上传</button>
+        </div>}
+        {prepared?.direction !== "local" && confirmation}
+        <details className="sync-advanced sync-card-body">
+          <summary>使用现有仓库或令牌</summary>
+          <div className="sync-form">
+            <label>私有仓库<input value={repository} onChange={(event) => { setRepository(event.target.value); setPrepared(undefined); }}
+              placeholder="owner/repository" disabled={busy} /></label>
+            <button type="button" className="pill" disabled={busy} onClick={() => setMethod(method === "token" ? "device" : "token")}>
+              {method === "token" ? "收起仓库令牌" : "使用仓库令牌"}
+            </button>
+            {method === "token" && <>
+              <SecretField key="token" label="仓库令牌" value={token} disabled={busy}
+                placeholder="需要 Contents 读写权限" change={setAccess} />
+              <div className="sync-method">
+                <button type="button" className="pill" disabled={busy || !token.trim()} onClick={() => {
+                  void request("github_saved_token", { save: token.trim() }).then(() => { setSaved(true); report("令牌已存入系统凭据库"); })
+                    .catch((error) => report(message(error), true));
+                }}>记住令牌</button>
+                {saved && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>清除令牌</button>}
+              </div>
+            </>}
+          </div>
+        </details>
+        {!localStatus && feedback && <div className="sync-card-note">{feedback}</div>}
+      </>}
+    </SyncCard>
+
+    <SyncCard title="本地加密备份" icon={<HardDrive size={16} />} description="将加密配置导出到本机，或从备份恢复。"
+      action={<div className="sync-method">
+        <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(true)}>导出备份</button>
+        <button type="button" className="pill" disabled={busy || !confirmed} onClick={() => void localBackup(false)}>导入备份</button>
+      </div>}>
+      {prepared?.direction === "local" && confirmation}
+      {!confirmed && <p className="sync-card-note">确认加密口令后可导入或导出。</p>}
+      {localStatus && feedback && <div className="sync-card-note">{feedback}</div>}
+    </SyncCard>
   </div>;
 }

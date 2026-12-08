@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode, RefObject } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, Columns3, FileUp, FolderPlus, Github, Grid2X2, Home, List, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
+import type { MouseEvent, ReactNode, RefObject } from "react";
+import { ArrowDown, ArrowUp, ChevronRight, FileUp, FolderPlus, Github, Home, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
 import { hasDesktop, hostDragType, request, rootGroup } from "./data";
 import type { Host } from "./data";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, IconButton, menuKeyPosition, moveByPointer } from "./ui";
@@ -48,10 +48,6 @@ type Props = {
   actions: (host: Host) => MenuItem[];
   latency: ReturnType<typeof useAssetLatency>;
   searchRef: RefObject<HTMLInputElement | null>;
-  view: "list" | "grid";
-  details: boolean;
-  setView: (view: Props["view"]) => void;
-  setDetails: (details: boolean) => void;
   add: (group?: string) => void;
   addFolder: () => void;
   renameFolder: (group: string) => void;
@@ -88,7 +84,7 @@ function LatencyValue({ latency }: { latency?: Latency }) {
 }
 
 export function AssetsOverview({ shown, hosts, folders, connected, connect, actions, latency, searchRef, add, addFolder, renameFolder,
-  deleteFolder, moveHost, openSync, openCommands, openImport, view, details, setView, setDetails }: Props) {
+  deleteFolder, moveHost, openSync, openCommands, openImport }: Props) {
   const [group, setGroup] = useState(rootGroup);
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>();
@@ -123,7 +119,6 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
   }
   const parent = currentGroup !== rootGroup && !query;
   const empty = !hosts.length && !groups.length;
-  const hasOptionalColumns = details && view === "list";
   const folderMenu = (folder: string): MenuItem[] => [
     { label: "打开文件夹", action: () => browse(folder) },
     { label: "在此文件夹添加主机", action: () => add(folder) },
@@ -131,11 +126,7 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
     { label: "删除文件夹", action: () => deleteFolder(folder), danger: true },
   ];
   function context(key: string, content: ReactNode, onClick: () => void, items: MenuItem[], label: string, drag = false) {
-    return <div className="asset-name-cell" onContextMenu={(event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      setMenu({ key, x: event.clientX, y: event.clientY, opener: event.currentTarget.querySelector("button") ?? undefined });
-    }}>
+    return <>
       <button type="button" className="asset-entry-name" onClick={onClick} title={label}
         {...(drag ? moveByPointer(hostDragType, key) : {})}
         aria-keyshortcuts="Shift+F10" onKeyDown={(event) => {
@@ -143,31 +134,36 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
           if (point) setMenu({ ...point, key });
         }}>{content}</button>
       <ActionMenu label={label + " 操作"} contextOnly context={menu?.key === key ? menu : undefined}
-        restoreFocus={() => menu?.opener?.focus()} items={items} />
-    </div>;
+        restoreFocus={() => menu?.opener?.focus()} onDismiss={() => setMenu((current) => current?.key === key ? undefined : current)}
+        items={items} />
+    </>;
   }
   function hostName(host: Host) {
     return context(host.id, <><Server size={15} /><span>{host.name}</span>
       {connected.has(host.id) && <i className="status-dot connected" role="img" aria-label="已有连接" title="已有连接" />}</>,
       () => connect(host), actions(host), host.name, true);
   }
-  function sortHeader(key: SortKey, label: string, cls?: string) {
+  function sortHeader(key: SortKey, label: string) {
     const current = sort?.key === key ? sort : undefined;
-    return <th scope="col" className={cls} aria-sort={current ? current.descending ? "descending" : "ascending" : undefined}>
+    return <th scope="col" aria-sort={current ? current.descending ? "descending" : "ascending" : undefined}>
       <button type="button" className="asset-sort" onClick={() => setSort({ key, descending: current ? !current.descending : false })}>
         {label}{current && (current.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
       </button>
     </th>;
   }
-  function entryContext(key: string, event: React.MouseEvent<HTMLElement>) {
+  function entryContext(key: string, event: MouseEvent<HTMLTableRowElement>) {
+    if (!event.currentTarget.contains(event.target as Node)) return;
     event.preventDefault();
     setMenu({ key, x: event.clientX, y: event.clientY,
       opener: event.currentTarget.querySelector<HTMLButtonElement>(".asset-entry-name") ?? undefined });
   }
-  const blankAssetColumns = <>
-    <td className="asset-col-latency"></td><td className="asset-col-address"></td><td className="asset-col-user"></td>
-    {hasOptionalColumns && <><td className="asset-col-date"></td><td className="asset-col-date"></td><td className="asset-col-note"></td></>}
-  </>;
+  function activateRow(event: MouseEvent<HTMLTableRowElement>, action: () => void) {
+    const target = event.target;
+    if (!(target instanceof Element) || !event.currentTarget.contains(target) || target.closest("button, a, input")) return;
+    const selection = window.getSelection();
+    if (selection?.anchorNode && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
+    action();
+  }
   const parentLink = <button className="asset-entry-name" type="button" onClick={() => browse(rootGroup)} aria-label="返回上一级" title="返回上一级">
     <FolderIcon /><span>..</span>
   </button>;
@@ -181,11 +177,6 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
       <div className="asset-toolbar-actions">
         <label className="asset-filter"><Search size={15} /><input type="search" ref={searchRef} aria-label="搜索资产工作台"
           placeholder="名称、地址或用户" value={filter} onChange={(event) => { setFilter(event.target.value); setMenu(undefined); }} /></label>
-        <div className="asset-view-switch" role="group" aria-label="资产显示方式">
-          <IconButton label="列表视图" active={view === "list"} onClick={() => setView("list")}><List size={16} /></IconButton>
-          <IconButton label="网格视图" active={view === "grid"} onClick={() => setView("grid")}><Grid2X2 size={16} /></IconButton>
-        </div>
-        {view === "list" && <IconButton label="显示或隐藏创建时间、到期时间和备注" active={details} onClick={() => setDetails(!details)}><Columns3 size={16} /></IconButton>}
         <IconButton label={checking ? "正在测量延迟" : "测量当前列表的服务器延迟"} disabled={!hasDesktop || !visibleHosts.length || checking}
           onClick={() => { void latency.measure(visibleHosts); }}><RefreshCw size={16} className={checking ? "spin" : undefined} /></IconButton>
         <IconButton label="新建资产文件夹" onClick={addFolder}><FolderPlus size={17} /></IconButton>
@@ -202,39 +193,36 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
         </div>
       </EmptyCard>
     </div> : <div className="asset-workbench-scroll">
-      {view === "list" ? <table className={"asset-table" + (hasOptionalColumns ? " extra-columns" : "")}>
-        <thead><tr>{sortHeader("name", "名称")}{sortHeader("latency", "延迟", "asset-col-latency")}
-          <th scope="col" className="asset-col-address">主机地址</th><th scope="col" className="asset-col-user">用户</th>
-          {hasOptionalColumns && <>{sortHeader("createdAt", "创建时间", "asset-col-date")}{sortHeader("expiresAt", "到期时间", "asset-col-date")}
-            <th scope="col" className="asset-col-note">备注</th></>}
+      <table className="asset-table">
+        <colgroup>
+          <col className="asset-col-name" /><col className="asset-col-latency" /><col className="asset-col-address" />
+          <col className="asset-col-user" /><col className="asset-col-date" span={2} /><col className="asset-col-note" /><col />
+        </colgroup>
+        <thead><tr>
+          {sortHeader("name", "名称")}{sortHeader("latency", "延迟")}
+          <th scope="col">主机地址</th><th scope="col">用户</th>
+          {sortHeader("createdAt", "创建时间")}{sortHeader("expiresAt", "到期时间")}
+          <th scope="col">备注</th><td aria-hidden="true" />
         </tr></thead>
         <tbody>
-          {parent && <tr {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup))}><td>{parentLink}</td>{blankAssetColumns}</tr>}
+          {parent && <tr onClick={(event) => activateRow(event, () => browse(rootGroup))}
+            {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup))}><td>{parentLink}</td><td colSpan={7} /></tr>}
           {currentFolders.map((folder) => <tr key={folder} onContextMenu={(event) => entryContext("folder:" + folder, event)}
+            onClick={(event) => activateRow(event, () => browse(folder))}
             {...folderDrop(hostDragType, (id) => moveHost(id, folder))}><td>
             {context("folder:" + folder, <><FolderIcon /><span>{folder}</span></>, () => browse(folder), folderMenu(folder), folder)}
-          </td>{blankAssetColumns}</tr>)}
-          {visibleHosts.map((host) => <tr key={host.id} onContextMenu={(event) => entryContext(host.id, event)}>
-            <td>{hostName(host)}</td><td className="asset-col-latency"><LatencyValue latency={latency.get(host)} /></td>
-            <td className="asset-col-address mono" title={address(host)}>{address(host)}</td>
-            <td className="asset-col-user" title={host.username}>{host.username}</td>
-            {hasOptionalColumns && <><td className="asset-col-date mono">{createdDate(host.createdAt)}</td>
-              <td className="asset-col-date mono">{host.expiresAt || "—"}</td><td className="asset-col-note" title={host.note}>{host.note || "—"}</td></>}
+          </td><td colSpan={7} /></tr>)}
+          {visibleHosts.map((host) => <tr key={host.id} onContextMenu={(event) => entryContext(host.id, event)}
+            onClick={(event) => activateRow(event, () => connect(host))}>
+            <td>{hostName(host)}</td><td><LatencyValue latency={latency.get(host)} /></td>
+            <td className="mono" title={address(host)}>{address(host)}</td>
+            <td title={host.username}>{host.username}</td>
+            <td className="mono">{createdDate(host.createdAt)}</td>
+            <td className="mono">{host.expiresAt || "—"}</td><td title={host.note}>{host.note || "—"}</td>
+            <td aria-hidden="true" />
           </tr>)}
         </tbody>
-      </table> : <div className="asset-card-grid">
-        {parent && <div className="asset-card folder" {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup))}>{parentLink}</div>}
-        {currentFolders.map((folder) => <div className="asset-card folder" key={folder} onContextMenu={(event) => entryContext("folder:" + folder, event)}
-          {...folderDrop(hostDragType, (id) => moveHost(id, folder))}>
-          {context("folder:" + folder, <><FolderIcon /><span>{folder}</span></>, () => browse(folder), folderMenu(folder), folder)}
-          <span className="muted">{hosts.filter((host) => host.group === folder).length} 台服务器</span>
-        </div>)}
-        {visibleHosts.map((host) => <article key={host.id} className="asset-card" onContextMenu={(event) => entryContext(host.id, event)}>
-          <div className="asset-card-heading">{hostName(host)}<LatencyValue latency={latency.get(host)} /></div>
-          <span className="asset-card-address mono muted" title={host.username + "@" + address(host)}>{host.username}@{address(host)}</span>
-          {query && host.group !== rootGroup && <span className="muted">{host.group}</span>}
-        </article>)}
-      </div>}
+      </table>
       {!currentFolders.length && !visibleHosts.length && <EmptyCard icon={query ? <Search size={18} /> : <Server size={18} />}
         title={query ? "没有匹配的服务器" : "此文件夹还没有服务器"}>
         <button type="button" className="pill" onClick={() => query ? setFilter("") : add(currentGroup)}>{query ? "清空搜索" : "添加 SSH 主机"}</button>

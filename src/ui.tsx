@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEventHandler, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react";
@@ -121,54 +121,145 @@ export function DockerIcon({ size = 16 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.983 11.078h2.119a.186.186 0 00.186-.185V9.006a.186.186 0 00-.186-.186h-2.119a.185.185 0 00-.185.185v1.888c0 .102.083.185.185.185m-2.954-5.43h2.118a.186.186 0 00.186-.186V3.574a.186.186 0 00-.186-.185h-2.118a.185.185 0 00-.185.185v1.888c0 .102.082.185.185.185m0 2.716h2.118a.187.187 0 00.186-.186V6.29a.186.186 0 00-.186-.185h-2.118a.185.185 0 00-.185.185v1.887c0 .102.082.185.185.186m-2.93 0h2.12a.186.186 0 00.184-.186V6.29a.185.185 0 00-.185-.185H8.1a.185.185 0 00-.185.185v1.887c0 .102.083.185.185.186m-2.964 0h2.119a.186.186 0 00.185-.186V6.29a.185.185 0 00-.185-.185H5.136a.186.186 0 00-.186.185v1.887c0 .102.084.185.186.186m5.893 2.715h2.118a.186.186 0 00.186-.185V9.006a.186.186 0 00-.186-.186h-2.118a.185.185 0 00-.185.185v1.888c0 .102.082.185.185.185m-2.93 0h2.12a.185.185 0 00.184-.185V9.006a.185.185 0 00-.184-.186h-2.12a.185.185 0 00-.184.185v1.888c0 .102.083.185.185.185m-2.964 0h2.119a.185.185 0 00.185-.185V9.006a.185.185 0 00-.184-.186h-2.12a.186.186 0 00-.186.186v1.887c0 .102.084.185.186.185m-2.92 0h2.12a.185.185 0 00.184-.185V9.006a.185.185 0 00-.184-.186h-2.12a.185.185 0 00-.184.185v1.888c0 .102.082.185.185.185M23.763 9.89c-.065-.051-.672-.51-1.954-.51-.338.001-.676.03-1.01.087-.248-1.7-1.653-2.53-1.716-2.566l-.344-.199-.226.327c-.284.438-.49.922-.612 1.43-.23.97-.09 1.882.403 2.661-.595.332-1.55.413-1.744.42H.751a.751.751 0 00-.75.748 11.376 11.376 0 00.692 4.062c.545 1.428 1.355 2.48 2.41 3.124 1.18.723 3.1 1.137 5.275 1.137.983.003 1.963-.086 2.93-.266a12.248 12.248 0 003.823-1.389c.98-.567 1.86-1.288 2.61-2.136 1.252-1.418 1.998-2.997 2.553-4.4h.221c1.372 0 2.215-.549 2.68-1.009.309-.293.55-.65.707-1.046l.098-.288Z" /></svg>;
 }
 
-export function SelectField({ label, options, value, change }: {
-  label: string; options: { value: string; label: string }[]; value: string; change: (value: string) => void;
+type SelectOption<Choice extends string> = { value: Choice; label: string; group?: string };
+
+export function SelectField<Choice extends string>({ label, options, value, change, modalFocus, disabled }: {
+  label: string; options: SelectOption<Choice>[]; value: Choice; change: (value: Choice) => void;
+  modalFocus?: boolean; disabled?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [popup, setPopup] = useState<{ host: HTMLElement; left: number; width: number; top?: number; bottom?: number; maxHeight: number }>();
   const [active, setActive] = useState(0);
-  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const typing = useRef({ text: "", time: 0 });
   const listId = useId();
   const selected = options.findIndex((option) => option.value === value);
+  const groups = new Map<string | undefined, { option: SelectOption<Choice>; index: number }[]>();
+  options.forEach((option, index) => {
+    const group = groups.get(option.group) ?? [];
+    group.push({ option, index });
+    groups.set(option.group, group);
+  });
+
   useEffect(() => {
-    if (!open) return;
+    if (!popup) return;
     function outside(event: PointerEvent) {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!trigger.current?.contains(target) && !list.current?.contains(target)) setPopup(undefined);
     }
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  }, [open]);
+    function scroll(event: Event) {
+      // The options have their own scrollbar.
+      if (!(event.target instanceof Node) || !list.current?.contains(event.target)) setPopup(undefined);
+    }
+    const dismiss = () => setPopup(undefined);
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("scroll", scroll, true);
+    window.addEventListener("resize", dismiss);
+    window.addEventListener("blur", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("scroll", scroll, true);
+      window.removeEventListener("resize", dismiss);
+      window.removeEventListener("blur", dismiss);
+    };
+  }, [popup]);
+  useLayoutEffect(() => {
+    const box = list.current;
+    const item = document.getElementById(listId + "-" + active);
+    if (!popup || !box || !item) return;
+    const area = box.getBoundingClientRect();
+    const row = item.getBoundingClientRect();
+    if (row.top < area.top + 4) box.scrollTop += row.top - area.top - 4;
+    else if (row.bottom > area.bottom - 4) box.scrollTop += row.bottom - area.bottom + 4;
+  }, [popup, active, listId]);
+
+  function openList(index: number) {
+    const button = trigger.current;
+    if (!button || !options.length) return;
+    const rect = button.getBoundingClientRect();
+    const roomAbove = rect.top - 10;
+    const roomBelow = window.innerHeight - rect.bottom - 10;
+    const desiredHeight = Math.min(280, options.length * 32 + (groups.size - Number(groups.has(undefined))) * 25 + 10);
+    const above = roomBelow < desiredHeight && roomAbove > roomBelow;
+    const width = Math.min(Math.max(rect.width, 140), window.innerWidth - 12);
+    typing.current = { text: "", time: 0 };
+    setActive(index);
+    setPopup({
+      host: button.closest("dialog") ?? document.body, width,
+      left: Math.max(6, Math.min(rect.left, window.innerWidth - width - 6)),
+      ...(above ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
+      maxHeight: Math.min(280, Math.max(above ? roomAbove : roomBelow, 0)),
+    });
+  }
+
   function choose(index: number) {
     const option = options[index];
-    if (option) change(option.value);
-    setOpen(false);
+    if (option && option.value !== value) change(option.value);
+    setPopup(undefined);
   }
-  return <div className="select-field" ref={root} onBlur={(event) => {
-    if (!root.current?.contains(event.relatedTarget)) setOpen(false);
-  }}>
-    <button type="button" className="select-trigger" role="combobox" aria-label={label} aria-haspopup="listbox"
-      aria-expanded={open} aria-controls={open ? listId : undefined} aria-activedescendant={open ? listId + "-" + active : undefined}
-      onClick={() => { setActive(Math.max(0, selected)); setOpen(!open); }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && open) {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          event.preventDefault();
-          if (!open) { setActive(Math.max(0, selected)); setOpen(true); }
-          else setActive((index) => (index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length);
-        } else if (open && (event.key === "Enter" || event.key === " ")) {
-          event.preventDefault();
-          choose(active);
-        }
-      }}><span>{options[selected]?.label ?? options[0]?.label}</span><ChevronDown size={14} /></button>
-    {open && <div className="select-options" id={listId} role="listbox" aria-label={label}>
-      {options.map((option, index) => <div key={option.value} id={listId + "-" + index} role="option"
-        aria-selected={option.value === value} className={active === index ? "pointed" : undefined}
-        onPointerMove={() => setActive(index)} onPointerDown={(event) => event.preventDefault()} onClick={() => choose(index)}>
-        <span>{option.label}</span>{option.value === value && <Check size={13} />}
-      </div>)}
-    </div>}
+
+  function handleKey(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (!options.length || event.nativeEvent.isComposing) return;
+    const { key } = event;
+    if (key === "Tab") {
+      setPopup(undefined);
+      return;
+    }
+    if (key === "Escape" && popup) {
+      event.preventDefault();
+      event.stopPropagation();
+      setPopup(undefined);
+      return;
+    }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) {
+      event.preventDefault();
+      const edge = key === "Home" ? 0 : key === "End" ? options.length - 1 : undefined;
+      const direction = key === "ArrowDown" ? 1 : -1;
+      if (popup) setActive((index) => edge ?? (index + direction + options.length) % options.length);
+      else openList(edge ?? (selected < 0 ? (direction > 0 ? 0 : options.length - 1) : selected));
+      return;
+    }
+    if (popup && (key === "Enter" || key === " ")) {
+      event.preventDefault();
+      choose(active);
+      return;
+    }
+    if (key.length !== 1 || key === " " || event.ctrlKey || event.metaKey || event.altKey) return;
+    const now = Date.now();
+    const character = key.toLocaleLowerCase();
+    const previous = now - typing.current.time < 600 ? typing.current.text : "";
+    const prefix = previous === character ? character : previous + character;
+    const current = popup ? active : selected;
+    const ordered = [...options.keys()].map((_, offset) => (Math.max(-1, current) + 1 + offset) % options.length);
+    const match = (query: string) => ordered.find((index) => options[index].label.toLocaleLowerCase().startsWith(query));
+    const next = match(prefix) ?? match(character);
+    event.preventDefault();
+    if (next === undefined) return;
+    if (popup) setActive(next);
+    else openList(next);
+    typing.current = { text: match(prefix) === undefined ? character : prefix, time: now };
+  }
+
+  function renderOption({ option, index }: { option: SelectOption<Choice>; index: number }) {
+    return <div key={option.value} id={listId + "-" + index} role="option" aria-selected={option.value === value}
+      className={active === index ? "pointed" : undefined} onMouseDown={(event) => event.preventDefault()}
+      onClick={() => choose(index)}>
+      <span>{option.label}</span>{option.value === value && <Check size={14} aria-hidden="true" />}
+    </div>;
+  }
+  return <div className="select-field">
+    <button ref={trigger} type="button" className="select-trigger" role="combobox" aria-label={label}
+      aria-haspopup="listbox" aria-expanded={Boolean(popup)} aria-controls={popup ? listId : undefined}
+      aria-activedescendant={popup && options[active] ? listId + "-" + active : undefined}
+      data-modal-focus={modalFocus || undefined} disabled={disabled || !options.length}
+      onClick={() => popup ? setPopup(undefined) : openList(Math.max(0, selected))}
+      onKeyDown={handleKey}><span>{options[selected]?.label ?? "请选择"}</span><ChevronDown size={14} aria-hidden="true" /></button>
+    {popup && createPortal(<div className="select-options" ref={list} id={listId} role="listbox" aria-label={label}
+      style={{ left: popup.left, width: popup.width, top: popup.top, bottom: popup.bottom, maxHeight: popup.maxHeight }}>
+      {[...groups.entries()].map(([group, rows]) => group ? <div role="group" aria-label={group} key={group}>
+        <div className="select-group-label" aria-hidden="true">{group}</div>{rows.map(renderOption)}
+      </div> : rows.map(renderOption))}
+    </div>, popup.host)}
   </div>;
 }
 
@@ -185,9 +276,9 @@ export function menuKeyPosition(event: ReactKeyboardEvent<HTMLButtonElement>) {
   return { x: left, y: bottom, opener: event.currentTarget };
 }
 
-export function ActionMenu({ label, items, disabled, context, contextOnly, restoreFocus }: {
+export function ActionMenu({ label, items, disabled, context, contextOnly, restoreFocus, onDismiss }: {
   label: string; items: MenuItem[]; disabled?: boolean; context?: { x: number; y: number };
-  contextOnly?: boolean; restoreFocus?: () => void;
+  contextOnly?: boolean; restoreFocus?: () => void; onDismiss?: () => void;
 }) {
   const [at, setAt] = useState<{ x: number; y: number }>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -200,19 +291,25 @@ export function ActionMenu({ label, items, disabled, context, contextOnly, resto
   }, [context, disabled, contextOnly]);
   function close(focus = false) {
     setAt(undefined);
+    onDismiss?.();
     if (focus) {
       if (restoreFocus) restoreFocus();
       else trigger.current?.focus();
     }
   }
   useEffect(() => {
+    if (at) menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }, [at]);
+  useEffect(() => {
     if (!at) return;
-    menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    function dismiss() {
+      setAt(undefined);
+      onDismiss?.();
+    }
     function outside(event: globalThis.PointerEvent) {
       const target = event.target as Node;
-      if (!menu.current?.contains(target) && !trigger.current?.contains(target)) setAt(undefined);
+      if (!menu.current?.contains(target) && !trigger.current?.contains(target)) dismiss();
     }
-    const dismiss = () => setAt(undefined);
     document.addEventListener("pointerdown", outside);
     window.addEventListener("resize", dismiss);
     window.addEventListener("scroll", dismiss, true);
@@ -221,7 +318,7 @@ export function ActionMenu({ label, items, disabled, context, contextOnly, resto
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("scroll", dismiss, true);
     };
-  }, [at]);
+  }, [at, onDismiss]);
   const x = at ? Math.max(6, Math.min(at.x, window.innerWidth - 176)) : 0;
   const y = at ? Math.max(6, Math.min(at.y, window.innerHeight - items.length * 31 - 17)) : 0;
   return <>
