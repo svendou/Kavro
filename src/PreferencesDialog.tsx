@@ -6,6 +6,7 @@ import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcu
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
+import type { AutomaticSync } from "./automaticSync";
 import { message, request } from "./data";
 import { finishConfigWrites, initConfig } from "./settings";
 
@@ -43,9 +44,9 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, openImport, initialPage = "theme" }: {
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, initialPage = "theme" }: {
   value: Preferences; update: (next: Preferences) => void; close: () => void;
-  windowSizing: WindowSizing; openImport: () => void; initialPage?: "theme" | "sync";
+  windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; initialPage?: "theme" | "sync";
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const viewport = useRef<HTMLDivElement>(null);
@@ -301,7 +302,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         </>}
         {page === "network" && <NetworkSettings value={value.networkProxy}
           save={(networkProxy) => update({ ...value, networkProxy })} />}
-        {page === "sync" && <GitHubSync proxy={value.networkProxy} openImport={openImport} />}
+        {page === "sync" && <GitHubSync proxy={value.networkProxy} openImport={openImport} automaticSync={automaticSync} />}
         {page === "config" && <>
           <SettingSection title="软件更新">
           <div className="settings-field"><span>更新策略</span><SelectField label="更新策略" value={value.updatePolicy}

@@ -177,6 +177,7 @@ progress::-moz-progress-bar { background: var(--brand); }
 .docker-tabs button { padding: 5px 8px; display: inline-flex; gap: 5px; align-items: center; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); }
 .docker-tabs button.selected { color: var(--accent); background: var(--surface-selected); border-color: var(--border-selected); }
 .docker-body { overflow: auto; flex: 1; padding: 7px; }
+.docker:not(.compact) .docker-body > .docker-connect-empty { min-height: 100%; }
 .docker-row { display: flex; align-items: center; gap: 8px; padding: 6px; border-bottom: 1px solid var(--edge); }
 .docker-symbol { width: 29px; height: 29px; display: grid; place-items: center; flex: none; border-radius: 7px; background: var(--surface-subtle); color: var(--muted); }
 .docker-symbol.running { color: var(--good); background: color-mix(in srgb, var(--good) 14%, var(--panel)); }
@@ -621,6 +622,8 @@ progress::-moz-progress-bar { background: var(--brand); }
 .sync-card-icon { display: grid; place-items: center; width: 29px; height: 29px; color: var(--muted); border-radius: 6px; background: var(--hover); }
 .sync-card-action { justify-self: end; min-width: 0; }
 .sync-card-body { padding-top: 9px; border-top: 1px solid var(--settings-line); }
+.sync-schedule { display: grid; gap: 8px; }
+.sync-schedule h4 { margin: 0; font-size: 12px; font-weight: 650; }
 .sync-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 12px; background: var(--recess); color: var(--muted); font-size: 11px; }
 .sync-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .sync-badge.confirmed { color: var(--good); }

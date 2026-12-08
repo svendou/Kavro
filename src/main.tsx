@@ -30,6 +30,7 @@ import { Updates, useUpdates } from "./Updates";
 import { commitConfig, initConfig, updateConfig } from "./settings";
 import { localCalendarDate, rollExpiry } from "./expiry";
 import type { ExpiryRenewal } from "./expiry";
+import { useAutomaticSync } from "./automaticSync";
 import { useWindowSizing } from "./windowSizing";
 import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/fira-code";
@@ -440,6 +441,8 @@ function App() {
   const [removingHost, setRemovingHost] = useState(false);
   const [removalError, setRemovalError] = useState("");
   const [moveDialog, setMoveDialog] = useState<{ host: Host; group: string }>();
+  const automaticSync = useAutomaticSync(desktopWindow?.label === "main", preferences.networkProxy,
+    hostDialog !== undefined || Boolean(folderDialog || folderRemoval || removal || moveDialog || importOpen));
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [help, setHelp] = useState(false);
@@ -1330,7 +1333,7 @@ function App() {
       </footer>
     </Modal>}
     {settingsOpen && <PreferencesDialog initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
-      windowSizing={windowSizing} close={() => setSettingsOpen(false)} />}
+      windowSizing={windowSizing} automaticSync={automaticSync} close={() => setSettingsOpen(false)} />}
     {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
       close={() => setImportOpen(undefined)} save={(rows) => {
         const createdAt = new Date().toISOString();

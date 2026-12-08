@@ -102,7 +102,11 @@ fn allowed_key(key: &str) -> bool {
     synced_key(key)
         || matches!(
             key,
-            "kavro-sync-target" | "kavro-window-bounds" | "kavro-ssh-window-bounds"
+            "kavro-sync-target"
+                | "kavro-sync-schedule"
+                | "kavro-sync-checkpoint"
+                | "kavro-window-bounds"
+                | "kavro-ssh-window-bounds"
         )
 }
 

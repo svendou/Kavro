@@ -8,9 +8,11 @@ import { PasswordVisibility } from "./PasswordInput";
 import { portableSnapshot, readConfigRevision, replaceSnapshot, updateConfig } from "./settings";
 import type { ConfigRevision } from "./settings";
 import { decryptSnapshot, encryptSnapshot } from "./syncCrypto";
+import { beginCloudOperation, readSyncTarget, recordSyncedSnapshot, syncConnectionChanged, syncIntervals, syncTargetKey } from "./automaticSync";
+import type { AutomaticSync, RemoteBackup } from "./automaticSync";
+import { SelectField } from "./ui";
 
 type SyncRepository = { login: string; repository: string };
-type RemoteBackup = { branch: string; snapshot: { sha: string; content: string } | null };
 type DeviceCode = { device_code: string; user_code: string; interval: number; expires_in: number };
 type RequestState = {
   direction: "upload" | "download" | "local"; before: ConfigRevision;
@@ -33,15 +35,9 @@ function snapshotCounts(snapshot: Record<string, unknown>) {
   return hosts + " 台主机 · " + groups + " 个分组 · " + commands + " 条指令";
 }
 const minimumPassphraseLength = 12;
-const targetKey = "kavro-sync-target";
 const devicePage = "https://github.com/login/device";
 let sessionToken = "";
 let sessionLogin = "";
-
-function readTarget() {
-  try { return JSON.parse(localStorage.getItem(targetKey) ?? '""') as string; }
-  catch { return ""; }
-}
 
 function SecretField({ label, value, placeholder, disabled, change, compact, inputRef }: {
   label: string; value: string; placeholder: string; disabled: boolean; change: (value: string) => void; compact?: boolean; inputRef?: Ref<HTMLInputElement>;
@@ -70,8 +66,8 @@ function SyncCard({ title, description, icon, action, children }: {
   </section>;
 }
 
-export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: () => void }) {
-  const [repository, setRepository] = useState(readTarget);
+export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string; openImport: () => void; automaticSync: AutomaticSync }) {
+  const [repository, setRepository] = useState(readSyncTarget);
   const [token, setToken] = useState(sessionToken);
   const [saved, setSaved] = useState(false);
   const touched = useRef(false);
@@ -137,10 +133,11 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
       sessionLogin = target.login;
       setLoginName(target.login);
       setRepository(target.repository);
-      updateConfig({ [targetKey]: target.repository });
+      updateConfig({ [syncTargetKey]: target.repository });
       try {
         await request("github_saved_token", { save: access });
         setSaved(true);
+        window.dispatchEvent(new Event(syncConnectionChanged));
         report("私有仓库已连接。点击「加密上传」可在仓库中保存备份。");
       } catch (error) {
         report("已连接 GitHub · " + message(error), true);
@@ -170,6 +167,7 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
     }
     setDevice(undefined);
     setAccess("");
+    window.dispatchEvent(new Event(syncConnectionChanged));
     report("已断开 GitHub");
   }
 
@@ -212,6 +210,8 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
 
   async function prepare(direction: "upload" | "download", unlock = false) {
     if ((!confirmed && !unlock) || inFlight.current || !repository.trim() || !token.trim()) return;
+    const finish = beginCloudOperation();
+    if (!finish) { report("自动同步进行中，请稍后重试"); return; }
     inFlight.current = true;
     setBusy(true);
     setPrepared(undefined);
@@ -222,7 +222,7 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
       const { branch, snapshot: remote } = await request<RemoteBackup>("github_read", endpoint);
       const remoteData = remote ? await decryptSnapshot(remote.content, password) : undefined;
       if (direction === "download" && !remoteData) throw new Error("该仓库还没有 Kavro 加密备份。请在原设备完成加密上传，或选择存有备份的仓库。");
-      updateConfig({ [targetKey]: endpoint.repository });
+      updateConfig({ [syncTargetKey]: endpoint.repository });
       const before = await readConfigRevision();
       if (unlock) await confirmPassphrase();
       setPrepared({
@@ -232,7 +232,7 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
       report("");
     } catch (error) {
       report(message(error), true);
-    } finally { setBusy(false); inFlight.current = false; }
+    } finally { setBusy(false); inFlight.current = false; finish(); }
   }
 
   async function confirmPassphrase() {
@@ -241,6 +241,7 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
     setPassphraseError("");
     try {
       await request("sync_saved_passphrase", { save: rememberPassphrase ? password : "" });
+      if (rememberPassphrase) window.dispatchEvent(new Event(syncConnectionChanged));
     } catch (error) {
       setPassphraseError(message(error));
     }
@@ -261,21 +262,27 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
 
   async function apply() {
     if (!prepared || inFlight.current || (replacesHostsWithEmpty && !overwriteEmpty)) return;
+    const finish = beginCloudOperation();
+    if (!finish) { report("自动同步进行中，请稍后重试"); return; }
     inFlight.current = true;
     setBusy(true);
     try {
       if (prepared.direction !== "upload") {
         await replaceSnapshot(prepared.snapshot, prepared.before, prepared.direction === "local");
+        if (prepared.direction === "download" && prepared.branch) {
+          await recordSyncedSnapshot(prepared.before.path, repository, prepared.branch, prepared.snapshot);
+        }
         report("已恢复到本机", false, prepared.direction === "local");
       } else {
         const current = await readConfigRevision();
         if (JSON.stringify(current) !== JSON.stringify(prepared.before)) throw new Error("本机配置已变化，请重新预览后上传");
         const content = await encryptSnapshot(prepared.snapshot, password);
         await request("github_write", { repository: repository.trim(), token: token.trim(), content, sha: prepared.sha, branch: prepared.branch, proxy });
+        if (prepared.branch) await recordSyncedSnapshot(prepared.before.path, repository, prepared.branch, prepared.snapshot);
         report("已上传并校验云端备份");
       }
     } catch (error) { report(message(error), true, prepared.direction === "local"); }
-    finally { setBusy(false); inFlight.current = false; setPrepared(undefined); }
+    finally { setBusy(false); inFlight.current = false; setPrepared(undefined); finish(); }
   }
 
   async function localBackup(save: boolean, unlock = false) {
@@ -373,6 +380,23 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
           <button type="button" className="pill" disabled={busy} onClick={() => beginRecovery("download")}>恢复到本机</button>
           <button type="button" className="pill primary" disabled={busy || !enabled} onClick={() => void prepare("upload")}>加密上传</button>
         </div>}
+        {connected && <div className="sync-card-body sync-schedule">
+          <h4>自动同步</h4>
+          {([["pull", "拉取到本地"], ["push", "上传到 GitHub"]] as const).map(([direction, label]) =>
+            <div className="settings-field" key={direction}>
+              <span>{label}</span>
+              <SelectField label={label} value={String(automaticSync.schedule[direction])}
+                options={syncIntervals.map((interval) => ({ value: String(interval), label: interval === 0 ? "关闭" : "每 " + interval + " 小时" }))}
+                change={(value) => {
+                  const interval = syncIntervals.find((entry) => String(entry) === value);
+                  if (interval !== undefined) automaticSync.update(direction, interval);
+                }} />
+            </div>)}
+          <p className="sync-card-note">开启拉取后，Kavro 启动时也会检查。自动同步使用本机保存的 GitHub 凭据和加密口令。</p>
+          {automaticSync.busy ? <p className="sync-card-note" role="status">正在自动同步…</p>
+            : automaticSync.status && <p className={automaticSync.status.error ? "inline-error" : "sync-card-note"} role="status">
+              {new Date(automaticSync.status.time).toLocaleString()} · {automaticSync.status.text}</p>}
+        </div>}
         {prepared?.direction !== "local" && confirmation}
         <details className="sync-advanced sync-card-body">
           <summary>使用现有仓库或令牌</summary>
@@ -409,6 +433,6 @@ export function GitHubSync({ proxy, openImport }: { proxy: string; openImport: (
       {localStatus && feedback && <div className="sync-card-note">{feedback}</div>}
     </SyncCard>
     <SyncCard title="导入三方配置" icon={<Import size={16} />} description="迁移 OpenSSH、MobaXterm、Xshell 和 FinalShell 的 SSH 会话。"
-      action={<button type="button" className="pill" onClick={openImport}>打开导入</button>} />
+      action={<button type="button" className="pill" onClick={openImport}>导入</button>} />
   </div>;
 }

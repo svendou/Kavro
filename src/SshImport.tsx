@@ -52,16 +52,16 @@ export function SshImport({ existing, ssh, external, close, save }: {
     if (!external) void inspect();
     return () => { revision.current += 1; };
   }, [external]);
-  async function browse(directory = false) {
+  async function browse() {
     try {
-      const path = await request<string | null>("pick_local_path", { directory });
+      const path = await request<string | null>("pick_local_path", { directory: false });
       if (path) await inspect(path);
     } catch (failure) { setError(message(failure)); }
   }
   const selectedRows = (preview?.hosts ?? []).filter((row, index) => !row.needsProxy && !existingKeys.has(profileKey(host(row))) && selected.includes(index));
   return <Modal title={external ? "导入三方配置" : "导入 SSH 配置"} size="medium" dismiss={close}>
     <div className="dialog-content">
-      {external && !preview && !loading && <p>选择 MobaXterm、Xshell 或 OpenSSH 文件，也可以选择 FinalShell 的导出目录或 ZIP。</p>}
+      {external && !preview && !loading && <p>支持 OpenSSH、MobaXterm、Xshell 和 FinalShell 的配置文件。</p>}
       {loading && <p role="status" className="muted">正在读取配置…</p>}
       {error && <p role="alert" className="inline-error">{error}</p>}
       {preview && <p>{preview.source === "OpenSSH" ? "选择要从配置文件添加到资产列表的主机。"
@@ -90,7 +90,6 @@ export function SshImport({ existing, ssh, external, close, save }: {
     </div>
     <footer className="dialog-actions">
       <button type="button" className="pill" disabled={loading} onClick={() => void browse()}>{preview ? "选择其他文件" : "选择文件"}</button>
-      <button type="button" className="pill" disabled={loading} onClick={() => void browse(true)}>选择 FinalShell 目录</button>
       <span className="spacer" />
       <button type="button" className="pill" onClick={close}>取消</button>
       <button type="button" className="pill primary" disabled={loading || !selectedRows.length} onClick={() => {

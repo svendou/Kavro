@@ -281,7 +281,7 @@ export function Docker({ session, compact, compactHeader, tools, openContainer, 
       </div>
     </header>
     <div className="docker-body">
-      {!session || !data?.items.length ? <div className="inline-empty">
+      {!session || !data?.items.length ? <div className={"inline-empty" + (!session ? " docker-connect-empty" : "")}>
         {session ? <DockerIcon size={22} /> : <Server size={22} />}
         <span>{!session ? "连接 SSH 主机后自动探测 Docker" : pending ? "正在读取 Docker…" : data?.error ? "无法读取 Docker" : images ? "此主机暂无镜像" : "此主机暂无容器"}</span>
         {data?.error && session && <span className="docker-error">{data.error}</span>}

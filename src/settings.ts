@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 export const syncable = (key: string) => ["kavro-hosts", "kavro-layout", "kavro-docker-launch", "kavro-preferences"].includes(key)
   || ["kavro-host:", "kavro-group:", "kavro-command:", "kavro-command-folder:"].some((prefix) => key.startsWith(prefix));
-const allowed = (key: string) => syncable(key) || ["kavro-sync-target", "kavro-window-bounds", "kavro-ssh-window-bounds"].includes(key);
+const allowed = (key: string) => syncable(key) || ["kavro-sync-target", "kavro-sync-schedule", "kavro-sync-checkpoint", "kavro-window-bounds", "kavro-ssh-window-bounds"].includes(key);
 let persistent = false;
 let pending = Promise.resolve();
 let restorePatches: { changes: Record<string, unknown>; deleted: string[] }[] | undefined;
