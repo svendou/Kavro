@@ -17,7 +17,8 @@ export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop 
   const titleId = useId();
   useEffect(() => {
     ref.current?.showModal();
-    ref.current?.querySelector<HTMLElement>("[data-modal-focus]")?.focus();
+    Array.from(ref.current?.querySelectorAll<HTMLElement>("[data-modal-focus]") ?? [])
+      .find((element) => element.getClientRects().length > 0)?.focus();
   }, []);
   const onBackdrop = useRef(false);
   return <dialog ref={ref} className={`modal ${wide ? "wide" : size ?? ""}`} aria-labelledby={titleId}

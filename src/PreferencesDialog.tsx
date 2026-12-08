@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { AppWindow, Copy, FileCog, FolderOpen, Github, Keyboard, Network, Palette, Server, SquareTerminal } from "lucide-react";
-import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, windowPresetGroups } from "./preferences";
-import type { Preferences, Shortcut, WindowPreset } from "./preferences";
-import { IconButton, Modal, SelectField } from "./ui";
+import { AppWindow, Check, ChevronDown, Copy, FileCog, FolderOpen, Github, Keyboard, Network, Palette, Server, SquareTerminal } from "lucide-react";
+import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, windowLimits, windowPresetGroups } from "./preferences";
+import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
+import { IconButton, Modal } from "./ui";
 import { GitHubSync } from "./GitHubSync";
 import { message, request } from "./data";
 import { finishConfigWrites, initConfig } from "./settings";
@@ -12,7 +12,7 @@ import { finishConfigWrites, initConfig } from "./settings";
 const settingsCategories = [
   { label: "工作台", pages: [
     { id: "theme", label: "外观与字体", icon: Palette },
-    { id: "window", label: "窗口", icon: AppWindow },
+    { id: "window", label: "窗口与显示", icon: AppWindow },
     { id: "terminal", label: "终端", icon: SquareTerminal },
     { id: "keys", label: "快捷键", icon: Keyboard },
   ] },
@@ -36,13 +36,34 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
   </section>;
 }
 
-export function PreferencesDialog({ value, update, close, initialPage = "theme" }: {
-  value: Preferences; update: (next: Preferences) => void; close: () => void; initialPage?: "theme" | "sync";
+function SettingsSelect({ label, value, change, children }: {
+  label: string; value: string; change: (value: string) => void; children: ReactNode;
+}) {
+  return <span className="settings-select">
+    <select aria-label={label} value={value} onChange={(event) => change(event.target.value)}>{children}</select>
+    <ChevronDown size={14} aria-hidden="true" />
+  </span>;
+}
+
+function SelectField<Choice extends string>({ label, value, change, options }: {
+  label: string; value: Choice; change: (value: Choice) => void; options: { value: Choice; label: string }[];
+}) {
+  return <SettingsSelect label={label} value={value} change={(value) => change(value as Choice)}>
+    {options.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
+  </SettingsSelect>;
+}
+
+type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
+
+export function PreferencesDialog({ value, update, close, windowSizing, initialPage = "theme" }: {
+  value: Preferences; update: (next: Preferences) => void; close: () => void;
+  windowSizing: WindowSizing; initialPage?: "theme" | "sync";
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const viewport = useRef<HTMLDivElement>(null);
   useEffect(() => { if (viewport.current) viewport.current.scrollTop = 0; }, [page]);
   const [capture, setCapture] = useState<Shortcut>();
+  const [keyFeedback, setKeyFeedback] = useState<{ key: Shortcut; text: string; error?: boolean }>();
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [path, setPath] = useState("");
@@ -83,6 +104,7 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
     setPage(key);
     setCopied(false);
     setCapture(undefined);
+    setKeyFeedback(undefined);
     setError("");
   };
   const selected = settingsPages.find(({ id }) => id === page)!;
@@ -97,27 +119,44 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
             data-modal-focus={page === id || undefined} onClick={() => mountedTab(id)}><Icon size={17} aria-hidden="true" />{name}</button>)}
         </div>)}
       </nav>
+      <div className="settings-page-picker">
+        <span className="settings-select">
+          <select aria-label="设置分类" value={page} data-modal-focus onChange={(event) => mountedTab(event.target.value as SettingsPage)}>
+            {settingsCategories.map(({ label, pages }) => <optgroup key={label} label={label}>
+              {pages.map(({ id, label: name }) => <option key={id} value={id}>{name}</option>)}
+            </optgroup>)}
+          </select>
+          <ChevronDown size={14} aria-hidden="true" />
+        </span>
+      </div>
       <section className="settings-pane" aria-labelledby="settings-page-title">
-        <header className="settings-page-header"><selected.icon size={22} aria-hidden="true" /><h2 id="settings-page-title">{selected.label}</h2></header>
+        <header className="settings-page-header">
+          <span className="settings-page-icon"><selected.icon size={19} aria-hidden="true" /></span>
+          <h2 id="settings-page-title">{selected.label}</h2>
+        </header>
         <div className="settings-content" ref={viewport}>
         {page === "theme" && <>
           <SettingSection title="主题配色">
           <div className="theme-options">{Object.entries(appThemes).map(([key, theme]) => <button type="button" key={key}
             className={"theme-choice" + (value.appTheme === key ? " selected" : "")} aria-pressed={value.appTheme === key}
             onClick={() => update({ ...value, appTheme: key as Preferences["appTheme"] })}>
-            <span>{theme.name}</span><span className="palette-dots" aria-hidden="true">
-              {theme.swatches.map((color) => <i key={color} style={{ backgroundColor: color }} />)}
+            <span className="app-theme-preview" style={{ background: theme.swatches[0] }} aria-hidden="true">
+              <i style={{ background: theme.swatches[1] }}><b style={{ background: theme.swatches[2] }} /></i>
+              <i style={{ background: theme.swatches[1] }} />
             </span>
+            <span className="theme-option-label">{theme.name}{value.appTheme === key && <Check size={15} aria-hidden="true" />}</span>
           </button>)}</div>
           </SettingSection>
           <SettingSection title="终端配色">
           <div className="theme-options">{Object.entries(palettes).map(([key, palette]) => <button type="button" key={key}
             className={"theme-choice" + (value.terminalPalette === key ? " selected" : "")} aria-pressed={value.terminalPalette === key}
             onClick={() => update({ ...value, terminalPalette: key as Preferences["terminalPalette"] })}>
-            <span>{palette.name}</span><span className="palette-dots" aria-hidden="true">
-              {(["red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const)
-                .map((color) => <i key={color} style={{ backgroundColor: palette.terminal[color] }} />)}
+            <span className="terminal-theme-preview mono" aria-hidden="true"
+              style={{ background: palette.terminal.background, color: palette.terminal.foreground }}>
+              <span><b style={{ color: palette.terminal.green }}>$</b> git status</span>
+              <span style={{ color: palette.terminal.cyan }}>On branch main</span>
             </span>
+            <span className="theme-option-label">{palette.name}{value.terminalPalette === key && <Check size={15} aria-hidden="true" />}</span>
           </button>)}</div>
           </SettingSection>
           <SettingSection title="字体">
@@ -152,22 +191,11 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
                   if (number !== value.ssh[key]) update({ ...value, ssh: { ...value.ssh, [key]: number } });
                 }} />
             </label>)}
-          <label className="checkbox"><input type="checkbox" checked={value.terminal.autoReconnect}
+          <label className="settings-switch"><input type="checkbox" role="switch" checked={value.terminal.autoReconnect}
             onChange={(event) => update({ ...value, terminal: { ...value.terminal, autoReconnect: event.target.checked } })} />意外断开后自动重连</label>
           </SettingSection>
         </>}
-        {page === "window" && <SettingSection title="窗口大小">
-          <label className="settings-row">尺寸预设
-            <select className="mono" value={value.windowPreset} onChange={(event) =>
-              update({ ...value, windowPreset: event.target.value as WindowPreset })}>
-              <option value="fit">适应屏幕（默认）</option>
-              {windowPresetGroups.map(({ label, sizes }) => <optgroup key={label} label={label}>
-                {sizes.map((size) => <option key={size} value={size}>{size.replace("x", " × ")}</option>)}
-              </optgroup>)}
-            </select>
-          </label>
-          <p className="muted">打开窗口时按所在显示器的可用空间和缩放比例自动调整。手动预设会保存在本机，超出屏幕时会缩小以适应。</p>
-        </SettingSection>}
+        {page === "window" && <WindowSettings value={value} update={update} sizing={windowSizing} />}
         {page === "terminal" && <>
           <SettingSection title="终端显示">
           <div className="settings-field"><span>光标形状</span><SelectField label="光标形状" value={value.terminal.cursorStyle}
@@ -177,20 +205,20 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
             onChange={(event) => update({ ...value, terminal: { ...value.terminal, scrollback: Math.min(50000, Math.max(0, Math.floor(Number(event.target.value)))) } })} /></label>
           <div className="settings-options">
             {([["webgl", "WebGL 渲染"], ["bell", "终端提示音"], ["cursorBlink", "光标闪烁"], ["preserveClear", "清屏时保留回滚记录"]] as const).map(([key, name]) =>
-              <label key={key} className="checkbox"><input type="checkbox" checked={value.terminal[key]}
+              <label key={key} className="settings-switch"><input type="checkbox" role="switch" checked={value.terminal[key]}
                 onChange={(event) => update({ ...value, terminal: { ...value.terminal, [key]: event.target.checked } })} />{name}</label>)}
           </div>
           </SettingSection>
           <SettingSection title="输入与快捷指令">
           <div className="settings-options">
-            <label className="checkbox"><input type="checkbox" checked={value.wheelZoom}
+            <label className="settings-switch"><input type="checkbox" role="switch" checked={value.wheelZoom}
               onChange={(event) => update({ ...value, wheelZoom: event.target.checked })} />{isMac ? "⌘" : "Ctrl"} + 滚轮缩放</label>
-            <label className="checkbox"><input type="checkbox" checked={value.suggest}
+            <label className="settings-switch"><input type="checkbox" role="switch" checked={value.suggest}
               onChange={(event) => update({ ...value, suggest: event.target.checked })} />命令建议</label>
             {([["copyOnSelect", "选中后自动复制"],
               ["enhanced", "Bash 终端增强"], ["history", "使用会话历史提供建议"],
               ["ctrlV", "Ctrl+V 粘贴"], ["smartCopy", "选中时 Ctrl+C 复制"]] as const).map(([key, name]) =>
-              <label key={key} className="checkbox"><input type="checkbox" checked={value.terminal[key]}
+              <label key={key} className="settings-switch"><input type="checkbox" role="switch" checked={value.terminal[key]}
                 onChange={(event) => update({ ...value, terminal: { ...value.terminal, [key]: event.target.checked } })} />{name}</label>)}
           </div>
           <div className="settings-field"><span>单击无参数快捷指令</span><SelectField label="单击无参数快捷指令" value={value.shortcutClick}
@@ -204,9 +232,9 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
           </SettingSection>
           <SettingSection title="会话日志">
           <div className="settings-options">
-          <label className="checkbox"><input type="checkbox" checked={value.terminal.logEnabled}
+          <label className="settings-switch"><input type="checkbox" role="switch" checked={value.terminal.logEnabled}
             onChange={(event) => update({ ...value, terminal: { ...value.terminal, logEnabled: event.target.checked } })} />记录终端日志</label>
-          <label className="checkbox"><input type="checkbox" checked={value.terminal.plainLogs}
+          <label className="settings-switch"><input type="checkbox" role="switch" checked={value.terminal.plainLogs}
             onChange={(event) => update({ ...value, terminal: { ...value.terminal, plainLogs: event.target.checked } })} />记录为纯文本</label>
           </div>
           <DirectoryField label="终端日志目录" value={value.terminal.logDirectory} defaultPath={defaultLogDirectory}
@@ -218,9 +246,9 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
         {page === "sftp" && <>
           <SettingSection title="目录与文件">
           <div className="settings-options">
-            <label className="checkbox"><input type="checkbox" checked={value.sftp.follow}
+            <label className="settings-switch"><input type="checkbox" role="switch" checked={value.sftp.follow}
               onChange={(event) => update({ ...value, sftp: { ...value.sftp, follow: event.target.checked } })} />跟随 SSH 目录</label>
-            <label className="checkbox"><input type="checkbox" checked={value.sftp.hidden}
+            <label className="settings-switch"><input type="checkbox" role="switch" checked={value.sftp.hidden}
               onChange={(event) => update({ ...value, sftp: { ...value.sftp, hidden: event.target.checked } })} />显示隐藏文件</label>
           </div>
           <div className="settings-field"><span>文件列表布局</span><SelectField label="文件列表布局" value={value.sftp.layout}
@@ -249,34 +277,44 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
           {["基础", "窗口", "分屏", "标签"].map((group) => <SettingSection key={group} title={group}>
             {group === "基础" && <div className="key-row"><span>保存文件编辑</span><kbd>Ctrl / ⌘ + S</kbd></div>}
             {group === "窗口" && <div className="key-row"><span>关闭弹窗</span><kbd>Esc</kbd></div>}
-            {shortcuts.filter((shortcut) => shortcut.group === group).map(({ key, name }) => <div key={key} className="key-row"><span>{name}</span>
+            {shortcuts.filter((shortcut) => shortcut.group === group).map(({ key, name }) => <div key={key} className="key-row">
+            <span>{name}{keyFeedback?.key === key && <small className={keyFeedback.error ? "inline-error" : "key-saved"}
+              role={keyFeedback.error ? "alert" : "status"}>{keyFeedback.text}</small>}</span>
             <button type="button" className={capture === key ? "pill key-binding recording" : "pill key-binding"} aria-label={name + "快捷键"}
-              onClick={() => { setCapture(key); setError(""); }} onBlur={() => setCapture(undefined)}
+              onClick={() => { setCapture(key); setKeyFeedback(undefined); }} onBlur={() => setCapture(undefined)}
               onKeyDown={(event) => {
-                if (capture !== key || event.key === "Tab") return;
+                if (capture !== key || event.key === "Tab" || event.nativeEvent.isComposing) return;
                 event.preventDefault();
                 event.stopPropagation();
-                if (event.key === "Escape") { setCapture(undefined); return; }
+                if (event.key === "Escape") { setCapture(undefined); setKeyFeedback(undefined); return; }
                 const chord = keyChord(event.nativeEvent);
-                if (!chord) return;
+                if (!chord) {
+                  if (!["Control", "Alt", "Shift", "Meta", "AltGraph"].includes(event.key)) {
+                    setKeyFeedback({ key, text: "请按下组合键或功能键", error: true });
+                  }
+                  return;
+                }
                 if (Object.entries(value.hotkeys).some(([other, bind]) => other !== key && bind === chord)
-                  || ["Ctrl+,", "Meta+,"].includes(chord)
+                  || ["Ctrl+,", "Meta+,", "Shift+F10"].includes(chord)
                   || (isMac ? /^Meta\+[1-9]$/ : /^Alt\+[1-9]$/).test(chord)
                   || (isMac ? ["Meta+=", "Shift+Meta+=", "Meta+-", "Meta+0"] : ["Ctrl+=", "Ctrl+-", "Ctrl+0"]).includes(chord)
                   || ["Ctrl+Shift+C", "Ctrl+Shift+V", "Meta+C", "Meta+V", "Ctrl+C"].includes(chord)
                   || (value.terminal.ctrlV && chord === "Ctrl+V")) {
-                  setError("该按键已被使用");
+                  setKeyFeedback({ key, text: "该组合键已被使用", error: true });
                   return;
                 }
                 update({ ...value, hotkeys: { ...value.hotkeys, [key]: chord } });
+                setKeyFeedback({ key, text: "已保存" });
                 setCapture(undefined);
               }}>{capture === key ? "按下组合键" : <kbd>{shortcutLabel(value.hotkeys[key])}</kbd>}</button>
           </div>)}
             {group === "标签" && <div className="key-row"><span>切换到指定标签</span><kbd>{isMac ? "⌘" : "Alt"} + 1–9</kbd></div>}
           </SettingSection>)}
           <p className="muted">终端复制 / 粘贴 · Ctrl+Shift+C / Ctrl+Shift+V（macOS 使用 ⌘C / ⌘V）</p>
-          {error && <p className="inline-error" role="alert">{error}</p>}
-          <button type="button" className="pill" onClick={() => update({ ...value, hotkeys: defaults.hotkeys })}>恢复默认快捷键</button>
+          <button type="button" className="pill" onClick={() => {
+            setKeyFeedback(undefined);
+            update({ ...value, hotkeys: defaults.hotkeys });
+          }}>恢复默认快捷键</button>
         </>}
         {page === "network" && <NetworkSettings value={value.networkProxy}
           save={(networkProxy) => update({ ...value, networkProxy })} />}
@@ -312,6 +350,78 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
       </section>
     </div>
   </Modal>;
+}
+
+const windowModes: { mode: WindowMode; label: string; description: string }[] = [
+  { mode: "fit", label: "智能适应屏幕", description: "按当前显示器的可用空间和系统缩放调整窗口。" },
+  { mode: "remember", label: "记住上次大小", description: "下次打开时恢复上次调整的尺寸和位置。" },
+  { mode: "fixed", label: "指定固定尺寸", description: "每次打开时应用预设或自定义宽高。" },
+];
+
+function WindowSettings({ value, update, sizing }: {
+  value: Preferences; update: (next: Preferences) => void; sizing: WindowSizing;
+}) {
+  const modeId = useId();
+  const { minWidth, minHeight, maxWidth, maxHeight } = windowLimits;
+  const [sizeSaved, setSizeSaved] = useState(false);
+  function saveSize(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const width = Number(data.get("width"));
+    const height = Number(data.get("height"));
+    if (!Number.isInteger(width) || !Number.isInteger(height)
+      || width < minWidth || width > maxWidth || height < minHeight || height > maxHeight) return;
+    update({ ...value, windowCustomSize: { width, height } });
+    setSizeSaved(true);
+  }
+
+  return <>
+    <SettingSection title="启动尺寸策略">
+      <div className="window-strategies" role="radiogroup" aria-label="启动尺寸策略">
+        {windowModes.map(({ mode, label, description }) => <label className="window-strategy" key={mode}>
+          <input type="radio" name={modeId} checked={value.windowMode === mode}
+            aria-label={label} onChange={() => update({ ...value, windowMode: mode })} />
+          <strong>{label}{value.windowMode === mode && <Check size={15} aria-hidden="true" />}</strong>
+          <span>{description}</span>
+        </label>)}
+      </div>
+      {value.windowMode === "remember" && <div className="window-record">
+        <div><span>已记录尺寸</span> <strong className="mono" aria-live="polite">{sizing.bounds
+          ? sizing.bounds.width + " × " + sizing.bounds.height : "暂无记录"}</strong></div>
+        <button type="button" className="pill" disabled={!sizing.bounds} onClick={sizing.resetBounds}>重置记录</button>
+      </div>}
+      {value.windowMode === "fixed" && <>
+        <label className="settings-row">尺寸预设
+          <SettingsSelect label="尺寸预设" value={value.windowPreset} change={(preset) => {
+            setSizeSaved(false);
+            update({ ...value, windowPreset: preset as WindowPreset });
+          }}>
+            {windowPresetGroups.map(({ label, sizes }) => <optgroup key={label} label={label}>
+              {sizes.map((size) => <option key={size} value={size}>{size.replace("x", " × ")}</option>)}
+            </optgroup>)}
+            <option value="custom">自定义尺寸</option>
+          </SettingsSelect>
+        </label>
+        {value.windowPreset === "custom" && <form className="window-custom-size"
+          key={value.windowCustomSize.width + "x" + value.windowCustomSize.height} onSubmit={saveSize} onChange={() => setSizeSaved(false)}>
+          <label>宽度<input className="mono" name="width" type="number" min={minWidth} max={maxWidth}
+            defaultValue={value.windowCustomSize.width} required /></label>
+          <label>高度<input className="mono" name="height" type="number" min={minHeight} max={maxHeight}
+            defaultValue={value.windowCustomSize.height} required /></label>
+          <button type="submit" className="pill primary">应用尺寸</button>
+          {sizeSaved && <p className="settings-success" role="status">自定义尺寸已保存</p>}
+        </form>}
+      </>}
+      {value.windowMode !== "fit" && <p className="muted">窗口超出当前屏幕可用范围时会自动缩小并移回可见区域。</p>}
+    </SettingSection>
+    <SettingSection title="手动调整">
+      <label className="window-resize-option">
+        <span><strong>调整窗口后记住大小</strong><small>在智能适应模式下，手动拖动窗口边缘调整尺寸后自动切换到「记住上次大小」。</small></span>
+        <input type="checkbox" role="switch" checked={value.rememberOnResize} aria-label="调整窗口后记住大小"
+          onChange={(event) => update({ ...value, rememberOnResize: event.target.checked })} />
+      </label>
+    </SettingSection>
+  </>;
 }
 
 function NetworkSettings({ value, save }: { value: string; save: (proxy: string) => void }) {

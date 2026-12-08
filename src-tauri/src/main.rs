@@ -146,10 +146,55 @@ enum TerminalEvent {
     Warning { message: String },
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct WindowPosition {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct WindowBounds {
+    width: u32,
+    height: u32,
+    position: Option<WindowPosition>,
+}
+
 #[tauri::command]
-async fn apply_window_preset(window: WebviewWindow, preset: String) -> Reply<()> {
+async fn window_bounds(window: WebviewWindow) -> Reply<Option<WindowBounds>> {
+    if window.is_fullscreen().map_err(|error| error.to_string())?
+        || window.is_maximized().map_err(|error| error.to_string())?
+        || window.is_minimized().map_err(|error| error.to_string())?
+    {
+        return Ok(None);
+    }
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let size = window
+        .inner_size()
+        .map_err(|error| error.to_string())?
+        .to_logical::<u32>(scale);
+    Ok(Some(WindowBounds {
+        width: size.width,
+        height: size.height,
+        position: window.outer_position().ok().map(|position| WindowPosition {
+            x: position.x,
+            y: position.y,
+        }),
+    }))
+}
+
+#[tauri::command]
+async fn apply_window_preset(
+    window: WebviewWindow,
+    preset: String,
+    bounds: Option<WindowBounds>,
+) -> Reply<()> {
     let minimum = tauri::LogicalSize::<f64>::new(820.0, 570.0);
-    let requested = if preset == "fit" || preset.is_empty() {
+    let requested = if let Some(bounds) = bounds {
+        Some(tauri::LogicalSize::new(
+            f64::from(bounds.width.clamp(1, 16384)),
+            f64::from(bounds.height.clamp(1, 16384)),
+        ))
+    } else if preset == "fit" || preset.is_empty() {
         None
     } else {
         let (width, height) = preset.split_once('x').ok_or("无效的窗口尺寸")?;
@@ -166,10 +211,23 @@ async fn apply_window_preset(window: WebviewWindow, preset: String) -> Reply<()>
     if window.is_maximized().map_err(|error| error.to_string())? {
         window.unmaximize().map_err(|error| error.to_string())?;
     }
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
+    let position = bounds.and_then(|bounds| bounds.position);
+    let saved_monitor = position.and_then(|position| {
+        window
+            .available_monitors()
+            .ok()?
+            .into_iter()
+            .find(|monitor| {
+                let origin = monitor.position();
+                let size = monitor.size();
+                let x = i64::from(position.x) - i64::from(origin.x);
+                let y = i64::from(position.y) - i64::from(origin.y);
+                (0..i64::from(size.width)).contains(&x) && (0..i64::from(size.height)).contains(&y)
+            })
+    });
+    let restore_position = saved_monitor.is_some();
+    let monitor = saved_monitor
+        .or_else(|| window.current_monitor().ok().flatten())
         .or_else(|| window.primary_monitor().ok().flatten());
     if let Some(monitor) = monitor {
         let decorations = window.outer_size().ok().zip(window.inner_size().ok());
@@ -179,26 +237,46 @@ async fn apply_window_preset(window: WebviewWindow, preset: String) -> Reply<()>
                 outer.height.saturating_sub(inner.height),
             )
         });
-        let area = monitor.work_area().size;
+        let work = monitor.work_area();
         let available = tauri::PhysicalSize::new(
-            area.width.saturating_sub(frame_width).max(1),
-            area.height.saturating_sub(frame_height).max(1),
+            work.size.width.saturating_sub(frame_width).max(1),
+            work.size.height.saturating_sub(frame_height).max(1),
         );
         let scale = monitor.scale_factor();
         let logical_area = available.to_logical::<f64>(scale);
-        window
-            .set_min_size(Some(tauri::LogicalSize::new(
-                minimum.width.min(logical_area.width),
-                minimum.height.min(logical_area.height),
-            )))
-            .map_err(|error| error.to_string())?;
+        let min = tauri::LogicalSize::new(
+            minimum.width.min(logical_area.width),
+            minimum.height.min(logical_area.height),
+        );
+        let min_physical = min.to_physical::<u32>(scale);
         let size = requested.map_or(available, |size| {
             let size = size.to_physical::<u32>(scale);
             tauri::PhysicalSize::new(
-                size.width.min(available.width),
-                size.height.min(available.height),
+                size.width
+                    .clamp(min_physical.width.min(available.width), available.width),
+                size.height
+                    .clamp(min_physical.height.min(available.height), available.height),
             )
         });
+        if let Some(position) = position.filter(|_| restore_position) {
+            let x = position.x.clamp(
+                work.position.x,
+                work.position
+                    .x
+                    .saturating_add((available.width - size.width) as i32),
+            );
+            let y = position.y.clamp(
+                work.position.y,
+                work.position
+                    .y
+                    .saturating_add((available.height - size.height) as i32),
+            );
+            // Some Wayland compositors choose the window position themselves.
+            let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+        window
+            .set_min_size(Some(min))
+            .map_err(|error| error.to_string())?;
         window.set_size(size).map_err(|error| error.to_string())?;
     } else {
         let size = requested.unwrap_or_else(|| {
@@ -213,8 +291,9 @@ async fn apply_window_preset(window: WebviewWindow, preset: String) -> Reply<()>
             .map_err(|error| error.to_string())?;
         window.set_size(size).map_err(|error| error.to_string())?;
     }
-    // Some Wayland compositors choose the window position themselves.
-    let _ = window.center();
+    if !restore_position {
+        let _ = window.center();
+    }
     Ok(())
 }
 
@@ -233,6 +312,7 @@ async fn open_host_window(
         .initialization_script(format!("window.kavroInitialHost = '{profile}';"))
         .inner_size(1280.0, 800.0)
         .min_inner_size(820.0, 570.0)
+        .browser_accelerator_keys(false)
         .center()
         .decorations(!cfg!(target_os = "windows"));
     #[cfg(target_os = "windows")]
@@ -263,7 +343,8 @@ async fn update_mac_shortcuts(window: WebviewWindow, shortcuts: [String; 4]) -> 
             item.set_accelerator(None::<&str>).map_err(|error| error.to_string())?;
         }
         for (item, shortcut) in menu.0.iter().zip(shortcuts) {
-            item.set_accelerator(Some(shortcut)).map_err(|error| error.to_string())?;
+            item.set_accelerator(Some(shortcut.replace("Meta+", "Cmd+")))
+                .map_err(|error| error.to_string())?;
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -843,6 +924,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_host_window,
             apply_window_preset,
+            window_bounds,
             update_mac_shortcuts,
             settings::load_config,
             settings::patch_config,

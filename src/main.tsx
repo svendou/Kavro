@@ -21,10 +21,11 @@ import { QuickCommands } from "./QuickCommands";
 import { SshImport } from "./SshImport";
 import { AssetsOverview } from "./AssetsOverview";
 import { PreferencesDialog } from "./PreferencesDialog";
-import { clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalControlKey } from "./preferences";
+import { clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences } from "./preferences";
 import type { Preferences } from "./preferences";
 import { Updates, useUpdates } from "./Updates";
 import { commitConfig, initConfig, updateConfig } from "./settings";
+import { useWindowSizing } from "./windowSizing";
 import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/fira-code";
 import "@fontsource/ibm-plex-mono/latin-400.css";
@@ -284,19 +285,28 @@ function CredentialPrompt({ prompt, done }: { prompt: Extract<Prompt, { kind: "c
   </Modal>;
 }
 
-function BroadcastDialog({ host, panes, dismiss, send }: {
-  host: string;
-  panes: Array<{ id: string; name: string; path?: string; online: boolean }>;
+type BroadcastTarget = { id: string; name: string; path?: string; online: boolean; current: boolean };
+
+function BroadcastDialog({ panes, dismiss, send }: {
+  panes: BroadcastTarget[];
   dismiss: () => void;
   send: (paneIds: string[], text: string, execute: boolean) => void;
 }) {
-  const [selected, setSelected] = useState(() => new Set(panes.filter((pane) => pane.online).map((pane) => pane.id)));
+  const [selected, setSelected] = useState(() => new Set(panes.filter((pane) => pane.online && pane.current).map((pane) => pane.id)));
   const [command, setCommand] = useState("");
-  const targets = panes.filter((pane) => pane.online && selected.has(pane.id));
+  const online = panes.filter((pane) => pane.online);
+  const targets = online.filter((pane) => selected.has(pane.id));
   const valid = Boolean(command.trim()) && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(command);
-  return <Modal title="分屏广播" dismiss={dismiss}>
+  const canSend = valid && targets.length >= 2;
+  return <Modal title="终端广播" dismiss={dismiss}>
     <div className="dialog-content broadcast-dialog">
-      <fieldset className="broadcast-targets"><legend>接收分屏 · {host}</legend>
+      {panes.length > 0 && <fieldset className="broadcast-targets">
+        <legend>接收终端</legend>
+        {online.length > 1 && <label className="broadcast-all">
+          <input type="checkbox" checked={targets.length === online.length} onChange={(event) =>
+            setSelected(new Set(event.target.checked ? online.map((pane) => pane.id) : []))} />
+          <span>全选在线终端</span>
+        </label>}
         {panes.map((pane) => <label key={pane.id}>
           <input type="checkbox" checked={selected.has(pane.id) && pane.online} disabled={!pane.online}
             onChange={(event) => {
@@ -304,22 +314,24 @@ function BroadcastDialog({ host, panes, dismiss, send }: {
               if (event.target.checked) next.add(pane.id); else next.delete(pane.id);
               setSelected(next);
             }} />
-          <span>{pane.name}</span>
+          <span title={pane.name}>{pane.name}</span>
           <small className="mono" title={pane.path}>{pane.online ? pane.path ?? "" : "未连接"}</small>
         </label>)}
-      </fieldset>
-      <label>命令<input type="text" className="mono" maxLength={4096} data-modal-focus value={command}
-        onChange={(event) => setCommand(event.target.value)} autoComplete="off" spellCheck={false} /></label>
-      <p className="muted">命令插入各分屏的光标位置。选择执行时会同时发送回车。</p>
-      {targets.length < 2 && <p className="muted">请选择至少两个在线分屏。</p>}
-      {!valid && command.trim() && <p className="inline-error" role="alert">请输入单行命令。</p>}
+      </fieldset>}
+      {online.length < 2 ? <p className="muted">再连接一个 SSH 标签或在当前终端分屏，即可广播。</p> : <>
+        <label>命令<input type="text" className="mono" maxLength={4096} data-modal-focus value={command}
+          onChange={(event) => setCommand(event.target.value)} autoComplete="off" spellCheck={false} /></label>
+        {targets.length < 2 ? <p className="muted">请选择至少两个在线终端。</p>
+          : <p className="muted">命令会插入各终端的光标位置。选择执行时也会发送回车。</p>}
+        {!valid && command.trim() && <p className="inline-error" role="alert">请输入单行命令。</p>}
+      </>}
     </div>
     <footer className="dialog-actions">
-      <button type="button" className="pill" onClick={dismiss}>取消</button>
-      <button type="button" className="pill" disabled={!valid || targets.length < 2}
+      <button type="button" className="pill" onClick={dismiss}>关闭</button>
+      <button type="button" className="pill" disabled={!canSend}
         onClick={() => send(targets.map((pane) => pane.id), command, false)}>仅填入</button>
-      <button type="button" className="pill primary" disabled={!valid || targets.length < 2}
-        onClick={() => send(targets.map((pane) => pane.id), command, true)}>发送到 {targets.length} 个分屏并执行</button>
+      <button type="button" className="pill primary" disabled={!canSend}
+        onClick={() => send(targets.map((pane) => pane.id), command, true)}>发送并执行{targets.length >= 2 ? "（" + targets.length + "）" : ""}</button>
     </footer>
   </Modal>;
 }
@@ -390,12 +402,6 @@ function App() {
   const showLeftPane = workspaceView === "commands" || showAssets;
   const home = !tabs.length && page === "terminal" && dock === "collapsed";
   const [preferences, setPreferences] = useState(readPreferences);
-  useEffect(() => {
-    if (!desktopWindow) return;
-    void request("apply_window_preset", { preset: preferences.windowPreset }).catch((error) => {
-      window.dispatchEvent(new CustomEvent("kavro-config-error", { detail: message(error) }));
-    });
-  }, [preferences.windowPreset]);
   const [settingsOpen, setSettingsOpen] = useState<false | "theme" | "sync">(false);
   const [logs, setLogs] = useState<LogTarget>();
   const [output, setOutput] = useState<{ title: string; content: string }>();
@@ -405,12 +411,14 @@ function App() {
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [help, setHelp] = useState(false);
   const tab = tabs.find((tab) => tab.id === active);
-  const broadcastPanes = tab && !tab.container ? orderedPanes(tab) : [];
-  const broadcastReady = broadcastPanes.filter((pane) => online[pane.id]).length >= 2;
-  useEffect(() => {
-    setBroadcastOpen(false);
-    setBroadcast(undefined);
-  }, [active, page]);
+  const broadcastPanes = broadcastOpen ? tabs.flatMap((entry, tabIndex) => entry.container ? [] :
+    orderedPanes(entry).map((pane, index): BroadcastTarget => ({
+      id: pane.id,
+      name: (tabIndex + 1) + ". " + entry.name + (entry.panes.length > 1 ? " · 分屏 " + (index + 1) : ""),
+      path: paths[pane.id],
+      online: online[pane.id] === true && !pane.waitingForSource,
+      current: entry.id === active,
+    }))) : [];
   const tabGroup = hosts.find((host) => host.id === tab?.host.id)?.group;
   const session = tab?.host && online[tab.focusedPaneId] ? tab.focusedPaneId : null;
   const dockerHosts = tabs.filter((entry) => !entry.container && entry.panes.some((pane) => online[pane.id]));
@@ -470,6 +478,9 @@ function App() {
     window.addEventListener("kavro-config-error", configError);
     return () => { clearTimeout(noticeTimer.current); window.removeEventListener("kavro-config-error", configError); };
   }, [notify]);
+  const windowSizing = useWindowSizing(desktopWindow, preferences, () => {
+    updatePreferences({ ...readPreferences(), windowMode: "remember" });
+  }, notify);
   const updates = useUpdates(desktopWindow?.label === "main", preferences.updatePolicy, preferences.networkProxy);
   const prompts = useRef<Prompt[]>([]);
   const enqueue = useCallback((item: Prompt) => {
@@ -815,7 +826,6 @@ function App() {
   useEffect(() => {
     function hotkey(event: KeyboardEvent) {
       if (event.isComposing || document.querySelector("dialog[open]")) return;
-      if (event.target instanceof Element && event.target.closest(".terminal-canvas") && terminalControlKey(event)) return;
       const chord = keyChord(event);
       if (!chord) return;
       const zoomModifier = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
@@ -1022,9 +1032,8 @@ function App() {
                 <div className="breadcrumb">{tabGroup && tabGroup !== rootGroup && <><span>{tabGroup}</span><ChevronRight size={13} /></>}<strong>{tab?.name ?? "终端"}</strong>
                   {session && paths[session] && <><ChevronRight size={13} /><span className="mono">{paths[session]}</span></>}</div>
                 <div className="panel-actions">
-                  <IconButton label={broadcastReady ? "广播命令到分屏" : "广播需要两个在线 SSH 分屏"}
-                    disabled={!broadcastReady} onClick={() => setBroadcastOpen(true)}><Radio size={16} /></IconButton>
                   <IconButton label="查找终端内容" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() }); }}><Search size={15} /></IconButton>
+                  <IconButton label="广播到 SSH 终端" onClick={() => setBroadcastOpen(true)}><Radio size={16} /></IconButton>
                   <IconButton label="清空终端显示" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "clear", sequence: id() }); }}><Brush size={15} /></IconButton>
                   <IconButton label="左右分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("row")}><SplitSquareHorizontal size={16} /></IconButton>
                   <IconButton label="上下分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("column")}><SplitSquareVertical size={16} /></IconButton>
@@ -1086,8 +1095,7 @@ function App() {
         </section>
       </Telemetry>}
     </div>
-    {broadcastOpen && tab && !tab.container && <BroadcastDialog key={tab.id} host={tab.name}
-      panes={broadcastPanes.map((pane, index) => ({ id: pane.id, name: "分屏 " + (index + 1), path: paths[pane.id], online: online[pane.id] === true }))}
+    {broadcastOpen && <BroadcastDialog panes={broadcastPanes}
       dismiss={() => setBroadcastOpen(false)} send={(paneIds, text, execute) => {
         setBroadcast({ paneIds, text, execute });
         setBroadcastOpen(false);
@@ -1140,7 +1148,8 @@ function App() {
           onClick={() => void removeFolder()}>{folderRemovalPending ? "正在删除…" : folderMemberCount && folderRemoval.mode === "move" ? "删除文件夹并移动" : "确认删除"}</button>
       </footer>
     </Modal>}
-    {settingsOpen && <PreferencesDialog initialPage={settingsOpen} value={preferences} update={updatePreferences} close={() => setSettingsOpen(false)} />}
+    {settingsOpen && <PreferencesDialog initialPage={settingsOpen} value={preferences} update={updatePreferences}
+      windowSizing={windowSizing} close={() => setSettingsOpen(false)} />}
     {logs && <DockerLogs target={logs} close={() => setLogs(undefined)} />}
     {removal && <Modal title="移除 SSH 主机" dismiss={() => setRemoval(undefined)}>
       <div className="dialog-content"><p>移除「{removal.name}」的连接配置和已保存的凭据？</p></div>

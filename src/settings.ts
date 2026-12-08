@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 export const syncable = (key: string) => ["kavro-hosts", "kavro-layout", "kavro-docker-launch", "kavro-preferences"].includes(key)
   || ["kavro-host:", "kavro-group:", "kavro-command:", "kavro-command-folder:"].some((prefix) => key.startsWith(prefix));
-const allowed = (key: string) => syncable(key) || key === "kavro-sync-target";
+const allowed = (key: string) => syncable(key) || ["kavro-sync-target", "kavro-window-bounds", "kavro-ssh-window-bounds"].includes(key);
 let persistent = false;
 let pending = Promise.resolve();
 
@@ -64,7 +64,10 @@ export function portableSnapshot(snapshot: Record<string, unknown>) {
     const value = JSON.parse(JSON.stringify(preferences));
     delete value.hotkeys;
     delete value.hotkeyPlatform;
+    delete value.windowMode;
     delete value.windowPreset;
+    delete value.windowCustomSize;
+    delete value.rememberOnResize;
     delete value.networkProxy;
     if (value.terminal) {
       delete value.terminal.logDirectory;
@@ -91,7 +94,10 @@ export function withDevicePreferences(snapshot: Record<string, unknown>, previou
   const portable = portableSnapshot(snapshot);
   type LocalPreferences = {
     hotkeys?: unknown;
+    windowMode?: unknown;
     windowPreset?: unknown;
+    windowCustomSize?: unknown;
+    rememberOnResize?: unknown;
     networkProxy?: unknown;
     hotkeyPlatform?: unknown;
     terminal?: { logDirectory?: string; logEnabled?: boolean; middleClick?: string };
@@ -103,7 +109,10 @@ export function withDevicePreferences(snapshot: Record<string, unknown>, previou
     portable["kavro-preferences"] = {
       ...incoming,
       hotkeys: active.hotkeys,
+      windowMode: active.windowMode,
       windowPreset: active.windowPreset,
+      windowCustomSize: active.windowCustomSize,
+      rememberOnResize: active.rememberOnResize,
       networkProxy: active.networkProxy,
       hotkeyPlatform: active.hotkeyPlatform,
       terminal: { ...incoming?.terminal, logDirectory: active.terminal?.logDirectory,

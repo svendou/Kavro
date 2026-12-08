@@ -93,7 +93,11 @@ fn synced_key(key: &str) -> bool {
 }
 
 fn allowed_key(key: &str) -> bool {
-    synced_key(key) || key == "kavro-sync-target"
+    synced_key(key)
+        || matches!(
+            key,
+            "kavro-sync-target" | "kavro-window-bounds" | "kavro-ssh-window-bounds"
+        )
 }
 
 #[tauri::command]

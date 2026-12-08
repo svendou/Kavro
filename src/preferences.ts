@@ -17,7 +17,12 @@ export const windowPresetGroups = [
   { label: "超宽屏", sizes: ["2560x1080", "3440x1440", "3840x1600", "5120x1440", "5120x2160", "7680x2160"] },
   { label: "竖屏", sizes: ["1080x1920", "1200x1920", "1440x2560", "1600x2560", "2160x3840"] },
 ] as const;
-export type WindowPreset = "fit" | typeof windowPresetGroups[number]["sizes"][number];
+export type WindowPreset = "custom" | typeof windowPresetGroups[number]["sizes"][number];
+export type WindowMode = "fit" | "remember" | "fixed";
+export type WindowSize = { width: number; height: number };
+export type WindowBounds = WindowSize & { position?: { x: number; y: number } | null };
+
+export const windowLimits = { minWidth: 820, minHeight: 570, maxWidth: 7680, maxHeight: 4320 };
 
 export function normalizeProxy(value: string) {
   const text = value.trim();
@@ -124,10 +129,6 @@ export function defaultHotkey(key: Shortcut, legacy: string, mac = isMac) {
   return mac ? legacy.replace(/^Ctrl\+Shift\+/, "Shift+Meta+").replace(/^Ctrl\+/, "Meta+") : legacy;
 }
 
-export function terminalControlKey(event: KeyboardEvent) {
-  return event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && /^[a-z]$/i.test(event.key);
-}
-
 export function shortcutLabel(chord: string) {
   if (!isMac) return chord;
   const symbols: Record<string, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Meta: "⌘" };
@@ -140,7 +141,10 @@ export type Preferences = {
   terminalFont: keyof typeof terminalFonts;
   uiFont: "jetbrains" | "system";
   size: number;
+  windowMode: WindowMode;
   windowPreset: WindowPreset;
+  windowCustomSize: WindowSize;
+  rememberOnResize: boolean;
   networkProxy: string;
   shortcutClick: "paste" | "execute";
   hotkeyPlatform: "macos" | "other";
@@ -154,7 +158,8 @@ export type Preferences = {
 };
 export const defaults: Preferences = {
   appTheme: "dark", terminalPalette: "monokai", terminalFont: "jetbrains", uiFont: "system", size: 13,
-  shortcutClick: "paste", windowPreset: "fit", networkProxy: "",
+  shortcutClick: "paste", windowMode: "fit", windowPreset: "1920x1080", networkProxy: "",
+  windowCustomSize: { width: 1440, height: 900 }, rememberOnResize: true,
   hotkeyPlatform: isMac ? "macos" : "other",
   updatePolicy: "download", wheelZoom: true, suggest: true,
   hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, defaultHotkey(key, chord)])) as Preferences["hotkeys"],
@@ -174,6 +179,8 @@ export function readPreferences(): Preferences {
     const value = JSON.parse(localStorage.getItem(preferenceKey) ?? "null") as (Partial<Preferences> & { theme?: keyof typeof palettes }) | null;
     if (!value) return defaults;
     const terminalPalette = value.terminalPalette ?? value.theme;
+    const savedPreset = windowPresetGroups.flatMap(({ sizes }) => [...sizes]).find((preset) => preset === value.windowPreset);
+    const { minWidth, minHeight, maxWidth, maxHeight } = windowLimits;
     let networkProxy = "";
     try { if (typeof value.networkProxy === "string") networkProxy = normalizeProxy(value.networkProxy); }
     catch { /* An invalid stored address uses the default connection. */ }
@@ -184,7 +191,14 @@ export function readPreferences(): Preferences {
       uiFont: value.uiFont === "jetbrains" ? "jetbrains" : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
       shortcutClick: value.shortcutClick === "execute" ? "execute" : defaults.shortcutClick,
-      windowPreset: windowPresetGroups.flatMap(({ sizes }) => [...sizes]).find((preset) => preset === value.windowPreset) ?? defaults.windowPreset,
+      windowMode: value.windowMode === "remember" || value.windowMode === "fixed" || value.windowMode === "fit"
+        ? value.windowMode : savedPreset ? "fixed" : defaults.windowMode,
+      windowPreset: value.windowPreset === "custom" ? "custom" : savedPreset ?? defaults.windowPreset,
+      windowCustomSize: {
+        width: Math.max(minWidth, bounded(value.windowCustomSize?.width, defaults.windowCustomSize.width, maxWidth)),
+        height: Math.max(minHeight, bounded(value.windowCustomSize?.height, defaults.windowCustomSize.height, maxHeight)),
+      },
+      rememberOnResize: value.rememberOnResize !== false,
       networkProxy,
       hotkeyPlatform: defaults.hotkeyPlatform,
       updatePolicy: value.updatePolicy === "notify" || value.updatePolicy === "off" ? value.updatePolicy : defaults.updatePolicy,
@@ -217,8 +231,11 @@ export function keyChord(event: KeyboardEvent) {
     Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]",
     Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/",
   };
-  const key = punctuation[event.code] ?? event.key.toUpperCase();
-  if (!Object.values(punctuation).includes(key) && !/^(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|ARROW(?:LEFT|RIGHT|UP|DOWN)|HOME|END)$/.test(key)) return "";
-  if (!event.ctrlKey && !event.altKey && !event.metaKey && !key.startsWith("F")) return "";
-  return [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Meta", key.length === 1 ? key : event.key].filter(Boolean).join("+");
+  if (event.isComposing || event.getModifierState("AltGraph")) return "";
+  const supported = /^(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|ARROW(?:LEFT|RIGHT|UP|DOWN)|HOME|END)$/;
+  const character = event.key.toUpperCase();
+  const key = punctuation[event.code] ?? (supported.test(character) ? character : /^(?:Key|Digit)([A-Z0-9])$/.exec(event.code)?.[1]);
+  if (!key || (!event.ctrlKey && !event.altKey && !event.metaKey && !/^F\d+$/.test(key))) return "";
+  return [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Meta",
+    key.length === 1 ? key : event.key].filter(Boolean).join("+");
 }
