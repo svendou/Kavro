@@ -148,7 +148,7 @@ enum TerminalEvent {
 
 #[tauri::command]
 async fn apply_window_preset(window: WebviewWindow, preset: String) -> Reply<()> {
-    let minimum = tauri::LogicalSize::new(820.0, 570.0);
+    let minimum = tauri::LogicalSize::<f64>::new(820.0, 570.0);
     let requested = if preset == "fit" || preset.is_empty() {
         None
     } else {
