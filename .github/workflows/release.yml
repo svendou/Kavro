@@ -48,6 +48,11 @@ jobs:
             rust_targets: x86_64-unknown-linux-gnu
             target: x86_64-unknown-linux-gnu
             bundles: deb,rpm,appimage
+          - name: linux-arm64
+            os: ubuntu-22.04-arm
+            rust_targets: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-gnu
+            bundles: deb,rpm,appimage
     runs-on: ${{ matrix.os }}
     env:
       APPIMAGE_EXTRACT_AND_RUN: '1'
@@ -112,11 +117,13 @@ jobs:
         working-directory: src-tauri/target/${{ matrix.target }}/release/bundle
         run: |
           test -s macos/Kavro.app.tar.gz.sig
+          codesign --verify --deep --strict macos/Kavro.app
           installer=(dmg/Kavro_*.dmg)
           [[ ${#installer[@]} -eq 1 ]]
           mountpoint="$(mktemp -d)"
           hdiutil attach "${installer[0]}" -mountpoint "$mountpoint" -nobrowse -readonly -quiet
           trap 'hdiutil detach "$mountpoint" -quiet' EXIT
+          codesign --verify --deep --strict "$mountpoint/Kavro.app"
           contents="$mountpoint/Kavro.app/Contents"
           executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$contents/Info.plist")"
           [[ "$(lipo -archs "$contents/MacOS/$executable")" == "${{ matrix.mac_arch }}" ]]
@@ -173,7 +180,7 @@ jobs:
           appimage=(*.AppImage)
           printf 'Release candidates:\n'
           printf '%s\n' *
-          [[ ${#windows[@]} -eq 2 && ${#macos[@]} -eq 2 && ${#deb[@]} -eq 1 && ${#rpm[@]} -eq 1 && ${#appimage[@]} -eq 1 ]]
+          [[ ${#windows[@]} -eq 2 && ${#macos[@]} -eq 2 && ${#deb[@]} -eq 2 && ${#rpm[@]} -eq 2 && ${#appimage[@]} -eq 2 ]]
           python3 ../.github/scripts/updater-manifest.py
           python3 ../.github/scripts/homebrew-cask.py
           ruby -c kavro.rb

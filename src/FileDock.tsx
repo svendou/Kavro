@@ -1,13 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronUp, File, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2 } from "lucide-react";
 import { bytes, hasDesktop, id, message, request } from "./data";
 import type { Directory, Entry, Progress } from "./data";
 import type { Preferences } from "./preferences";
-import { FileEditor } from "./FileEditor";
 import type { EditFile } from "./FileEditor";
 import { ActionMenu, FolderIcon, Modal } from "./ui";
+
+const FileEditor = lazy(() => import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })));
+const windowsDrop = hasDesktop && /Windows/i.test(navigator.userAgent);
+type DroppedEntry = { name: string; file: File } | { name: string; localDir: string };
+type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean };
 
 export type DockMode = "collapsed" | "split" | "full";
 type DirectoryState = { data?: Directory; pending: boolean; error?: string; navigate: (path: string) => void; refresh: () => void };
@@ -61,11 +66,41 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
   columns: string[];
   hiddenFiles: boolean;
   openFile: "edit" | "download";
-  dropFiles?: (files: File[]) => void;
+  dropFiles?: (files: DroppedEntry[]) => void;
 }) {
   const [input, setInput] = useState<string>();
   const [selection, setSelection] = useState<{ path: string; name: string }>();
   const [dropHover, setDropHover] = useState(false);
+  const dropList = useRef<HTMLDivElement>(null);
+  const dropHandler = useRef(dropFiles);
+  dropHandler.current = dropFiles;
+  useEffect(() => {
+    if (!windowsDrop || !remote) return;
+    let current = true;
+    const listener = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (!current) return;
+      if (payload.type === "leave") {
+        setDropHover(false);
+        return;
+      }
+      const bounds = dropList.current?.getBoundingClientRect();
+      const { x, y } = payload.position.toLogical(window.devicePixelRatio);
+      const over = Boolean(bounds && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom
+        && dropHandler.current && !document.querySelector("dialog[open]"));
+      setDropHover(over && payload.type !== "drop");
+      if (payload.type !== "drop" || !over) return;
+      const entries = payload.paths.flatMap((path) => {
+        const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+        return index >= 0 && index < path.length - 1
+          ? [{ name: path.slice(index + 1), localDir: path.slice(0, index + 1) }] : [];
+      });
+      dropHandler.current?.(entries);
+    });
+    return () => {
+      current = false;
+      void listener.then((unlisten) => unlisten(), () => undefined);
+    };
+  }, [remote]);
   const [context, setContext] = useState<{ name: string; x: number; y: number }>();
   const [sort, setSort] = useState<{ column: "name" | "bytes" | "modified" | "type"; descending: boolean }>({ column: "name", descending: false });
   const entries = (dir.data?.entries ?? []).filter((entry) => hiddenFiles || !entry.name.startsWith(".")).sort((a, b) => {
@@ -82,7 +117,7 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
   function openEntry(entry: Entry) {
     if (!entry.dir) {
       if (remote && openFile === "edit") manage("edit", entry);
-      else if (remote && !busy) transfer(entry);
+      else if (!busy) transfer(entry);
       return;
     }
     const base = dir.data!.path;
@@ -107,7 +142,7 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
         </button>)}
       <span /><span />
     </div>
-    <div className={"file-list" + (dropHover ? " drop-target" : "")} onDragOver={(event) => {
+    <div ref={dropList} className={"file-list" + (dropHover ? " drop-target" : "")} onDragOver={(event) => {
       if (!dropFiles || !event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
@@ -118,7 +153,7 @@ function FileBrowser({ remote, enabled, dir, busy, transfer, manual, actions, ma
       if (!event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
       setDropHover(false);
-      if (dropFiles) dropFiles(Array.from(event.dataTransfer.files));
+      if (!windowsDrop && dropFiles) dropFiles(Array.from(event.dataTransfer.files, (file) => ({ name: file.name, file })));
     }} onContextMenu={(event) => {
       event.preventDefault();
       if (dir.data && !dir.pending) setContext({ name: "", x: event.clientX, y: event.clientY });
@@ -175,10 +210,11 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   const [follow, setFollow] = useState(options.follow);
   useEffect(() => setFollow(options.follow), [options.follow]);
   const [edit, setEdit] = useState<EditFile>();
+  const editRequest = useRef(0);
   const [changing, setChanging] = useState(false);
   const [actionError, setActionError] = useState("");
   const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entry?: Entry }>();
-  const [conflict, setConflict] = useState<{ session: string; localDir: string; remoteDir: string; name: string; upload: boolean }>();
+  const [conflict, setConflict] = useState<Transfer>();
   const [job, setJob] = useState<{ token: string; name: string; progress?: Progress }>();
   const transferBusy = useRef(false);
   const cancelled = useRef(false);
@@ -205,7 +241,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       setJob(undefined);
     }
   }
-  async function uploadDropped(items: File[]) {
+  async function uploadDropped(items: DroppedEntry[]) {
     if (transferBusy.current || !session || !remote.data || !items.length) return;
     transferBusy.current = true;
     cancelled.current = false;
@@ -213,13 +249,27 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     let uploaded = 0;
     setResult(undefined);
     try {
-      for (const file of items) {
+      for (const item of items) {
         if (cancelled.current) throw new Error("传输已取消");
         const token = id();
         const progress = new Channel<Progress>();
-        setJob({ token, name: file.name });
+        setJob({ token, name: item.name });
         progress.onmessage = (value) => setJob((current) => current?.token === token ? { ...current, progress: value } : current);
-        const staged = await request<string>("start_dropped_file", { name: file.name });
+        const target = { id: session, localDir: "localDir" in item ? item.localDir : "", remoteDir,
+          name: item.name, upload: true, overwrite: false, progress, token };
+        if ("localDir" in item) {
+          try {
+            await request("transfer_file", target);
+            uploaded++;
+          } catch (error) {
+            if (message(error) !== "KAVRO_TARGET_EXISTS") throw error;
+            setConflict({ session, localDir: item.localDir, remoteDir, name: item.name, upload: true });
+            break;
+          }
+          continue;
+        }
+        const { file } = item;
+        const staged = await request<string>("start_dropped_file", { name: item.name });
         try {
           for (let offset = 0; offset < file.size; offset += 262144) {
             if (cancelled.current) throw new Error("传输已取消");
@@ -227,8 +277,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
             await request("append_dropped_file", { token: staged, chunk: Array.from(bytes) });
           }
           if (cancelled.current) throw new Error("传输已取消");
-          await request("transfer_file", { id: session, localDir: "", remoteDir, name: file.name,
-            upload: true, overwrite: false, progress, token, staged });
+          await request("transfer_file", { ...target, staged });
           uploaded++;
         } finally {
           await request("discard_dropped_file", { token: staged }).catch(() => undefined);
@@ -244,7 +293,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     }
   }
   function transfer(entry: Entry, upload: boolean) {
-    if (!session || !local.data || !remote.data || job) return;
+    if (!session || !local.data || local.data.path === "此电脑" || !remote.data || job) return;
     void operate({ session, localDir: local.data.path, remoteDir: remote.data.path, name: entry.name, upload });
   }
   function openAction(isRemote: boolean, action: FileChange["action"] | "edit", entry?: Entry) {
@@ -254,9 +303,12 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     if (action === "edit") {
       if (!session || !entry) return;
       const id = session;
+      const revision = ++editRequest.current;
       void request<string>("read_remote_text", { id, directory, name: entry.name }).then((previous) => {
-        setEdit({ session: id, directory, name: entry.name, previous });
-      }).catch((error) => setResult({ text: message(error), error: true }));
+        if (editRequest.current === revision) setEdit({ session: id, directory, name: entry.name, previous });
+      }).catch((error) => {
+        if (editRequest.current === revision) setResult({ text: message(error), error: true });
+      });
     } else setManage({ session: isRemote ? session : null, directory, action, entry });
   }
   async function finishChange(event: FormEvent<HTMLFormElement>) {
@@ -330,9 +382,9 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
         </footer>
       </form>
     </Modal>}
-    {edit && <FileEditor file={edit} dark={dark} dismiss={() => setEdit(undefined)} saved={() => {
+    {edit && <Suspense fallback={<p className="muted" role="status">正在加载编辑器…</p>}><FileEditor key={JSON.stringify([edit.session, edit.directory, edit.name])} file={edit} dark={dark} dismiss={() => setEdit(undefined)} saved={() => {
       remote.refresh();
       setResult({ text: "已保存 " + edit.name });
-    }} />}
+    }} /></Suspense>}
   </section>;
 }

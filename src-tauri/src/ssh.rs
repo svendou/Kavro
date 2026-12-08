@@ -90,7 +90,19 @@ async fn authenticate_agent(
     #[cfg(unix)]
     let agent = AgentClient::connect_env().await;
     #[cfg(windows)]
-    let agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await;
+    let agent = {
+        let configured = std::env::var("SSH_AUTH_SOCK")
+            .ok()
+            .filter(|path| path.to_ascii_lowercase().starts_with(r"\\.\pipe\"));
+        if let Some(path) = configured {
+            AgentClient::connect_named_pipe(path).await.map(AgentClient::dynamic)
+        } else {
+            match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
+                Ok(agent) => Ok(agent.dynamic()),
+                Err(_) => AgentClient::connect_pageant().await.map(AgentClient::dynamic),
+            }
+        }
+    };
     let mut agent = agent.map_err(|error| format!("无法连接本机 SSH Agent · {error}"))?;
     let hash = handle
         .best_supported_rsa_hash()

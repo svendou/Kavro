@@ -1,6 +1,7 @@
 import type { ITheme } from "@xterm/xterm";
 
 export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
+export const isLinux = typeof navigator !== "undefined" && /Linux/i.test(navigator.platform);
 export const preferenceKey = "kavro-preferences";
 
 export const appThemes = {
@@ -30,7 +31,11 @@ export const palettes = {
   graphite: {
     name: "深灰",
     terminal: { background: "#19191c", foreground: "#ececec", cursor: "#ececec",
-      selectionBackground: "#505050", brightGreen: "#56df97", blue: "#608cdb", brightBlue: "#58bdfa" },
+      selectionBackground: "#505050",
+      black: "#27272a", red: "#f47c8a", green: "#72c79e", yellow: "#e0c079", blue: "#89aefe",
+      magenta: "#c7a2eb", cyan: "#79d1d3", white: "#d4d4d8", brightBlack: "#83838a",
+      brightRed: "#ffa0ab", brightGreen: "#9be1bc", brightYellow: "#f5d99b", brightBlue: "#b0c8ff",
+      brightMagenta: "#dfbdf8", brightCyan: "#a3e8eb", brightWhite: "#fafafa" },
   },
 } satisfies Record<string, { name: string; terminal: ITheme }>;
 
@@ -69,8 +74,9 @@ export const shortcuts = [
 export type MouseAction = "none" | "menu" | "copy" | "paste";
 export const terminalDefaults = {
   copyOnSelect: true, autoReconnect: false, enhanced: true, history: true, webgl: true,
-  bell: false, ctrlV: false, smartCopy: false, plainLogs: true, cursorBlink: true, cursorStyle: "bar" as "bar" | "block" | "underline", scrollback: 5000, preserveClear: false, logDirectory: "",
-  middleClick: "none" as MouseAction, rightClick: "paste" as MouseAction,
+  bell: false, ctrlV: false, smartCopy: false, plainLogs: true, cursorBlink: true, cursorStyle: "bar" as "bar" | "block" | "underline", scrollback: 5000, preserveClear: false,
+  logEnabled: false, logDirectory: "",
+  middleClick: (isLinux ? "paste" : "none") as MouseAction, rightClick: "paste" as MouseAction,
 };
 export const sshDefaults = { username: "root", port: 22, timeout: 15, keepalive: 20, keepaliveFailures: 3 };
 export const sftpDefaults = {
@@ -152,6 +158,7 @@ export function readPreferences(): Preferences {
       wheelZoom: value.wheelZoom !== false,
       suggest: value.suggest !== false,
       terminal: { ...terminalDefaults, ...value.terminal, scrollback: bounded(value.terminal?.scrollback, 5000, 50000),
+        logEnabled: value.terminal?.logEnabled ?? Boolean(value.terminal?.logDirectory?.trim()),
         logDirectory: typeof value.terminal?.logDirectory === "string" ? value.terminal.logDirectory : "" },
       ssh: {
         username: typeof value.ssh?.username === "string" && value.ssh.username.trim() ? value.ssh.username.trim() : "root",

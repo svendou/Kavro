@@ -83,7 +83,7 @@ pub async fn open_ssh(
     rows: u16,
     container: Option<String>,
     enhanced: bool,
-    log_directory: Option<String>,
+    log_directory: Reply<Option<std::path::PathBuf>>,
     plain_logs: bool,
     events: Channel<TerminalEvent>,
     remote: Arc<Remote>,
@@ -169,33 +169,33 @@ pub async fn open_ssh(
     }
     tauri::async_runtime::spawn(async move {
         let mut plain = PlainLog::default();
-        let mut log = None;
-        if let Some(directory) = log_directory {
-            let path = crate::files::local_path(&directory);
-            let opened = if path.is_absolute() {
-                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-                let suffix = uuid::Uuid::new_v4().to_string();
-                let filename = format!("{stamp}_{log_host}_{}.log", &suffix[..8]);
-                tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path.join(filename))
-                    .await
-            } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "请输入绝对路径",
-                ))
+        let opened = async {
+            let Some(path) = log_directory? else {
+                return Ok(None);
             };
-            match opened {
-                Ok(file) => log = Some(file),
-                Err(error) => {
-                    let _ = events.send(TerminalEvent::Warning {
-                        message: format!("无法创建终端日志 · {error}"),
-                    });
-                }
+            let mut directory = tokio::fs::DirBuilder::new();
+            directory.recursive(true);
+            #[cfg(unix)]
+            directory.mode(0o700);
+            directory.create(&path).await.map_err(|error| error.to_string())?;
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let suffix = uuid::Uuid::new_v4().to_string();
+            let filename = format!("{stamp}_{log_host}_{}.log", &suffix[..8]);
+            let mut options = tokio::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            options.open(path.join(filename)).await.map(Some).map_err(|error| error.to_string())
+        };
+        let mut log = match opened.await {
+            Ok(file) => file,
+            Err(error) => {
+                let _ = events.send(TerminalEvent::Warning {
+                    message: format!("无法创建终端日志 · {error}"),
+                });
+                None
             }
-        }
+        };
         let mut normal = false;
         loop {
             tokio::select! {

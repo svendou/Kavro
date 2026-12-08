@@ -42,15 +42,39 @@ fn writable_install_config() -> Option<PathBuf> {
         if !config.is_dir() {
             return None;
         }
-        config
+        let account = std::env::var("USER").ok()?;
+        if account.is_empty() || account.contains('/') {
+            return None;
+        }
+        config.join(format!("user-{account}"))
     };
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     return None;
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
-        fs::create_dir_all(&dir).ok()?;
+        create_config_directory(&dir).ok()?;
+        let target = dir.join("config.json");
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let uid = fs::metadata("/proc/self").ok()?.uid();
+            let metadata = fs::symlink_metadata(&dir).ok()?;
+            if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+                return None;
+            }
+            if !target.exists() {
+                let legacy = dir.parent()?.join("config.json");
+                if fs::symlink_metadata(&legacy)
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.uid() == uid)
+                {
+                    if let Some(values) = read(&legacy).ok().flatten() {
+                        write(&target, &values).ok()?;
+                    }
+                }
+            }
+        }
         tempfile::NamedTempFile::new_in(&dir).ok()?;
-        Some(dir.join("config.json"))
+        Some(target)
     }
 }
 
@@ -96,9 +120,20 @@ fn read(path: &std::path::Path) -> Reply<Option<Settings>> {
     }
 }
 
+fn create_config_directory(folder: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(folder)
+}
+
 fn write(path: &std::path::Path, values: &impl Serialize) -> Reply<()> {
     let folder = path.parent().ok_or("无法找到配置目录")?;
-    fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    create_config_directory(folder).map_err(|error| error.to_string())?;
     let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(|error| error.to_string())?;
     serde_json::to_writer_pretty(&mut temp, values).map_err(|error| error.to_string())?;
     temp.write_all(b"\n").map_err(|error| error.to_string())?;

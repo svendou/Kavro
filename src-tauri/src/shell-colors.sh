@@ -3,6 +3,16 @@ if [[ -z $NO_COLOR ]]; then
   for kavro_tool in ls grep diff; do
     if [[ $(type -t "$kavro_tool") == file ]] && command "$kavro_tool" --color=auto --version >/dev/null 2>&1; then
       alias "$kavro_tool=$kavro_tool --color=auto"
+      if [[ $kavro_tool == ls ]]; then
+        # Replace the GNU defaults without changing a custom palette.
+        kavro_ls_colors=":${LS_COLORS:-ow=34;42:tw=30;42:st=37;44}:"
+        kavro_ls_colors=${kavro_ls_colors//:ow=34;42:/:ow=01;04;34:}
+        kavro_ls_colors=${kavro_ls_colors//:tw=30;42:/:tw=01;04;34:}
+        kavro_ls_colors=${kavro_ls_colors//:st=37;44:/:st=01;04;34:}
+        kavro_ls_colors=${kavro_ls_colors#:}
+        export LS_COLORS="${kavro_ls_colors%:}"
+        unset kavro_ls_colors
+      fi
     fi
   done
   unset kavro_tool

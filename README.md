@@ -2,7 +2,7 @@
 
 Kavro 是 Tauri v2、Rust、React 19 和 xterm.js 构建的桌面终端工作台。终端、SFTP、主机遥测与 Docker 使用同一个已验证的 SSH 连接。
 
-从 [GitHub Releases](https://github.com/svendou/Kavro/releases) 获取 Windows x64/ARM64、macOS 通用或 Linux x64 安装包。每版的 `SHA256SUMS.txt` 包含全部下载文件的校验值。
+从 [GitHub Releases](https://github.com/svendou/Kavro/releases) 获取 Windows x64/ARM64、macOS Apple Silicon/Intel 或 Linux x64/ARM64 安装包。每版的 `SHA256SUMS.txt` 包含全部下载文件的校验值。
 
 ## 使用
 

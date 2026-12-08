@@ -85,23 +85,56 @@ fn parse(source: &str) -> Import {
                     .get(key)
                     .is_some_and(|value| !value.eq_ignore_ascii_case("none"))
             });
+            let port = effective
+                .get("port")
+                .and_then(|value| value.parse::<u16>().ok())
+                .filter(|port| *port != 0);
+            let username = effective.get("user").map(|value| (*value).to_owned());
+            let key_file = effective.get("identityfile").and_then(|value| {
+                expand_identity_file(value, &name, &hostname, port, username.as_deref())
+            });
             Candidate {
                 hostname,
                 name,
-                port: effective
-                    .get("port")
-                    .and_then(|value| value.parse::<u16>().ok())
-                    .filter(|port| *port != 0),
-                username: effective.get("user").map(|value| (*value).to_owned()),
-                key_file: effective
-                    .get("identityfile")
-                    .filter(|value| !value.eq_ignore_ascii_case("none") && !value.contains('%'))
-                    .map(|value| (*value).to_owned()),
+                port,
+                username,
+                key_file,
                 needs_proxy,
             }
         })
         .collect();
     Import { hosts, extended }
+}
+
+fn expand_identity_file(
+    value: &str,
+    alias: &str,
+    hostname: &str,
+    port: Option<u16>,
+    remote_user: Option<&str>,
+) -> Option<String> {
+    if value.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let mut expanded = String::new();
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            expanded.push(ch);
+            continue;
+        }
+        match chars.next()? {
+            '%' => expanded.push('%'),
+            'd' => expanded.push_str(local_path("~").to_str()?),
+            'h' => expanded.push_str(hostname),
+            'n' => expanded.push_str(alias),
+            'p' => expanded.push_str(&port.unwrap_or(22).to_string()),
+            'r' => expanded.push_str(remote_user?),
+            'u' => expanded.push_str(&std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok()?),
+            _ => return None,
+        }
+    }
+    Some(expanded)
 }
 
 fn host_matches(pattern: &str, value: &str) -> bool {
@@ -154,7 +187,14 @@ pub async fn inspect_ssh_config(path: Option<String>) -> Reply<Import> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{local_path, parse};
+
+    #[test]
+    fn expands_identity_file_tokens_using_the_effective_host() {
+        let result = parse("Host work\n HostName server.test\n Port 2222\n User deploy\n IdentityFile %d/.ssh/%n-%h-%r-%p%%");
+        let key = result.hosts[0].key_file.as_deref().unwrap();
+        assert_eq!(key, format!("{}/.ssh/work-server.test-deploy-2222%", local_path("~").display()));
+    }
 
     #[test]
     fn matches_named_aliases_defaults_and_marks_proxies() {

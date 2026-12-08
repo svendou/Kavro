@@ -16,6 +16,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState(false);
   const [installable, setInstallable] = useState(true);
+  const [installer, setInstaller] = useState<{ kind: string; url: string }>();
   const [status, setStatus] = useState("");
   const [progress, setProgress] = useState<{ received: number; total?: number }>();
   const busy = useRef(false);
@@ -62,14 +63,24 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
       downloaded.current = undefined;
       resource.current = next ?? undefined;
       setAvailable(next ?? undefined);
+      setInstaller(undefined);
       setReady(false);
       if (!next) {
         setStatus(manual ? "当前已是最新版本" : "");
       } else {
         const supported = await request<boolean>("can_install_update");
         setInstallable(supported);
-        if (!supported) setStatus("请在发布页选择对应安装包。");
-        else if (policy === "download") await download(next);
+        if (!supported) {
+          const kind = await request<string | null>("linux_install_package");
+          const linuxInstallers = next.rawJson.linux_installers as Record<string, unknown> | undefined;
+          const url = kind ? linuxInstallers?.[kind] : undefined;
+          if (kind && typeof url === "string" && url.startsWith("https://github.com/svendou/Kavro/releases/download/")) {
+            setInstaller({ kind: kind.split("-")[0].toUpperCase(), url });
+            setStatus("请选择对应的安装包更新。");
+          } else {
+            setStatus("请在发布页选择对应安装包。");
+          }
+        } else if (policy === "download") await download(next);
         else setStatus("有新版本可下载");
       }
     } catch (error) {
@@ -110,10 +121,10 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
       setPending(false);
     }
   }
-  async function openRelease() {
-    try { await openUrl(releases); } catch (error) { setStatus(message(error)); }
+  async function openRelease(url = releases) {
+    try { await openUrl(url); } catch (error) { setStatus(message(error)); }
   }
-  return { version, available, ready, pending, status, progress, installable, checkForUpdate, downloadAvailable, install, openRelease };
+  return { version, available, ready, pending, status, progress, installable, installer, checkForUpdate, downloadAvailable, install, openRelease };
 }
 
 export function Updates({ updates, connected }: { updates: ReturnType<typeof useUpdates>; connected: boolean }) {
@@ -148,6 +159,7 @@ export function Updates({ updates, connected }: { updates: ReturnType<typeof use
     <footer className="dialog-actions">
       <span className="spacer" />
       <button className="pill" disabled={!hasDesktop} onClick={() => void updates.openRelease()}>发布页</button>
+      {updates.installer && <button className="pill primary" onClick={() => void updates.openRelease(updates.installer?.url)}>下载 {updates.installer.kind}</button>}
       <button className="pill" disabled={!hasDesktop || updates.pending} onClick={() => void updates.checkForUpdate()}>检查更新</button>
       {updates.available && updates.installable && !updates.ready && !updates.progress && <button className="pill primary"
         disabled={updates.pending} onClick={() => void updates.downloadAvailable()}>下载更新</button>}

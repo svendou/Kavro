@@ -3,11 +3,23 @@ import { basicSetup, EditorView } from "codemirror";
 import { Prec } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { StreamLanguage } from "@codemirror/language";
+import { cpp } from "@codemirror/lang-cpp";
+import { css } from "@codemirror/lang-css";
+import { html } from "@codemirror/lang-html";
+import { java } from "@codemirror/lang-java";
+import { javascript } from "@codemirror/lang-javascript";
 import { json } from "@codemirror/lang-json";
+import { markdown } from "@codemirror/lang-markdown";
+import { python } from "@codemirror/lang-python";
+import { rust } from "@codemirror/lang-rust";
+import { sql } from "@codemirror/lang-sql";
+import { xml } from "@codemirror/lang-xml";
 import { yaml } from "@codemirror/lang-yaml";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { nginx } from "@codemirror/legacy-modes/mode/nginx";
+import { toml } from "@codemirror/legacy-modes/mode/toml";
+import { properties } from "@codemirror/legacy-modes/mode/properties";
 import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { message, request } from "./data";
@@ -23,18 +35,39 @@ const editorTheme = (dark: boolean) => EditorView.theme({
 
 export type EditFile = { session: string; directory: string; name: string; previous: string };
 
-function languageFor(name: string) {
-  if (/\.json$/i.test(name)) return json();
-  if (/\.ya?ml$/i.test(name)) return yaml();
-  if (/\.(sh|bash|zsh)$/i.test(name) || /^\.bash(rc|_profile)$/.test(name)) return StreamLanguage.define(shell);
-  if (/^Dockerfile(?:\.|$)/i.test(name)) return StreamLanguage.define(dockerFile);
-  if (/nginx.*\.conf$/i.test(name) || /(?:^|\/)nginx(?:\/|$)/.test(name)) return StreamLanguage.define(nginx);
-  return [];
+const languages = [
+  { name: "JSON", matches: /\.json$/i, mode: () => json() },
+  { name: "Python", matches: /\.(py|pyw|pyi)$/i, mode: () => python() },
+  { name: "Java", matches: /\.java$/i, mode: () => java() },
+  { name: "TypeScript", matches: /\.(ts|mts|cts|tsx)$/i, mode: (name: string) => javascript({ typescript: true, jsx: /\.tsx$/i.test(name) }) },
+  { name: "JavaScript", matches: /\.(js|mjs|cjs|jsx)$/i, mode: (name: string) => javascript({ jsx: /\.jsx$/i.test(name) }) },
+  { name: "HTML", matches: /\.(html?|xhtml)$/i, mode: () => html() },
+  { name: "CSS", matches: /\.css$/i, mode: () => css() },
+  { name: "XML", matches: /\.(xml|xsd|svg|plist|xsl)$/i, mode: () => xml() },
+  { name: "C / C++", matches: /\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$/i, mode: () => cpp() },
+  { name: "Rust", matches: /\.rs$/i, mode: () => rust() },
+  { name: "SQL", matches: /\.sql$/i, mode: () => sql() },
+  { name: "Markdown", matches: /\.(md|markdown)$/i, mode: () => markdown() },
+  { name: "YAML", matches: /\.ya?ml$/i, mode: () => yaml() },
+  { name: "TOML", matches: /\.toml$/i, mode: () => StreamLanguage.define(toml) },
+  { name: "Shell", matches: /(?:\.(?:sh|bash|zsh)|^\.(?:bashrc|bash_profile|zshrc|zprofile|profile))$/i, mode: () => StreamLanguage.define(shell) },
+  { name: "Dockerfile", matches: /^(?:dockerfile|containerfile)(?:\.|$)/i, mode: () => StreamLanguage.define(dockerFile) },
+  { name: "配置文件", matches: /(?:\.(?:ini|properties)$|^\.env(?:\.|$))/i, mode: () => StreamLanguage.define(properties) },
+];
+
+function languageFor({ name, directory }: EditFile) {
+  const language = languages.find(({ matches }) => matches.test(name));
+  if (language) return { name: language.name, extension: language.mode(name) };
+  if (/\.conf$/i.test(name) && (/^nginx/i.test(name) || /(?:^|\/)nginx(?:\/|$)/.test(directory))) {
+    return { name: "Nginx", extension: StreamLanguage.define(nginx) };
+  }
+  return { name: "纯文本", extension: [] };
 }
 
 export function FileEditor({ file, dismiss, saved, dark }: {
   file: EditFile; dark: boolean; dismiss: () => void; saved: () => void;
 }) {
+  const language = languageFor(file);
   const root = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,7 +82,7 @@ export function FileEditor({ file, dismiss, saved, dark }: {
     const view = new EditorView({
       parent: root.current,
       doc: file.previous,
-      extensions: [basicSetup, editorTheme(dark), syntaxHighlighting(dark ? oneDarkHighlightStyle : defaultHighlightStyle), languageFor(`${file.directory}/${file.name}`), EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
+      extensions: [basicSetup, editorTheme(dark), syntaxHighlighting(dark ? oneDarkHighlightStyle : defaultHighlightStyle), language.extension, EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
         Prec.highest(keymap.of([{ key: "Mod-s", run: () => { void save(); return true; }, preventDefault: true }])),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -97,7 +130,10 @@ export function FileEditor({ file, dismiss, saved, dark }: {
   }
   return <Modal size="editor" title={"远端编辑 · " + file.name} dismiss={close}>
     <div className="editor-shell">
-      <p className="muted mono editor-path" title={file.directory}>{file.directory}</p>
+      <div className="editor-meta">
+        <p className="muted mono editor-path" title={file.directory}>{file.directory}</p>
+        <span className="muted">{language.name}</span>
+      </div>
       <div ref={root} className="file-editor" />
       {error && <p className="inline-error" role="alert">{error}</p>}
       {confirm && <p className="warning-box" role="status">还有未保存的修改。</p>}

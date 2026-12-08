@@ -12,7 +12,8 @@ patterns = {
     "windows-aarch64": "*_arm64-setup.exe",
     "darwin-x86_64": "Kavro_x86_64.app.tar.gz",
     "darwin-aarch64": "Kavro_arm64.app.tar.gz",
-    "linux-x86_64": "*.AppImage",
+    "linux-x86_64": "*_amd64.AppImage",
+    "linux-aarch64": "*_aarch64.AppImage",
 }
 platforms = {}
 for platform, pattern in patterns.items():
@@ -27,11 +28,23 @@ for platform, pattern in patterns.items():
         "signature": signature,
         "url": f"{root}/{quote(bundle.name)}",
     }
+linux_installers = {}
+for kind, archives in {
+    "deb-x86_64": "*_amd64.deb",
+    "deb-aarch64": "*_arm64.deb",
+    "rpm-x86_64": "*.x86_64.rpm",
+    "rpm-aarch64": "*.aarch64.rpm",
+}.items():
+    matches = list(Path.cwd().glob(archives))
+    if len(matches) == 1:
+        linux_installers[kind] = f"{root}/{quote(matches[0].name)}"
+
 notes = Path("../RELEASE_NOTES.md").read_text()
 manifest = {
     "version": tag,
     "notes": notes.split("\n\n", 1)[-1].strip(),
     "pub_date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     "platforms": platforms,
+    "linux_installers": linux_installers,
 }
 Path("latest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")

@@ -32,6 +32,8 @@ sshd_pid="$(sudo cat "$test_dir/sshd.pid")"
 
 installer=(src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/Kavro_*.deb)
 dpkg-deb --extract "${installer[0]}" "$test_dir/package"
+mkdir -p "$test_dir/config/com.svendou.kavro"
+printf '%s\n' '{"kavro-preferences":{"terminal":{"logEnabled":true}}}' > "$test_dir/config/com.svendou.kavro/config.json"
 GDK_BACKEND=x11 XDG_DATA_HOME="$test_dir/data" XDG_CONFIG_HOME="$test_dir/config" \
   WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 \
   dbus-run-session -- "$test_dir/package/usr/bin/kavro" > "$test_dir/kavro.log" 2>&1 &
@@ -105,3 +107,10 @@ type_text '"KAVRO-TERMINAL-KEYS\n" > terminal-keys'
 xdotool key Return
 wait_for_output KAVRO-TERMINAL-KEYS "$fixture_home/work/terminal-keys"
 echo 'Ctrl+W and Ctrl+F reached the remote shell.'
+
+sleep .5
+type_text "printf 'KAVRO-%s\\n' TERMINAL-LOG-OUTPUT"
+xdotool key Return
+logs="$test_dir/data/com.svendou.kavro/logs"
+timeout 10 bash -c 'until grep -Fq "KAVRO-TERMINAL-LOG-OUTPUT" "$1"/*.log 2>/dev/null; do sleep .2; done' _ "$logs"
+echo 'Packaged application writes terminal output to the default log directory.'

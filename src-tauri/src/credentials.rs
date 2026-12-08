@@ -19,6 +19,14 @@ struct Record {
     secret: String,
 }
 
+fn storage_error(message: &str) -> String {
+    if cfg!(target_os = "linux") {
+        format!("{message}。请确认当前桌面会话已启动并解锁 Secret Service（如 GNOME Keyring 或 KWallet）。")
+    } else {
+        message.to_owned()
+    }
+}
+
 fn entry(profile: &str) -> keyring::Result<keyring::Entry> {
     keyring::Entry::new("com.svendou.kavro.ssh", profile)
 }
@@ -28,7 +36,7 @@ pub async fn read(profile: String, identity: Identity) -> Reply<Option<String>> 
         let value = match entry(&profile).and_then(|entry| entry.get_password()) {
             Ok(value) => value,
             Err(keyring::Error::NoEntry) => return Ok(None),
-            Err(_) => return Err("无法访问系统凭据库，请输入凭据连接".into()),
+            Err(_) => return Err(storage_error("无法访问系统凭据库，请输入凭据连接")),
         };
         Ok(serde_json::from_str::<Record>(&value)
             .ok()
@@ -51,7 +59,7 @@ pub async fn remember(profile: String, identity: Identity, secret: String) -> Re
             .map_err(|_| "无法保存 SSH 凭据".to_owned())?;
         entry(&profile)
             .and_then(|entry| entry.set_password(&value))
-            .map_err(|_| "系统凭据库不可用，凭据未保存".to_owned())
+            .map_err(|_| storage_error("系统凭据库不可用，凭据未保存"))
     })
     .await
     .map_err(|_| "系统凭据保存失败".to_owned())?

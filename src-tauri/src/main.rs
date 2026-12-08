@@ -159,8 +159,9 @@ async fn open_host_window(
         .inner_size(1280.0, 800.0)
         .min_inner_size(820.0, 570.0)
         .center()
-        .disable_drag_drop_handler()
         .decorations(!cfg!(target_os = "windows"));
+    #[cfg(not(target_os = "windows"))]
+    let builder = builder.disable_drag_drop_handler();
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -178,8 +179,11 @@ fn install_mac_menu(app: &AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     use tauri::Emitter;
 
-    let settings = MenuItem::with_id(app, "kavro-settings", "设置…", true, None::<&str>)?;
-    let close_tab = MenuItem::with_id(app, "kavro-close-tab", "关闭标签", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "kavro-settings", "设置…", true, Some("CmdOrCtrl+Comma"))?;
+    let close_tab = MenuItem::with_id(app, "kavro-close-tab", "关闭标签", true, Some("CmdOrCtrl+W"))?;
+    let new_host = MenuItem::with_id(app, "kavro-new-host", "新建连接…", true, Some("CmdOrCtrl+Shift+N"))?;
+    let new_tab = MenuItem::with_id(app, "kavro-new-tab", "新建标签", true, Some("CmdOrCtrl+T"))?;
+    let fullscreen = MenuItem::with_id(app, "kavro-fullscreen", "切换全屏", true, Some("Ctrl+CmdOrCtrl+F"))?;
     let app_items = Submenu::with_items(
         app,
         "Kavro",
@@ -194,7 +198,7 @@ fn install_mac_menu(app: &AppHandle) -> tauri::Result<()> {
             &PredefinedMenuItem::quit(app, None)?,
         ],
     )?;
-    let file = Submenu::with_items(app, "文件", true, &[&close_tab])?;
+    let file = Submenu::with_items(app, "文件", true, &[&new_host, &new_tab, &close_tab])?;
     let edit = Submenu::with_items(
         app,
         "编辑",
@@ -216,6 +220,7 @@ fn install_mac_menu(app: &AppHandle) -> tauri::Result<()> {
         &[
             &PredefinedMenuItem::minimize(app, None)?,
             &PredefinedMenuItem::maximize(app, None)?,
+            &fullscreen,
         ],
     )?;
     app.set_menu(Menu::with_items(app, &[&app_items, &file, &edit, &window])?)?;
@@ -223,6 +228,9 @@ fn install_mac_menu(app: &AppHandle) -> tauri::Result<()> {
         let action = match event.id().as_ref() {
             "kavro-settings" => "settings",
             "kavro-close-tab" => "close-tab",
+            "kavro-new-host" => "new-host",
+            "kavro-new-tab" => "new-tab",
+            "kavro-fullscreen" => "fullscreen",
             _ => return,
         };
         if let Some(window) = app
@@ -270,6 +278,42 @@ fn can_install_update() -> bool {
 }
 
 #[tauri::command]
+async fn linux_install_package() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if can_install_update() {
+            return None;
+        }
+        return tokio::task::spawn_blocking(|| {
+            use std::process::Command;
+            let kind = if Command::new("dpkg-query")
+                .args(["-W", "-f=${Status}", "kavro"])
+                .output()
+                .is_ok_and(|result| result.stdout == b"install ok installed")
+            {
+                "deb"
+            } else if std::env::current_exe().is_ok_and(|exe| {
+                Command::new("rpm")
+                    .arg("-qf")
+                    .arg(exe)
+                    .output()
+                    .is_ok_and(|result| result.status.success())
+            }) {
+                "rpm"
+            } else {
+                return None;
+            };
+            Some(format!("{kind}-{}", std::env::consts::ARCH))
+        })
+        .await
+        .ok()
+        .flatten();
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+#[tauri::command]
 async fn read_ssh_credential(
     profile: String,
     identity: credentials::Identity,
@@ -303,6 +347,34 @@ async fn test_ssh(host: ssh::Connection) -> Reply<ssh::OpenResult> {
     }
 }
 
+fn terminal_log_path(
+    app: &AppHandle,
+    configured: Option<String>,
+) -> Reply<Option<std::path::PathBuf>> {
+    configured
+        .map(|directory| {
+            if directory.trim().is_empty() {
+                app.path().app_log_dir().map_err(|error| error.to_string())
+            } else {
+                let path = files::local_path(directory.trim());
+                if path.is_absolute() {
+                    Ok(path)
+                } else {
+                    Err("请输入绝对路径".into())
+                }
+            }
+        })
+        .transpose()
+}
+
+#[tauri::command]
+fn default_terminal_log_directory(app: AppHandle) -> Reply<String> {
+    app.path()
+        .app_log_dir()
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 async fn open_ssh(
     id: String,
@@ -324,7 +396,7 @@ async fn open_ssh(
                 rows,
                 None,
                 enhanced.unwrap_or(true),
-                log_directory,
+                terminal_log_path(window.app_handle(), log_directory),
                 plain_logs.unwrap_or(true),
                 events,
                 Arc::new(remote),
@@ -364,7 +436,7 @@ async fn split_ssh(
         rows,
         container,
         enhanced.unwrap_or(true),
-        log_directory,
+        terminal_log_path(window.app_handle(), log_directory),
         plain_logs.unwrap_or(true),
         events,
         remote,
@@ -581,6 +653,14 @@ async fn docker_action(
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
+        && std::path::Path::new("/sys/module/nvidia").is_dir()
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+    {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             let window = app
@@ -653,6 +733,7 @@ fn main() {
             github::github_device_start,
             github::github_device_poll,
             can_install_update,
+            linux_install_package,
             pick_local_path,
             ssh_config::inspect_ssh_config,
             read_ssh_credential,
@@ -665,6 +746,7 @@ fn main() {
             terminal_input,
             terminal_resize,
             close_terminal,
+            default_terminal_log_directory,
             list_files,
             transfer_file,
             cancel_transfer,

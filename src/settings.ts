@@ -48,7 +48,13 @@ export function portableSnapshot(snapshot: Record<string, unknown>) {
   const preferences = portable["kavro-preferences"];
   if (preferences && typeof preferences === "object") {
     const value = JSON.parse(JSON.stringify(preferences));
-    if (value.terminal) delete value.terminal.logDirectory;
+    delete value.hotkeys;
+    delete value.hotkeyPlatform;
+    if (value.terminal) {
+      delete value.terminal.logDirectory;
+      delete value.terminal.logEnabled;
+      delete value.terminal.middleClick;
+    }
     if (value.sftp) delete value.sftp.localPath;
     portable["kavro-preferences"] = value;
   }
@@ -59,19 +65,27 @@ export async function replaceSnapshot(snapshot: Record<string, unknown>) {
   await finishConfigWrites();
   const previous = configSnapshot();
   const portable = portableSnapshot(snapshot);
-  const active = previous["kavro-preferences"] as { terminal?: { logDirectory?: string }; sftp?: { localPath?: string } } | undefined;
-  const incoming = portable["kavro-preferences"] as typeof active;
-  if (active?.terminal?.logDirectory || active?.sftp?.localPath) {
+  type LocalPreferences = {
+    hotkeys?: unknown;
+    hotkeyPlatform?: unknown;
+    terminal?: { logDirectory?: string; logEnabled?: boolean; middleClick?: string };
+    sftp?: { localPath?: string };
+  };
+  const active = previous["kavro-preferences"] as LocalPreferences | undefined;
+  const incoming = portable["kavro-preferences"] as LocalPreferences | undefined;
+  if (active) {
     portable["kavro-preferences"] = {
       ...incoming,
-      terminal: { ...incoming?.terminal, logDirectory: active.terminal?.logDirectory ?? "" },
-      sftp: { ...incoming?.sftp, localPath: active.sftp?.localPath ?? "" },
+      hotkeys: active.hotkeys,
+      hotkeyPlatform: active.hotkeyPlatform,
+      terminal: { ...incoming?.terminal, logDirectory: active.terminal?.logDirectory,
+        logEnabled: active.terminal?.logEnabled, middleClick: active.terminal?.middleClick },
+      sftp: { ...incoming?.sftp, localPath: active.sftp?.localPath },
     };
   }
   if (previous["kavro-layout"]) portable["kavro-layout"] = previous["kavro-layout"];
-  snapshot = portable;
-  await invoke("restore_config", { snapshot });
-  for (const key of Object.keys(previous)) if (!Object.hasOwn(snapshot, key)) localStorage.removeItem(key);
-  for (const [key, value] of Object.entries(snapshot)) localStorage.setItem(key, JSON.stringify(value));
+  await invoke("restore_config", { snapshot: portable });
+  for (const key of Object.keys(previous)) if (!Object.hasOwn(portable, key)) localStorage.removeItem(key);
+  for (const [key, value] of Object.entries(portable)) localStorage.setItem(key, JSON.stringify(value));
   window.dispatchEvent(new Event("kavro-config-restored"));
 }

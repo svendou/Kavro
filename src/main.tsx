@@ -21,7 +21,7 @@ import { QuickCommands } from "./QuickCommands";
 import { SshImport } from "./SshImport";
 import { AssetsOverview } from "./AssetsOverview";
 import { PreferencesDialog } from "./PreferencesDialog";
-import { clampSize, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalControlKey } from "./preferences";
+import { clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalControlKey } from "./preferences";
 import type { Preferences } from "./preferences";
 import { Updates, useUpdates } from "./Updates";
 import { initConfig, updateConfig } from "./settings";
@@ -32,6 +32,7 @@ import "@fontsource/ibm-plex-mono/latin-600.css";
 import "./style.css";
 
 const desktopWindow = hasDesktop ? getCurrentWindow() : undefined;
+const systemTitleBar = !!desktopWindow && isLinux;
 const macTitleBar = !!desktopWindow && isMac;
 const customTitleBar = !!desktopWindow && /Windows/i.test(navigator.userAgent);
 const initialProfile = (window as Window & { kavroInitialHost?: string }).kavroInitialHost;
@@ -675,9 +676,9 @@ function App() {
     updateConfig({ [preferenceKey]: next });
     setPreferences(next);
   }
-  const zoomTerminal = useCallback((delta: number) => {
+  const zoomTerminal = useCallback((delta: number | "reset") => {
     const current = readPreferences();
-    const size = clampSize(current.size + delta);
+    const size = delta === "reset" ? defaults.size : clampSize(current.size + delta);
     if (size !== current.size) {
       const next = { ...current, size };
       updateConfig({ [preferenceKey]: next });
@@ -699,6 +700,15 @@ function App() {
       if (event.target instanceof Element && event.target.closest(".terminal-canvas") && terminalControlKey(event)) return;
       const chord = keyChord(event);
       if (!chord) return;
+      const zoomModifier = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (page === "terminal" && tab && dock !== "full" && zoomModifier && !event.altKey
+        && (chord.endsWith("+=") || chord.endsWith("+-") || chord.endsWith("+0"))
+        && (!event.shiftKey || (isMac && chord.endsWith("+=")))) {
+        zoomTerminal(chord.endsWith("+0") ? "reset" : chord.endsWith("+-") ? -1 : 1);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (chord === (isMac ? "Meta+," : "Ctrl+,")) setSettingsOpen("theme");
       else if (chord === preferences.hotkeys.newHost) addHost();
       else if (chord === preferences.hotkeys.commands) {
@@ -731,7 +741,7 @@ function App() {
       else if (chord === preferences.hotkeys.closeAll && tab) filterTabs("all");
       else if (chord === preferences.hotkeys.closeLeft && tab) filterTabs("left");
       else if (chord === preferences.hotkeys.closeRight && tab) filterTabs("right");
-      else if (/^Alt\+[1-9]$/.test(chord) && tabs[Number(chord.slice(-1)) - 1]) {
+      else if ((isMac ? /^Meta\+[1-9]$/ : /^Alt\+[1-9]$/).test(chord) && tabs[Number(chord.slice(-1)) - 1]) {
         pickTab(tabs[Number(chord.slice(-1)) - 1].id);
       } else return;
       event.preventDefault();
@@ -739,7 +749,7 @@ function App() {
     }
     window.addEventListener("keydown", hotkey, true);
     return () => window.removeEventListener("keydown", hotkey, true);
-  }, [preferences.hotkeys, tabs, tab, session, page, dock, showAssets, leftPane, workspaceView]);
+  }, [preferences.hotkeys, tabs, tab, session, page, dock, showAssets, leftPane, workspaceView, zoomTerminal]);
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
     if (!macTitleBar || !desktopWindow) return;
@@ -751,10 +761,18 @@ function App() {
   }, []);
   useEffect(() => {
     if (!macTitleBar || !desktopWindow) return;
-    const unlisten = desktopWindow.listen<string>("kavro-menu", ({ payload }) => {
+    const current = desktopWindow;
+    const unlisten = current.listen<string>("kavro-menu", ({ payload }) => {
       if (document.querySelector("dialog[open]")) return;
       if (payload === "settings") setSettingsOpen("theme");
       if (payload === "close-tab" && tab) closeTab(tab.id);
+      if (payload === "new-host") addHost();
+      if (payload === "new-tab") {
+        if (tab?.host) activate(sshTab(tab.host)); else addHost();
+      }
+      if (payload === "fullscreen") {
+        windowAction(async () => current.setFullscreen(!await current.isFullscreen()));
+      }
     }).catch(() => undefined);
     return () => { void unlisten.then((remove) => remove?.()); };
   }, [tabs, tab, active]);
@@ -769,14 +787,14 @@ function App() {
       onClick={() => setInspector("commands")}><Zap size={14} />收藏指令</button>
   </>;
 
-  return <div className="app" onDragOver={(event) => {
+  return <div className={customTitleBar ? "app window-outline" : "app"} onDragOver={(event) => {
     if (event.dataTransfer.types.includes("Files")) event.preventDefault();
   }} onDrop={(event) => {
     if (event.dataTransfer.types.includes("Files")) event.preventDefault();
   }} onContextMenu={(event) => {
     if (!(event.target instanceof HTMLElement && event.target.closest("input, textarea"))) event.preventDefault();
   }}>
-    <header className={customTitleBar ? "app-header custom-title" : macTitleBar ? "app-header mac-title" : "app-header"} data-fullscreen={fullscreen}>
+    {!systemTitleBar && <header className={customTitleBar ? "app-header custom-title" : macTitleBar ? "app-header mac-title" : "app-header"} data-fullscreen={fullscreen}>
       <div className="brand" data-tauri-drag-region><img className="brand-mark" src="/kavro.png" alt="" draggable={false} data-tauri-drag-region /><h1 data-tauri-drag-region>Kavro</h1>{(customTitleBar || macTitleBar) && tab && <span className="window-host muted" data-tauri-drag-region title={tab.name}>{tab.name}</span>}</div>
       {(customTitleBar || macTitleBar) && <div className="title-drag" data-tauri-drag-region />}
       <div className="app-actions">
@@ -787,7 +805,7 @@ function App() {
           <IconButton label="关闭窗口" onClick={() => windowAction(() => desktopWindow.close())}><X size={17} /></IconButton>
         </div>}
       </div>
-    </header>
+    </header>}
     <div className="app-body" style={{ "--right-width": layout.right + "px" } as CSSProperties}>
       <nav className="rail" aria-label="快捷导航">
         <div className="rail-main"><IconButton label="资产列表" variant="sidebar" active={showAssets && workspaceView !== "commands"} onClick={() => {
@@ -802,7 +820,9 @@ function App() {
           <IconButton label="Docker" active={workspaceView === "docker"} onClick={() => navigate("docker")}><DockerIcon size={21} /></IconButton>
         </div>
         <div><IconButton label="设置" onClick={() => setSettingsOpen("theme")}><Settings size={19} /></IconButton>
-          <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={20} /></IconButton></div>
+          <IconButton label={systemTitleBar && updates.available ? "关于 Kavro · 有可用更新" : "关于 Kavro"} onClick={() => setHelp(true)}>
+            <CircleHelp size={20} />{systemTitleBar && updates.available && <span className="rail-update-dot" aria-hidden="true" />}
+          </IconButton></div>
       </nav>
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>

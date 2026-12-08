@@ -14,7 +14,7 @@ import { LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, TerminalEvent } from "./data";
 import { ActionMenu } from "./ui";
-import { palettes, terminalFonts } from "./preferences";
+import { isMac, palettes, terminalFonts } from "./preferences";
 import type { Preferences } from "./preferences";
 import "@xterm/xterm/css/xterm.css";
 
@@ -138,7 +138,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     if (!element || !preferences.wheelZoom) return;
     let last = 0;
     function wheel(event: WheelEvent) {
-      if (!event.ctrlKey || !event.deltaY) return;
+      if (!(isMac ? event.metaKey : event.ctrlKey) || !event.deltaY) return;
       event.preventDefault();
       event.stopPropagation();
       if (performance.now() - last < 65) return;
@@ -162,6 +162,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     const options = currentPreferences.current;
     const terminal = new Terminal({
       allowProposedApi: true,
+      minimumContrastRatio: 4.5,
       cursorBlink: options.terminal.cursorBlink,
       rightClickSelectsWord: false,
       cursorStyle: options.terminal.cursorStyle,
@@ -396,7 +397,9 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     async function open() {
       const args = {
         id: pane.id, cols: terminal.cols, rows: terminal.rows,
-        enhanced: options.terminal.enhanced, logDirectory: options.terminal.logDirectory || null, plainLogs: options.terminal.plainLogs,
+        enhanced: options.terminal.enhanced,
+        logDirectory: options.terminal.logEnabled ? options.terminal.logDirectory : null,
+        plainLogs: options.terminal.plainLogs,
       };
       try {
         if (pane.host) {

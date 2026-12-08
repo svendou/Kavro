@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Copy } from "lucide-react";
-import { appThemes, defaults, keyChord, palettes, shortcutLabel, shortcuts, terminalFonts } from "./preferences";
+import { appThemes, defaults, isMac, keyChord, palettes, shortcutLabel, shortcuts, terminalFonts } from "./preferences";
 import type { Preferences, Shortcut } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
@@ -16,6 +16,16 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [path, setPath] = useState("");
+  const [defaultLogDirectory, setDefaultLogDirectory] = useState("");
+  const [logPathError, setLogPathError] = useState("");
+  useEffect(() => {
+    if (page !== "terminal") return;
+    let current = true;
+    void request<string>("default_terminal_log_directory").then((directory) => {
+      if (current) setDefaultLogDirectory(directory);
+    }).catch((failure) => { if (current) setLogPathError(message(failure)); });
+    return () => { current = false; };
+  }, [page]);
   const [moving, setMoving] = useState(false);
   useEffect(() => {
     if (page !== "config") return;
@@ -67,7 +77,8 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
             className={"theme-choice" + (value.terminalPalette === key ? " selected" : "")} aria-pressed={value.terminalPalette === key}
             onClick={() => update({ ...value, terminalPalette: key as Preferences["terminalPalette"] })}>
             <span>{palette.name}</span><span className="palette-dots" aria-hidden="true">
-              {Object.values(palette.terminal).slice(0, 8).map((color, index) => <i key={index} style={{ backgroundColor: color }} />)}
+              {(["red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const)
+                .map((color) => <i key={color} style={{ backgroundColor: palette.terminal[color] }} />)}
             </span>
           </button>)}
           <h3>字体</h3>
@@ -104,7 +115,7 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
           <h3>终端</h3>
           <div className="settings-options">
             <label className="checkbox"><input type="checkbox" checked={value.wheelZoom}
-              onChange={(event) => update({ ...value, wheelZoom: event.target.checked })} />Ctrl + 滚轮缩放</label>
+              onChange={(event) => update({ ...value, wheelZoom: event.target.checked })} />{isMac ? "⌘" : "Ctrl"} + 滚轮缩放</label>
             <label className="checkbox"><input type="checkbox" checked={value.suggest}
               onChange={(event) => update({ ...value, suggest: event.target.checked })} />命令建议</label>
             {([["copyOnSelect", "选中后自动复制"],
@@ -118,7 +129,7 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
           <div className="settings-field"><span>单击无参数快捷指令</span><SelectField label="单击无参数快捷指令" value={value.shortcutClick}
             change={(action) => update({ ...value, shortcutClick: action === "execute" ? "execute" : "paste" })}
             options={[{ value: "paste", label: "填入终端" }, { value: "execute", label: "直接执行" }]} /></div>
-          <p className="muted">Bash 增强在新会话中生效。</p>
+          <p className="muted">{isMac ? "⌘" : "Ctrl"} + 加号、减号或 0 可调整或重置终端字号。</p>
           <div className="settings-field"><span>光标形状</span><SelectField label="光标形状" value={value.terminal.cursorStyle}
             change={(cursorStyle) => update({ ...value, terminal: { ...value.terminal, cursorStyle: cursorStyle as Preferences["terminal"]["cursorStyle"] } })}
             options={[{ value: "bar", label: "竖线" }, { value: "block", label: "方块" }, { value: "underline", label: "下划线" }]} /></div>
@@ -126,8 +137,12 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
             <div className="settings-field" key={key}><span>{name}</span><SelectField label={name} value={value.terminal[key]}
               change={(action) => update({ ...value, terminal: { ...value.terminal, [key]: action } })}
               options={[{ value: "none", label: "无操作" }, { value: "menu", label: "显示菜单" }, { value: "copy", label: "复制选区" }, { value: "paste", label: "粘贴" }]} /></div>)}
-          <DirectoryField label="终端日志目录" value={value.terminal.logDirectory}
+          <label className="checkbox"><input type="checkbox" checked={value.terminal.logEnabled}
+            onChange={(event) => update({ ...value, terminal: { ...value.terminal, logEnabled: event.target.checked } })} />记录终端日志</label>
+          <DirectoryField label="终端日志目录" value={value.terminal.logDirectory} defaultPath={defaultLogDirectory}
             change={(logDirectory) => update({ ...value, terminal: { ...value.terminal, logDirectory } })} />
+          {logPathError && <p className="inline-error" role="alert">{logPathError}</p>}
+          <p className="muted">日志设置从新会话起生效。</p>
           <label>最大缓存行数<input type="number" min={0} max={50000} step={100} value={value.terminal.scrollback}
             onChange={(event) => update({ ...value, terminal: { ...value.terminal, scrollback: Math.min(50000, Math.max(0, Math.floor(Number(event.target.value)))) } })} /></label>
         </>}
@@ -176,7 +191,8 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
                 if (!chord) return;
                 if (Object.entries(value.hotkeys).some(([other, bind]) => other !== key && bind === chord)
                   || ["Ctrl+,", "Meta+,"].includes(chord)
-                  || /^Alt\+[1-9]$/.test(chord)
+                  || (isMac ? /^Meta\+[1-9]$/ : /^Alt\+[1-9]$/).test(chord)
+                  || (isMac ? ["Meta+=", "Shift+Meta+=", "Meta+-", "Meta+0"] : ["Ctrl+=", "Ctrl+-", "Ctrl+0"]).includes(chord)
                   || ["Ctrl+Shift+C", "Ctrl+Shift+V", "Meta+C", "Meta+V", "Ctrl+C"].includes(chord)
                   || (value.terminal.ctrlV && chord === "Ctrl+V")) {
                   setError("该按键已被使用");
@@ -186,7 +202,7 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
                 setCapture(undefined);
               }}>{capture === key ? "按下组合键" : <kbd>{shortcutLabel(value.hotkeys[key])}</kbd>}</button>
           </div>)}
-            {group === "标签" && <div className="key-row"><span>切换到指定标签</span><kbd>Alt + 1–9</kbd></div>}
+            {group === "标签" && <div className="key-row"><span>切换到指定标签</span><kbd>{isMac ? "⌘" : "Alt"} + 1–9</kbd></div>}
           </section>)}
           <p className="muted">终端复制 / 粘贴 · Ctrl+Shift+C / Ctrl+Shift+V（macOS 使用 ⌘C / ⌘V）</p>
           {error && <p className="inline-error" role="alert">{error}</p>}
@@ -223,24 +239,29 @@ export function PreferencesDialog({ value, update, close, initialPage = "theme" 
   </Modal>;
 }
 
-function DirectoryField({ label, value, change }: { label: string; value: string; change: (path: string) => void }) {
+function DirectoryField({ label, value, defaultPath, change }: {
+  label: string; value: string; defaultPath?: string; change: (path: string) => void;
+}) {
+  const displayed = value || defaultPath || "";
   const inputId = useId();
   const [error, setError] = useState("");
   return <div className="settings-field">
     <label htmlFor={inputId}>{label}</label>
     <div className="path-input">
-      <input id={inputId} key={value} defaultValue={value} placeholder="可留空" onBlur={(event) => {
+      <input id={inputId} key={displayed} defaultValue={displayed} placeholder="可留空" onBlur={(event) => {
         const path = event.target.value.trim();
         if (path && !/^(?:[A-Za-z]:[\\\\/]|[\\\\]{2}|[~/]$|~[\\\\/]|\/)/.test(path)) {
           setError("请输入绝对路径或以 ~/ 开头的目录。");
           return;
         }
         setError("");
-        if (path !== value) change(path);
+        const next = path === defaultPath ? "" : path;
+        if (!next) event.target.value = defaultPath ?? "";
+        if (next !== value) change(next);
       }} />
       <button type="button" className="pill" onClick={() => void request<string | null>("pick_local_path", { directory: true })
         .then((path) => { if (path) { setError(""); change(path); } }).catch((failure) => setError(message(failure)))}>浏览…</button>
-      <button type="button" className="pill" disabled={!value} onClick={() => { setError(""); change(""); }}>清空</button>
+      <button type="button" className="pill" disabled={!value} onClick={() => { setError(""); change(""); }}>{defaultPath ? "恢复默认" : "清空"}</button>
     </div>
     {error && <p className="inline-error" role="alert">{error}</p>}
   </div>;
