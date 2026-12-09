@@ -524,9 +524,9 @@ function App() {
   useEffect(() => {
     if (!session || tab?.container) return;
     const clean = () => { void request("cleanup_shortcut_scripts", { id: session }).catch(() => undefined); };
-    clean();
+    const first = window.setTimeout(clean, 500);
     const timer = window.setInterval(clean, 6 * 60 * 60 * 1000);
-    return () => window.clearInterval(timer);
+    return () => { window.clearTimeout(first); window.clearInterval(timer); };
   }, [session, tab?.container]);
   const dockerHosts = tabs.filter((entry) => entry.host && !entry.container && entry.panes.some((pane) => online[pane.id]));
   const dockerHost = dockerHosts.find((entry) => entry.id === active)
@@ -638,9 +638,15 @@ function App() {
   const saveTrust = useCallback((before: Host, fingerprint?: string) => {
     if (!fingerprint || before.fingerprint === fingerprint) return;
     const current = readHosts().find((host) => host.id === before.id);
-    if (!current || current.hostname !== before.hostname || current.port !== before.port || current.fingerprint !== before.fingerprint) return;
-    writeHost(current.id, { ...current, fingerprint });
-    setHosts(readHosts());
+    if (current && current.hostname === before.hostname && current.port === before.port && current.fingerprint === before.fingerprint) {
+      writeHost(current.id, { ...current, fingerprint });
+      setHosts(readHosts());
+    }
+    setTabs((tabs) => tabs.map((tab) => {
+      const host = tab.host;
+      return host?.id === before.id && host.hostname === before.hostname && host.port === before.port
+        && host.fingerprint === before.fingerprint ? { ...tab, host: { ...host, fingerprint } } : tab;
+    }));
   }, []);
 
   async function testConnection(host: Connection) {

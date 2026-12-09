@@ -129,6 +129,7 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .terminal-pane { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .terminal-canvas { position: absolute; inset: 10px 6px 6px 10px; }
 .terminal-status { position: absolute; z-index: 1; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 16px; text-align: center; overflow-wrap: anywhere; color: var(--muted); background: var(--recess); }
+.terminal-startup-hint { position: absolute; z-index: 1; bottom: 9px; right: 12px; color: var(--terminal-fg, var(--muted)); opacity: .75; font-size: 12px; pointer-events: none; }
 .dock-space { display: flex; flex: 0 1 41%; min-height: 205px; }
 .dock-space.full { flex: 1; }
 .dock-space.collapsed { flex: 0 0 40px; min-height: 40px; }

@@ -51,6 +51,17 @@ function onXtermUserInput(terminal: Terminal, listener: () => void) {
 type ScriptPicker = { query: string; items: ReturnType<typeof runnableShortcuts>; index: number };
 type ScriptPickerPosition = { left: number; top?: number; bottom?: number; maxHeight: number };
 
+// IDs are shared with StartupStage in the desktop backend.
+const sshStartupStages: Partial<Record<number, readonly [string, string]>> = {
+  0: ["connecting", "正在连接 SSH 主机…"],
+  1: ["handshake", "正在协商 SSH 连接…"],
+  2: ["authenticating", "正在验证 SSH 凭据…"],
+  3: ["reuse", "正在复用 SSH 连接…"],
+  4: ["pty", "正在分配远端终端…"],
+  5: ["shell", "正在启动远端 Shell…"],
+  6: ["ptyReady", "正在准备远端 Shell…"],
+};
+
 type CursorOverlay = { text: string; left: number; top: number; rowHeight: number; maxWidth: number };
 
 type Props = {
@@ -162,7 +173,8 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     }
   }, [tool]);
   useEffect(() => { if (find) { findInput.current?.focus(); search(query); } }, [find]);
-  const [status, setStatus] = useState("正在启动终端…");
+  const [status, setStatus] = useState(pane.local ? "正在启动本地终端…" : "正在准备 SSH 终端…");
+  const [waitingForOutput, setWaitingForOutput] = useState(false);
   useEffect(() => {
     if (term.current) term.current.options.theme = terminalTheme(preferences.terminalPalette);
   }, [preferences.terminalPalette]);
@@ -210,6 +222,28 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       return;
     }
     let mounted = true;
+    let startupStarted = performance.now();
+    let startupPhaseStarted = startupStarted;
+    let startupPhase: string | undefined;
+    let receivedOutput = false;
+    let receivedPrompt = false;
+    let outputHintTimer: ReturnType<typeof setTimeout> | undefined;
+    const timingPrefix = "kavro.ssh." + pane.id + ".";
+    const timingNames = new Set<string>();
+
+    function recordStartup(name: string, start: number, end = performance.now()) {
+      if (pane.local) return;
+      const label = timingPrefix + name;
+      performance.clearMeasures(label);
+      performance.measure(label, { start, end });
+      timingNames.add(label);
+    }
+
+    function changeStartupPhase(phase?: string, now = performance.now()) {
+      if (startupPhase) recordStartup(startupPhase, startupPhaseStarted, now);
+      startupPhase = phase;
+      startupPhaseStarted = now;
+    }
     let opened = false;
     let ended = false;
     let resizeTimer: ReturnType<typeof setTimeout>;
@@ -404,6 +438,10 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       currentPreferences.current.terminal.preserveClear && params[0] === 3);
     const prompt = terminal.parser.registerOscHandler(133, (data) => {
       if (data !== "kavro-prompt") return false;
+      if (!receivedPrompt) {
+        receivedPrompt = true;
+        recordStartup("firstPrompt", startupStarted);
+      }
       if (currentScriptPicker.current) updateScriptPicker();
       command = "";
       recovering = false;
@@ -656,7 +694,9 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     const observer = new ResizeObserver(scheduleFit);
     observer.observe(element);
 
+    let activeEventStream = 0;
     function terminalEvents() {
+      const stream = ++activeEventStream;
       const events = new Channel<ArrayBuffer>();
       const decoder = new TextDecoder();
       let acknowledged = 0;
@@ -674,15 +714,31 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         });
       }
       events.onmessage = (event) => {
-        if (!mounted) return;
+        if (!mounted || stream !== activeEventStream) return;
         const frame = new Uint8Array(event);
         const payload = frame.subarray(1);
-        if (frame[0] === 0) terminal.write(payload);
-        else if (frame[0] === 1) terminal.write(payload, () => acknowledge(payload.length));
-        else if (frame[0] === 3) notify(decoder.decode(payload));
+        if (frame[0] === 0 || frame[0] === 1) {
+          if (payload.length && !receivedOutput) {
+            receivedOutput = true;
+            clearTimeout(outputHintTimer);
+            if (outputHintTimer !== undefined) setWaitingForOutput(false);
+            recordStartup("firstOutput", startupStarted);
+          }
+          if (frame[0] === 0) terminal.write(payload);
+          else terminal.write(payload, () => acknowledge(payload.length));
+        } else if (frame[0] === 3) notify(decoder.decode(payload));
+        else if (frame[0] === 4) {
+          const stage = sshStartupStages[payload[0]];
+          if (stage && !opened && !ended) {
+            changeStartupPhase(stage[0]);
+            setStatus(stage[1]);
+          }
+        }
         else if (frame[0] === 2) terminal.write("", () => {
           if (!mounted) return;
           ended = true;
+          clearTimeout(outputHintTimer);
+          setWaitingForOutput(false);
           stopLocalEcho();
           updateScriptPicker();
           onStatus(pane.id, false);
@@ -701,6 +757,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     }
 
     async function enterCredential(host: Connection, reason: string | null) {
+      if (mounted) setStatus("等待 SSH 凭据…");
       const auth = await askCredential(host, reason, pane.id);
       if (auth && mounted) {
         Object.assign(host, auth);
@@ -723,6 +780,11 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           const host: Connection & { settings: Preferences["ssh"] } = { ...pane.host, settings: options.ssh };
           let response: OpenResult | undefined;
           while (mounted) {
+            startupStarted = performance.now();
+            startupPhase = undefined;
+            receivedOutput = false;
+            receivedPrompt = false;
+            setStatus("正在连接 SSH 主机…");
             response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
             if (response.type === "connected") {
               if (mounted) {
@@ -732,7 +794,9 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
               break;
             }
             if (!mounted) return;
+            changeStartupPhase();
             if (response.type === "unverified") {
+              setStatus("等待确认 SSH 主机身份…");
               if (!await trust(host, response.fingerprint, pane.id, response.changed)) {
                 if (mounted) { setStatus("连接已取消"); setClosed(true); onStatus(pane.id, false); }
                 return;
@@ -758,13 +822,25 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           void request(closeCommand, { id: pane.id });
           return;
         }
+        const ready = performance.now();
+        changeStartupPhase(undefined, ready);
+        recordStartup("shellReady", startupStarted, ready);
         sendResize(terminal.cols, terminal.rows);
         setStatus("");
-        if (!ended) { onReconnected(); onStatus(pane.id, true); }
+        if (!ended) {
+          if (!pane.local && !receivedOutput) {
+            outputHintTimer = setTimeout(() => setWaitingForOutput(true), 180);
+          }
+          onReconnected();
+          onStatus(pane.id, true);
+        }
         if (sshTerminal && !inputOrigin) notify("当前终端组件不支持实时广播");
         if (focusOnOpen.current && element?.offsetWidth) terminal.focus();
       } catch (error) {
-        if (mounted) { setStatus(message(error)); setClosed(true); setInterrupted(retry > 0); onStatus(pane.id, false); }
+        if (mounted) {
+          changeStartupPhase();
+          setStatus(message(error)); setClosed(true); setInterrupted(retry > 0); onStatus(pane.id, false);
+        }
       } finally {
         if (pane.host) delete pane.host.secret;
       }
@@ -772,11 +848,13 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     void open();
     return () => {
       mounted = false;
+      for (const name of timingNames) performance.clearMeasures(name);
       for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.removeEventListener(event, updateSuggestions);
       observer.disconnect();
       resize.dispose();
       refit.current = undefined;
       clearTimeout(resizeTimer);
+      clearTimeout(outputHintTimer);
       element.removeEventListener("paste", clipboardPaste, true);
       pasteInput.current = undefined;
       stdin.dispose();
@@ -808,7 +886,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     const terminal = term.current;
     if (!terminal || !fontsReady) return;
     terminal.options.fontFamily = terminalFonts[currentPreferences.current.terminalFont];
-    if (!preferences.terminal.webgl) {
+    if (!preferences.terminal.gpuAcceleration) {
       webglAddon.current?.dispose();
       webglAddon.current = undefined;
     } else if (!webglAddon.current) {
@@ -820,7 +898,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       } catch { addon.dispose(); }
     }
     refit.current?.();
-  }, [pane, fontsReady, preferences.terminal.webgl]);
+  }, [pane, fontsReady, preferences.terminal.gpuAcceleration]);
 
   const retryDelay = [3, 6, 12, 20, 30][retry];
   const retrying = interrupted && preferences.terminal.autoReconnect && Boolean(reconnect) && !cancelledRetry && retryDelay !== undefined;
@@ -911,6 +989,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         <button className="icon" aria-label="查找下一处" disabled={!matched}>↓</button>
         <button type="button" className="icon" aria-label="关闭查找" onClick={hideSearch}>×</button>
       </form>}
+      {!status && waitingForOutput && <span className="terminal-startup-hint" role="status">Shell 已启动，等待远端输出…</span>}
       {(status || (closed && reconnect)) && <div className="terminal-status" role="status">
         {status.startsWith("正在") ? <LoaderCircle className="spin" size={17} /> : <TerminalSquare size={17} />}
         <span>{retrying ? "将在 " + retryIn + " 秒后进行第 " + (retry + 1) + "/5 次重连" : status || "SSH 会话已断开"}</span>

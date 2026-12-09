@@ -101,7 +101,7 @@ export function Telemetry({ session, expanded, toggle, children }: {
       if (active) timer = setTimeout(sample, wait);
       wait = expanded ? 3000 : 8000;
     }
-    void sample();
+    timer = setTimeout(sample, 500);
     return () => { active = false; clearTimeout(timer); };
   }, [session, expanded]);
   const { metrics, error, unsupported, points = [] } = result && result.session === session ? result : {};
@@ -208,15 +208,19 @@ export function Docker({ session, compact, compactHeader, tools, openContainer, 
   useEffect(() => {
     if (!session || data?.revision === revision) return;
     let current = true;
-    void request<DockerItem[]>("docker_list", { id: session, images }).then(
-      (items) => ({ items, revision }), (error) => ({ items: [], revision, error: message(error) }),
-    ).then((result) => {
-      if (current) setSnapshot((prior) => ({
-        ...(prior?.session === session ? prior : { session }), [listKey]: result,
-      }));
-    });
-    return () => { current = false; };
-  }, [session, images, revision, data?.revision, listKey]);
+    const list = () => {
+      void request<DockerItem[]>("docker_list", { id: session, images }).then(
+        (items) => ({ items, revision }), (error) => ({ items: [], revision, error: message(error) }),
+      ).then((result) => {
+        if (current) setSnapshot((prior) => ({
+          ...(prior?.session === session ? prior : { session }), [listKey]: result,
+        }));
+      });
+    };
+    const timer = compact && revision === 0 ? window.setTimeout(list, 500) : undefined;
+    if (timer === undefined) list();
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [session, images, revision, data?.revision, listKey, compact]);
   async function execute(target: string, key: string, label: string, name: string, object: string, force = false, volumes = false) {
     setActing(true);
     try {

@@ -45,11 +45,52 @@ struct SessionRegistry {
     quitting: bool,
     exit_ready: bool,
     entries: HashMap<String, Session>,
+    credential_generations: HashMap<String, u64>,
 }
 
 impl SessionRegistry {
     fn accepts_terminals(&self, label: &str) -> bool {
         !self.quitting && self.windows.contains(label) && !self.closing.contains(label)
+    }
+
+    fn validate_terminal_start(&self, window: &str, reused: Option<(&str, u64)>) -> Reply<()> {
+        if !self.accepts_terminals(window) {
+            return Err("窗口已关闭".into());
+        }
+        if reused.is_some_and(|(profile, generation)| self.credential_generation(profile) != generation) {
+            return Err("SSH 凭据已更改，请重新连接".into());
+        }
+        Ok(())
+    }
+
+    fn credential_generation(&self, profile: &str) -> u64 {
+        self.credential_generations
+            .get(profile)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn invalidate_credentials(&mut self, profile: String) -> u64 {
+        let generation = self.credential_generations.entry(profile).or_default();
+        *generation += 1;
+        *generation
+    }
+
+    fn reusable_remote(
+        &self,
+        window: &str,
+        identity: &ssh::ConnectionIdentity,
+        generation: u64,
+    ) -> Option<Arc<ssh::Remote>> {
+        self.entries
+            .values()
+            .find(|session| {
+                session.window == window
+                    && !session.input.is_closed()
+                    && !*session.shutdown.borrow()
+                    && session.remote.can_reuse(identity, generation)
+            })
+            .map(|session| session.remote.clone())
     }
 }
 
@@ -162,6 +203,7 @@ enum TerminalEvent {
     Output { bytes: Vec<u8>, tracked: bool },
     Exit { normal: bool },
     Warning { message: String },
+    Startup(ssh::StartupStage),
 }
 
 // One ordered IPC channel carries output, warnings and exit. The first byte is the frame type.
@@ -175,6 +217,7 @@ impl tauri::ipc::IpcResponse for TerminalEvent {
                 packet
             }
             Self::Exit { normal } => vec![2, u8::from(normal)],
+            Self::Startup(stage) => vec![4, stage as u8],
             Self::Warning { message } => {
                 let mut packet = vec![3];
                 packet.extend(message.into_bytes());
@@ -579,13 +622,16 @@ async fn save_ssh_credential(
     profile: String,
     identity: credentials::Identity,
     secret: String,
+    state: State<'_, Workspace>,
 ) -> Reply<()> {
-    credentials::remember(profile, identity, secret).await
+    let result = credentials::remember(profile.clone(), identity, secret).await;
+    state.0.lock().unwrap().invalidate_credentials(profile);
+    result
 }
 
 #[tauri::command]
 async fn test_ssh(host: ssh::Connection) -> Reply<ssh::OpenResult> {
-    match ssh::Remote::connect(host).await? {
+    match ssh::Remote::connect(host, |_| {}).await? {
         Ok(_) => Ok(ssh::OpenResult::Connected {
             credential_warning: None,
         }),
@@ -634,31 +680,82 @@ async fn open_ssh(
     events: Channel<TerminalEvent>,
     state: State<'_, Workspace>,
 ) -> Reply<ssh::OpenResult> {
-    match ssh::Remote::connect(host).await? {
-        Ok((remote, credential_warning)) => {
-            terminal::open_ssh(
-                &id,
-                cols,
-                rows,
-                None,
-                enhanced.unwrap_or(true),
-                terminal_log_path(window.app_handle(), log_directory),
-                plain_logs.unwrap_or(true),
-                events,
-                Arc::new(remote),
-                window.label(),
-                &state,
-            )
-            .await?;
-            Ok(ssh::OpenResult::Connected { credential_warning })
+    let identity = host.identity();
+    let fresh = host.requests_fresh_authentication();
+    let (generation, reused) = {
+        let sessions = state.0.lock().unwrap();
+        if !sessions.accepts_terminals(window.label()) {
+            return Err("窗口已关闭".into());
         }
-        Err(result) => Ok(result),
+        let generation = identity.as_ref().map_or(0, |identity| {
+            sessions.credential_generation(&identity.profile)
+        });
+        let reused = identity
+            .as_ref()
+            .filter(|_| !fresh)
+            .and_then(|identity| sessions.reusable_remote(window.label(), identity, generation));
+        (generation, reused)
+    };
+    let options = terminal::OpenOptions {
+        id: &id,
+        size: (cols, rows),
+        container: None,
+        enhanced: enhanced.unwrap_or(true),
+        log_directory: terminal_log_path(window.app_handle(), log_directory),
+        plain_logs: plain_logs.unwrap_or(true),
+        window: window.label(),
+    };
+    let report = |stage| {
+        let _ = events.send(TerminalEvent::Startup(stage));
+    };
+    if let (Some(remote), Some(identity)) = (reused, identity.as_ref()) {
+        report(ssh::StartupStage::ReusingConnection);
+        if terminal::open_ssh(
+            options.clone(),
+            events.clone(),
+            remote,
+            Some((&identity.profile, generation)),
+            &state,
+        )
+        .await
+        .is_ok()
+        {
+            return Ok(ssh::OpenResult::Connected {
+                credential_warning: None,
+            });
+        }
+        if !state.0.lock().unwrap().accepts_terminals(window.label()) {
+            return Err("窗口已关闭".into());
+        }
     }
+    let generation = identity.as_ref().map_or(0, |identity| {
+        state.0.lock().unwrap().credential_generation(&identity.profile)
+    });
+    let (mut remote, credential_warning) = match ssh::Remote::connect(host, report).await? {
+        Ok(result) => result,
+        Err(result) => return Ok(result),
+    };
+    if let Some(identity) = identity {
+        let mut sessions = state.0.lock().unwrap();
+        let current = sessions.credential_generation(&identity.profile);
+        if generation == current && sessions.accepts_terminals(window.label()) {
+            let generation = if fresh {
+                sessions.invalidate_credentials(identity.profile.clone())
+            } else {
+                generation
+            };
+            remote.allow_reuse(identity, generation);
+        }
+    }
+    terminal::open_ssh(options, events, Arc::new(remote), None, &state).await?;
+    Ok(ssh::OpenResult::Connected { credential_warning })
 }
 
 #[tauri::command]
-async fn forget_ssh_credential(profile: String) -> Reply<()> {
-    credentials::forget(profile).await
+async fn forget_ssh_credential(profile: String, state: State<'_, Workspace>) -> Reply<()> {
+    let result = credentials::forget(profile.clone()).await;
+    state.0.lock().unwrap().invalidate_credentials(profile);
+    result
 }
 
 #[tauri::command]
@@ -676,20 +773,16 @@ async fn split_ssh(
     state: State<'_, Workspace>,
 ) -> Reply<()> {
     let remote = state.remote(&source)?;
-    terminal::open_ssh(
-        &id,
-        cols,
-        rows,
+    let options = terminal::OpenOptions {
+        id: &id,
+        size: (cols, rows),
         container,
-        enhanced.unwrap_or(true),
-        terminal_log_path(window.app_handle(), log_directory),
-        plain_logs.unwrap_or(true),
-        events,
-        remote,
-        window.label(),
-        &state,
-    )
-    .await
+        enhanced: enhanced.unwrap_or(true),
+        log_directory: terminal_log_path(window.app_handle(), log_directory),
+        plain_logs: plain_logs.unwrap_or(true),
+        window: window.label(),
+    };
+    terminal::open_ssh(options, events, remote, None, &state).await
 }
 
 #[tauri::command]

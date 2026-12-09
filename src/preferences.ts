@@ -189,7 +189,7 @@ export const shortcuts = [
 
 export type MouseAction = "none" | "menu" | "copy" | "paste";
 export const terminalDefaults = {
-  copyOnSelect: true, autoReconnect: false, enhanced: true, history: true, webgl: false, localEcho: false,
+  copyOnSelect: true, autoReconnect: false, enhanced: true, history: true, gpuAcceleration: false, localEcho: false,
   bell: false, ctrlV: false, smartCopy: false, plainLogs: true, cursorBlink: true, cursorStyle: "bar" as "bar" | "block" | "underline", scrollback: 5000, preserveClear: false,
   logEnabled: false, logDirectory: "",
   middleClick: (isLinux ? "paste" : "none") as MouseAction, rightClick: "paste" as MouseAction,
@@ -270,6 +270,8 @@ export function readPreferences(): Preferences {
     let networkProxy = "";
     try { if (typeof value.networkProxy === "string") networkProxy = normalizeProxy(value.networkProxy); }
     catch { /* An invalid stored address uses the default connection. */ }
+    // The old WebGL flag was persisted with a default of true. Only the new option is explicit.
+    const { webgl: _legacyWebgl, ...terminal } = (value.terminal ?? {}) as Partial<Preferences["terminal"]> & { webgl?: boolean };
     return {
       appTheme: value.appTheme && Object.hasOwn(appThemes, value.appTheme) ? value.appTheme : defaults.appTheme,
       terminalPalette: terminalPalette && Object.hasOwn(palettes, terminalPalette) ? terminalPalette : defaults.terminalPalette,
@@ -290,7 +292,7 @@ export function readPreferences(): Preferences {
       updatePolicy: value.updatePolicy === "notify" || value.updatePolicy === "off" ? value.updatePolicy : defaults.updatePolicy,
       wheelZoom: value.wheelZoom !== false,
       suggest: value.suggest !== false,
-      terminal: { ...terminalDefaults, ...value.terminal, scrollback: bounded(value.terminal?.scrollback, 5000, 50000),
+      terminal: { ...terminalDefaults, ...terminal, gpuAcceleration: terminal.gpuAcceleration === true, scrollback: bounded(value.terminal?.scrollback, 5000, 50000),
         logEnabled: value.terminal?.logEnabled ?? Boolean(value.terminal?.logDirectory?.trim()),
         logDirectory: typeof value.terminal?.logDirectory === "string" ? value.terminal.logDirectory : "" },
       ssh: {

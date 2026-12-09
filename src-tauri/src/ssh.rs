@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::OnceCell;
+use tokio::{net::{lookup_host, TcpStream}, sync::OnceCell};
 
 use crate::{credentials, Reply};
 
@@ -32,12 +32,55 @@ pub struct Connection {
     remember: bool,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct ConnectSettings {
     timeout: Option<u64>,
     keepalive: Option<u64>,
     keepalive_failures: Option<usize>,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct ConnectionIdentity {
+    pub profile: String,
+    hostname: String,
+    port: u16,
+    username: String,
+    fingerprint: String,
+    key_file: Option<String>,
+    agent: bool,
+    settings: ConnectSettings,
+}
+
+impl Connection {
+    pub fn identity(&self) -> Option<ConnectionIdentity> {
+        Some(ConnectionIdentity {
+            profile: self.id.clone(),
+            hostname: self.hostname.trim().to_owned(),
+            port: self.port,
+            username: self.username.trim().to_owned(),
+            fingerprint: self.fingerprint.clone()?,
+            key_file: self.key_file.clone().filter(|path| !path.trim().is_empty()),
+            agent: self.agent,
+            settings: self.settings.clone(),
+        })
+    }
+
+    pub fn requests_fresh_authentication(&self) -> bool {
+        self.secret.is_some() || self.previous_fingerprint.is_some() || self.remember
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum StartupStage {
+    Connecting = 0,
+    Handshake = 1,
+    Authenticating = 2,
+    ReusingConnection = 3,
+    OpeningPty = 4,
+    StartingShell = 5,
+    PtyReady = 6,
 }
 
 #[derive(Serialize)]
@@ -71,14 +114,49 @@ impl client::Handler for CheckKey {
     }
 }
 
+type SshChannel = russh::Channel<client::Msg>;
+
+// A timed-out open can still succeed remotely. Keep ownership until it can be closed.
+pub struct OpeningChannel(Option<SshChannel>);
+
+impl OpeningChannel {
+    pub fn channel_mut(&mut self) -> &mut SshChannel {
+        self.0.as_mut().expect("opening SSH channel")
+    }
+
+    pub fn into_channel(mut self) -> SshChannel {
+        self.0.take().expect("established SSH channel")
+    }
+}
+
+impl Drop for OpeningChannel {
+    fn drop(&mut self) {
+        if let Some(channel) = self.0.take() {
+            tauri::async_runtime::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(1), channel.close()).await;
+            });
+        }
+    }
+}
+
 pub struct Remote {
     pub hostname: String,
-    pub handle: client::Handle<CheckKey>,
+    pub handle: Arc<client::Handle<CheckKey>>,
+    reuse: Option<(ConnectionIdentity, u64)>,
+    terminal_open: Arc<tokio::sync::Semaphore>,
+    closing: Arc<tokio::sync::Notify>,
     sftp: OnceCell<SftpSession>,
     directory_sftp: Mutex<Option<SftpSession>>,
     bash: OnceCell<bool>,
     linux: OnceCell<bool>,
     last_sample: Mutex<Option<Sample>>,
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.terminal_open.close();
+        self.closing.notify_one();
+    }
 }
 
 async fn authenticate_agent(
@@ -156,8 +234,66 @@ async fn authenticate_agent(
     Err("SSH Agent 中的密钥未能通过认证".into())
 }
 
+async fn connect_tcp(hostname: &str, port: u16) -> std::io::Result<TcpStream> {
+    let addresses: Vec<_> = lookup_host((hostname, port)).await?.collect();
+    let Some(first) = addresses.first() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "未解析到主机地址",
+        ));
+    };
+    let prefer_ipv4 = first.is_ipv4();
+    let (preferred, alternate): (Vec<_>, Vec<_>) = addresses
+        .into_iter()
+        .partition(|address| address.is_ipv4() == prefer_ipv4);
+    if alternate.is_empty() {
+        return TcpStream::connect(preferred.as_slice()).await;
+    }
+
+    let mut first = Box::pin(TcpStream::connect(preferred.as_slice()));
+    tokio::select! {
+        result = &mut first => match result {
+            Ok(stream) => Ok(stream),
+            Err(_) => TcpStream::connect(alternate.as_slice()).await,
+        },
+        _ = tokio::time::sleep(Duration::from_millis(250)) => {
+            futures_util::future::select_ok([first, Box::pin(TcpStream::connect(alternate.as_slice()))])
+                .await.map(|(stream, _)| stream)
+        }
+    }
+}
+
 impl Remote {
-    pub async fn connect(host: Connection) -> Reply<Result<(Self, Option<String>), OpenResult>> {
+    fn authenticated(hostname: &str, handle: client::Handle<CheckKey>) -> Self {
+        Self {
+            hostname: hostname.to_owned(),
+            handle: Arc::new(handle),
+            reuse: None,
+            terminal_open: Arc::new(tokio::sync::Semaphore::new(1)),
+            closing: Arc::new(tokio::sync::Notify::new()),
+            sftp: OnceCell::new(),
+            directory_sftp: Mutex::new(None),
+            bash: OnceCell::new(),
+            linux: OnceCell::new(),
+            last_sample: Mutex::new(None),
+        }
+    }
+
+    pub fn allow_reuse(&mut self, identity: ConnectionIdentity, generation: u64) {
+        self.reuse = Some((identity, generation));
+    }
+
+    pub fn can_reuse(&self, identity: &ConnectionIdentity, generation: u64) -> bool {
+        self.reuse
+            .as_ref()
+            .is_some_and(|(current, epoch)| current == identity && *epoch == generation)
+            && !self.handle.is_closed()
+    }
+
+    pub async fn connect(
+        host: Connection,
+        report: impl Fn(StartupStage),
+    ) -> Reply<Result<(Self, Option<String>), OpenResult>> {
         let hostname = host.hostname.trim();
         let username = host.username.trim();
         if hostname.is_empty() || username.is_empty() || host.port == 0 {
@@ -171,17 +307,23 @@ impl Remote {
         let keepalive = host.settings.keepalive.unwrap_or(20).min(300);
         let timeout = Duration::from_secs(host.settings.timeout.unwrap_or(15).clamp(5, 120));
         let config = Arc::new(client::Config {
-            nodelay: true,
             keepalive_interval: (keepalive != 0).then(|| Duration::from_secs(keepalive)),
             keepalive_max: host.settings.keepalive_failures.unwrap_or(3).clamp(1, 20),
             ..Default::default()
         });
-        let connection = tokio::time::timeout(
-            timeout,
-            client::connect(config, (hostname, host.port), verifier),
-        )
-        .await
-        .map_err(|_| "SSH 握手超时".to_owned())?;
+        report(StartupStage::Connecting);
+        let deadline = tokio::time::Instant::now() + timeout;
+        let socket = tokio::time::timeout_at(deadline, connect_tcp(hostname, host.port))
+            .await
+            .map_err(|_| "连接 SSH 主机超时".to_owned())?
+            .map_err(|error| format!("连接 SSH 主机失败 · {error}"))?;
+        // connect_stream receives an existing socket and does not set TCP_NODELAY.
+        let _ = socket.set_nodelay(true);
+        report(StartupStage::Handshake);
+        let connection =
+            tokio::time::timeout_at(deadline, client::connect_stream(config, socket, verifier))
+                .await
+                .map_err(|_| "SSH 握手超时".to_owned())?;
         let mut handle = match connection {
             Ok(handle) => handle,
             Err(error) => {
@@ -196,6 +338,7 @@ impl Remote {
                 return Err(format!("SSH 握手失败 · {error}"));
             }
         };
+        report(StartupStage::Authenticating);
         let identity = credentials::Identity {
             hostname: hostname.to_owned(),
             port: host.port,
@@ -211,18 +354,7 @@ impl Remote {
             )
             .await
             .map_err(|_| "SSH Agent 认证超时".to_owned())??;
-            return Ok(Ok((
-                Self {
-                    hostname: hostname.to_owned(),
-                    handle,
-                    sftp: OnceCell::new(),
-                    directory_sftp: Mutex::new(None),
-                    bash: OnceCell::new(),
-                    linux: OnceCell::new(),
-                    last_sample: Mutex::new(None),
-                },
-                None,
-            )));
+            return Ok(Ok((Self::authenticated(hostname, handle), None)));
         }
         let mut read_error = None;
         let mut migrate_credential = false;
@@ -301,36 +433,63 @@ impl Remote {
         } else {
             None
         };
-        Ok(Ok((
-            Self {
-                hostname: hostname.to_owned(),
-                handle,
-                sftp: OnceCell::new(),
-                    directory_sftp: Mutex::new(None),
-                bash: OnceCell::new(),
-                linux: OnceCell::new(),
-                last_sample: Mutex::new(None),
-            },
-            warning,
-        )))
+        Ok(Ok((Self::authenticated(hostname, handle), warning)))
+    }
+
+    pub async fn open_terminal_channel(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Reply<OpeningChannel> {
+        let (mut send, receive) = tokio::sync::oneshot::channel();
+        let handle = self.handle.clone();
+        let opening = self.terminal_open.clone();
+        let closing = self.closing.clone();
+        tauri::async_runtime::spawn(async move {
+            let _permit = tokio::select! {
+                biased;
+                _ = send.closed() => return,
+                permit = opening.acquire() => match permit {
+                    Ok(permit) => permit,
+                    Err(_) => return,
+                },
+            };
+            let result = tokio::select! {
+                _ = closing.notified() => return,
+                result = handle.channel_open_session() => result,
+            };
+            let _ = send.send(
+                result
+                    .map(|channel| OpeningChannel(Some(channel)))
+                    .map_err(|error| error.to_string()),
+            );
+        });
+        tokio::time::timeout_at(deadline, receive)
+            .await
+            .map_err(|_| "打开 SSH 通道超时".to_owned())?
+            .map_err(|_| "无法打开 SSH 通道".to_owned())?
     }
 
     pub async fn uses_bash(&self) -> bool {
-        *self
-            .bash
-            .get_or_init(|| async {
-                tokio::time::timeout(Duration::from_secs(2), self.exec("echo \"$SHELL\""))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .is_some_and(|shell| {
-                        shell
-                            .lines()
-                            .last()
-                            .is_some_and(|line| line.ends_with("/bash"))
-                    })
+        self.bash
+            .get_or_try_init(|| async {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                let mut channel = self.open_terminal_channel(deadline).await?;
+                let shell = tokio::time::timeout_at(
+                    deadline,
+                    Self::execute(channel.channel_mut(), "echo \"$SHELL\""),
+                )
+                .await
+                .map_err(|_| "读取远端 Shell 类型超时".to_owned())??;
+                let shell = shell
+                    .lines()
+                    .last()
+                    .filter(|line| !line.trim().is_empty())
+                    .ok_or("远端未提供 Shell 类型")?;
+                Ok::<_, String>(shell.ends_with("/bash"))
             })
             .await
+            .copied()
+            .unwrap_or(false)
     }
 
     async fn open_sftp(&self) -> Reply<SftpSession> {
@@ -369,38 +528,42 @@ impl Remote {
                 .channel_open_session()
                 .await
                 .map_err(|error| error.to_string())?;
-            channel
-                .exec(true, command)
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut out = Vec::new();
-            let mut err = Vec::new();
-            let mut status = None;
-            while let Some(event) = channel.wait().await {
-                match event {
-                    ChannelMsg::Data { data } => out.extend_from_slice(&data),
-                    ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data),
-                    ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
-                    ChannelMsg::Close => break,
-                    _ => {}
-                }
-                if out.len() + err.len() > 4 * 1024 * 1024 {
-                    let _ = channel.close().await;
-                    return Err("远端输出超过 4 MiB".into());
-                }
-            }
-            if status == Some(0) {
-                return Ok(String::from_utf8_lossy(&out).into_owned());
-            }
-            let error = String::from_utf8_lossy(&err);
-            if !error.trim().is_empty() {
-                return Err(error.trim().into());
-            }
-            Err(format!("远端命令执行失败 ({status:?})"))
+            Self::execute(&mut channel, command).await
         };
         tokio::time::timeout(Duration::from_secs(30), run)
             .await
             .map_err(|_| "远端命令超时".to_owned())?
+    }
+
+    async fn execute(channel: &mut SshChannel, command: &str) -> Reply<String> {
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut status = None;
+        while let Some(event) = channel.wait().await {
+            match event {
+                ChannelMsg::Data { data } => out.extend_from_slice(&data),
+                ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+            if out.len() + err.len() > 4 * 1024 * 1024 {
+                let _ = channel.close().await;
+                return Err("远端输出超过 4 MiB".into());
+            }
+        }
+        if status == Some(0) {
+            return Ok(String::from_utf8_lossy(&out).into_owned());
+        }
+        let error = String::from_utf8_lossy(&err);
+        if !error.trim().is_empty() {
+            return Err(error.trim().into());
+        }
+        Err(format!("远端命令执行失败 ({status:?})"))
     }
 
     pub async fn docker_list(&self, images: bool) -> Reply<Vec<serde_json::Value>> {

@@ -11,7 +11,7 @@ use tokio::{
 };
 
 use crate::{
-    ssh::{docker_id, Remote},
+    ssh::{docker_id, Remote, StartupStage},
     Reply, Session, TerminalEvent, Workspace, EXIT_GRACE, EXIT_INTERRUPT_DELAY,
 };
 
@@ -71,6 +71,7 @@ pub async fn send(id: &str, input: Input, state: &Workspace) -> Reply<()> {
 async fn wait_for_ssh_reply(
     channel: &mut russh::Channel<russh::client::Msg>,
     events: &Channel<TerminalEvent>,
+    buffered: &mut Option<Vec<u8>>,
     rejection: &str,
 ) -> Reply<()> {
     while let Some(message) = channel.wait().await {
@@ -78,12 +79,15 @@ async fn wait_for_ssh_reply(
             ChannelMsg::Success => return Ok(()),
             ChannelMsg::Failure | ChannelMsg::Close | ChannelMsg::Eof => break,
             ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                events
-                    .send(TerminalEvent::Output {
-                        bytes: data.to_vec(),
-                        tracked: false,
-                    })
-                    .map_err(|error| error.to_string())?;
+                if let Some(buffer) = buffered {
+                    if buffer.len() + data.len() > OUTPUT_IN_FLIGHT_BYTES {
+                        return Err("SSH 启动输出过多".into());
+                    }
+                    buffer.extend_from_slice(&data);
+                } else {
+                    events.send(TerminalEvent::Output { bytes: data.to_vec(), tracked: false })
+                        .map_err(|error| error.to_string())?;
+                }
             }
             _ => {}
         }
@@ -124,45 +128,68 @@ else
 fi
 "#;
 
+#[derive(Clone)]
+pub struct OpenOptions<'a> {
+    pub id: &'a str,
+    pub size: (u16, u16),
+    pub container: Option<String>,
+    pub enhanced: bool,
+    pub log_directory: Reply<Option<std::path::PathBuf>>,
+    pub plain_logs: bool,
+    pub window: &'a str,
+}
+
 pub async fn open_ssh(
-    id: &str,
-    cols: u16,
-    rows: u16,
-    container: Option<String>,
-    enhanced: bool,
-    log_directory: Reply<Option<std::path::PathBuf>>,
-    plain_logs: bool,
+    options: OpenOptions<'_>,
     events: Channel<TerminalEvent>,
     remote: Arc<Remote>,
-    window: &str,
+    reused: Option<(&str, u64)>,
     state: &Workspace,
 ) -> Reply<()> {
+    let OpenOptions {
+        id,
+        size: (cols, rows),
+        container,
+        enhanced,
+        log_directory,
+        plain_logs,
+        window,
+    } = options;
+    let deadline = Instant::now()
+        + if reused.is_some() {
+            Duration::from_secs(4)
+        } else {
+            Duration::from_secs(15)
+        };
+    let _ = events.send(TerminalEvent::Startup(StartupStage::OpeningPty));
     let container = container.as_deref().map(docker_id).transpose()?;
-    let prepare_pty = async {
-        let mut channel = remote
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(|error| error.to_string())?;
-        channel
-            .request_pty(
-                true,
-                "xterm-256color",
-                cols.max(1).into(),
-                rows.max(1).into(),
-                0,
-                0,
-                &[],
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        wait_for_ssh_reply(&mut channel, &events, "目标主机拒绝分配 SSH 终端").await?;
-        Ok::<_, String>(channel)
-    };
-    let probe_shell = async { enhanced && container.is_none() && remote.uses_bash().await };
+    let mut opening = remote.open_terminal_channel(deadline).await?;
+    let channel = opening.channel_mut();
+    let mut buffered = reused.map(|_| Vec::new());
     let connect = async {
-        let (channel, use_bash) = tokio::join!(prepare_pty, probe_shell);
-        let mut channel = channel?;
+        let prepare_pty = async {
+            channel
+                .request_pty(
+                    true,
+                    "xterm-256color",
+                    cols.max(1).into(),
+                    rows.max(1).into(),
+                    0,
+                    0,
+                    &[],
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            wait_for_ssh_reply(channel, &events, &mut buffered, "目标主机拒绝分配 SSH 终端").await?;
+            let _ = events.send(TerminalEvent::Startup(StartupStage::PtyReady));
+            Ok::<(), String>(())
+        };
+        let probe_shell = async {
+            Ok(enhanced && container.is_none() && remote.uses_bash().await)
+        };
+        let ((), use_bash) = tokio::try_join!(prepare_pty, probe_shell)?;
+        state.0.lock().unwrap().validate_terminal_start(window, reused)?;
+        let _ = events.send(TerminalEvent::Startup(StartupStage::StartingShell));
         if let Some(container) = container {
             let command = format!("docker exec -it {container} sh -c 'command -v bash >/dev/null && exec bash; exec sh'");
             channel
@@ -183,10 +210,9 @@ pub async fn open_ssh(
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        wait_for_ssh_reply(&mut channel, &events, "目标主机拒绝启动 SSH Shell").await?;
-        Ok::<_, String>(channel)
+        wait_for_ssh_reply(channel, &events, &mut buffered, "目标主机拒绝启动 SSH Shell").await
     };
-    let channel = tokio::time::timeout(Duration::from_secs(15), connect)
+    tokio::time::timeout_at(deadline, connect)
         .await
         .map_err(|_| "SSH 终端启动超时".to_owned())??;
 
@@ -207,9 +233,7 @@ pub async fn open_ssh(
     let output_flow = Arc::new(OutputFlow::default());
     {
         let mut sessions = state.0.lock().unwrap();
-        if !sessions.accepts_terminals(window) {
-            return Err("窗口已关闭".into());
-        }
+        sessions.validate_terminal_start(window, reused)?;
         if sessions.entries.contains_key(id) {
             return Err("终端 ID 已存在".into());
         }
@@ -224,7 +248,11 @@ pub async fn open_ssh(
             },
         );
     }
+    let channel = opening.into_channel();
     tauri::async_runtime::spawn(async move {
+        if let Some(bytes) = buffered.filter(|bytes| !bytes.is_empty()) {
+            let _ = output_flow.send(&events, bytes);
+        }
         let mut logger = match log_directory {
             Ok(Some(path)) => {
                 let (send, receive) = async_mpsc::channel(64);

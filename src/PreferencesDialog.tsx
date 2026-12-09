@@ -194,7 +194,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
           <label className="settings-row">最大缓存行数<input type="number" min={0} max={50000} step={100} value={value.terminal.scrollback}
             onChange={(event) => update({ ...value, terminal: { ...value.terminal, scrollback: Math.min(50000, Math.max(0, Math.floor(Number(event.target.value)))) } })} /></label>
           <div className="settings-options">
-            {([["webgl", "GPU 加速（WebGL）"], ["bell", "终端提示音"], ["cursorBlink", "光标闪烁"], ["preserveClear", "清屏时保留回滚记录"]] as const).map(([key, name]) =>
+            {([["gpuAcceleration", "GPU 加速（WebGL）"], ["bell", "终端提示音"], ["cursorBlink", "光标闪烁"], ["preserveClear", "清屏时保留回滚记录"]] as const).map(([key, name]) =>
               <label key={key} className="settings-switch"><input type="checkbox" role="switch" checked={value.terminal[key]}
                 onChange={(event) => update({ ...value, terminal: { ...value.terminal, [key]: event.target.checked } })} />{name}</label>)}
           </div>
