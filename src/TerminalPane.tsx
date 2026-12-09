@@ -48,6 +48,9 @@ function onXtermUserInput(terminal: Terminal, listener: () => void) {
   return _core?.coreService?.onUserInput?.(listener);
 }
 
+type ScriptPicker = { query: string; items: ReturnType<typeof runnableShortcuts>; index: number };
+type ScriptPickerPosition = { left: number; top?: number; bottom?: number; maxHeight: number };
+
 type Props = {
   pane: Pane;
   autoFocus: boolean;
@@ -66,7 +69,7 @@ type Props = {
   onReconnected: () => void;
   reconnect?: (automatic?: boolean) => void;
   registerBroadcastReceiver: (id: string, receive: (input: BroadcastInput) => void) => () => void;
-  forwardTerminalInput: (source: string, input: BroadcastInput) => void;
+  forwardTerminalInput: (source: string, input: BroadcastInput) => boolean;
   tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean };
 };
 
@@ -86,29 +89,32 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
   const currentPreferences = useRef(preferences);
   currentPreferences.current = preferences;
   const finder = useRef<SearchAddon | null>(null);
-  const scriptSearch = useRef<HTMLInputElement>(null);
-  const composingScriptQuery = useRef(false);
   const scriptListId = useId();
-  const [scriptPicker, setScriptPicker] = useState<{ query: string; items: ReturnType<typeof runnableShortcuts>; index: number }>();
-  const pickerOpen = Boolean(scriptPicker);
-  const scriptMatches = scriptPicker?.items.filter((item) => item.name.toLocaleLowerCase().includes(scriptPicker.query.toLocaleLowerCase())) ?? [];
-  useEffect(() => { if (pickerOpen) scriptSearch.current?.focus(); }, [pickerOpen]);
-  useEffect(() => { if (!autoFocus) setScriptPicker(undefined); }, [autoFocus]);
+  const scriptSelection = useRef<(id: string) => void>(undefined);
+  const currentScriptPicker = useRef<ScriptPicker | undefined>(undefined);
+  const onScriptPickRef = useRef(onScriptPick);
+  onScriptPickRef.current = onScriptPick;
+  const [scriptPicker, setScriptPicker] = useState<ScriptPicker>();
+  const [scriptPosition, setScriptPosition] = useState<ScriptPickerPosition>();
+  function updateScriptPicker(next?: ScriptPicker) {
+    currentScriptPicker.current = next;
+    setScriptPicker(next);
+    if (!next) setScriptPosition(undefined);
+  }
+  useEffect(() => { if (!autoFocus) updateScriptPicker(); }, [autoFocus]);
+  const pickerVisible = Boolean(scriptPosition);
   useEffect(() => {
-    if (scriptPicker) document.getElementById(scriptListId + "-" + scriptPicker.index)?.scrollIntoView({ block: "nearest" });
-  }, [scriptListId, scriptPicker]);
-  function updateScriptQuery(query: string) {
-    if (!scriptPicker) return;
-    if (!composingScriptQuery.current && !scriptPicker.items.some((item) => item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) {
-      closeScriptPicker();
-    } else setScriptPicker({ ...scriptPicker, query, index: 0 });
-  }
-  function closeScriptPicker(id?: string) {
-    composingScriptQuery.current = false;
-    setScriptPicker(undefined);
-    term.current?.focus();
-    if (id) onScriptPick(id);
-  }
+    const input = term.current?.textarea;
+    if (!scriptPicker || !pickerVisible || !input) return;
+    const optionId = scriptListId + "-" + scriptPicker.index;
+    document.getElementById(optionId)?.scrollIntoView({ block: "nearest" });
+    input.setAttribute("aria-controls", scriptListId);
+    input.setAttribute("aria-activedescendant", optionId);
+    return () => {
+      input.removeAttribute("aria-controls");
+      input.removeAttribute("aria-activedescendant");
+    };
+  }, [scriptListId, scriptPicker, pickerVisible]);
   const findInput = useRef<HTMLInputElement>(null);
   const [find, setFind] = useState(false);
   const [query, setQuery] = useState("");
@@ -240,37 +246,77 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     const updateSuggestions = () => { favorites = shortcutSuggestions(); };
     for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.addEventListener(event, updateSuggestions);
     let inputCell: { x: number; y: number } | undefined;
-    const cursorLayout = terminal.onScroll(() => positionPrediction());
+    const cursorLayout = terminal.onScroll(positionOverlays);
+    function cursorPosition() {
+      const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
+      const frame = element?.parentElement?.getBoundingClientRect();
+      const buffer = terminal.buffer.active;
+      if (!screen?.clientWidth || !frame || !terminal.cols || !terminal.rows || buffer.type !== "normal"
+        || buffer.viewportY !== buffer.baseY) return;
+      const bounds = screen.getBoundingClientRect();
+      const rowHeight = bounds.height / terminal.rows;
+      const columnWidth = bounds.width / terminal.cols;
+      return {
+        left: bounds.left - frame.left + buffer.cursorX * columnWidth,
+        top: bounds.top - frame.top + buffer.cursorY * rowHeight,
+        rowHeight, columnWidth, frame,
+      };
+    }
+    function positionScripts() {
+      const picker = currentScriptPicker.current;
+      if (!picker) return;
+      const cursor = cursorPosition();
+      if (!cursor) { updateScriptPicker(); return; }
+      const { frame, top, rowHeight } = cursor;
+      const gap = 6;
+      const below = top + rowHeight + gap;
+      const above = top - gap;
+      const roomBelow = frame.height - below - gap;
+      const roomAbove = above - gap;
+      const needs = Math.min(220, picker.items.length * 30 + 10);
+      const placeBelow = roomBelow >= needs || roomBelow >= roomAbove;
+      const maxHeight = Math.min(220, placeBelow ? roomBelow : roomAbove);
+      if (maxHeight < 24) { updateScriptPicker(); return; }
+      const width = Math.min(310, frame.width - 2 * gap);
+      const left = Math.max(gap, Math.min(cursor.left, frame.width - width - gap));
+      setScriptPosition(placeBelow
+        ? { left, top: below, maxHeight }
+        : { left, bottom: frame.height - above, maxHeight });
+    }
+    function positionOverlays() {
+      positionPrediction();
+      positionScripts();
+    }
     function positionPrediction() {
       predictionVisible = false;
-      const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
-      if (!currentPreferences.current.suggest || !suggestion || !screen || !terminal.cols || !terminal.rows || !screen.clientWidth) {
+      if (!currentPreferences.current.suggest || !suggestion) {
         setPrediction(undefined);
         return;
       }
-      const bounds = screen.getBoundingClientRect();
-      const frame = element?.parentElement?.getBoundingClientRect();
-      if (!frame || terminal.buffer.active.type !== "normal") { setPrediction(undefined); return; }
+      const cursor = cursorPosition();
+      if (!cursor) {
+        setPrediction(undefined);
+        return;
+      }
       const buffer = terminal.buffer.active;
       const cursorX = buffer.cursorX;
       const cursorRow = buffer.baseY + buffer.cursorY;
-      const cursorY = cursorRow - buffer.viewportY;
       if (!inputCell || command === undefined || cursorRow !== inputCell.y || cursorX !== inputCell.x + command.length
         || buffer.getLine(cursorRow)?.translateToString(false, inputCell.x, cursorX) !== command) {
         setPrediction(undefined);
         return;
       }
-      if (cursorX >= terminal.cols - 1 || cursorY < 0 || cursorY >= terminal.rows || buffer.viewportY !== buffer.baseY) {
+      if (cursorX >= terminal.cols - 1) {
         setPrediction(undefined);
         return;
       }
       predictionVisible = true;
       setPrediction({
         text: suggestion.slice(0, terminal.cols - cursorX),
-        left: bounds.left - frame.left + cursorX * bounds.width / terminal.cols,
-        top: bounds.top - frame.top + cursorY * bounds.height / terminal.rows,
-        rowHeight: bounds.height / terminal.rows,
-        maxWidth: bounds.width * (terminal.cols - cursorX) / terminal.cols,
+        left: cursor.left,
+        top: cursor.top,
+        rowHeight: cursor.rowHeight,
+        maxWidth: cursor.columnWidth * (terminal.cols - cursorX),
       });
     }
     const predictionLayout = terminal.onWriteParsed(() => {
@@ -290,7 +336,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           }
         }
       }
-      positionPrediction();
+      positionOverlays();
     });
     function refreshPrediction() {
       suggestion = currentPreferences.current.suggest && command && command.length >= 2
@@ -302,6 +348,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       currentPreferences.current.terminal.preserveClear && params[0] === 3);
     const prompt = terminal.parser.registerOscHandler(133, (data) => {
       if (data !== "kavro-prompt") return false;
+      if (currentScriptPicker.current) updateScriptPicker();
       command = "";
       recovering = false;
       const buffer = terminal.buffer.active;
@@ -310,22 +357,24 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       return true;
     });
     terminal.attachCustomKeyEventHandler((event) => {
-      if (event.type === "keydown" && event.key === "@" && !event.isComposing && !event.metaKey
-        && ((!event.ctrlKey && !event.altKey) || event.getModifierState("AltGraph"))
-        && opened && !ended && !pane.local && !pane.container) {
-        const buffer = terminal.buffer.active;
-        const row = buffer.cursorY + buffer.baseY;
-        const line = buffer.getLine(row);
-        const atMarkedPrompt = command === "" && !recovering && inputCell?.x === buffer.cursorX && inputCell.y === row;
-        const atShellPrompt = !inputCell && /[#$%❯>] $/.test(line?.translateToString(false, 0, buffer.cursorX) ?? "")
-          && !line?.translateToString(true, buffer.cursorX).trim();
-        if (buffer.type === "normal" && buffer.viewportY === buffer.baseY && (atMarkedPrompt || atShellPrompt)) {
-          const items = runnableShortcuts();
-          if (items.length) {
-            event.preventDefault();
-            setScriptPicker({ query: "", items, index: 0 });
-            return false;
-          }
+      const picker = currentScriptPicker.current;
+      if (picker && event.type === "keydown" && !event.isComposing
+        && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          updateScriptPicker();
+          return false;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          scriptSelection.current?.(picker.items[picker.index].id);
+          return false;
+        }
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const step = event.key === "ArrowDown" ? 1 : -1;
+          updateScriptPicker({ ...picker, index: (picker.index + step + picker.items.length) % picker.items.length });
+          return false;
         }
       }
       if (event.type === "keydown" && (event.key === "ArrowRight" || event.key === "Tab") && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && currentPreferences.current.suggest && predictionVisible && suggestion) {
@@ -403,6 +452,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     const sshTerminal = !pane.local && !pane.container;
     function applyPaste(text: string, broadcast: boolean, execute?: boolean) {
       if (!text || !mounted || !opened || ended) return;
+      dismissScripts();
       localInput = true;
       try {
         terminal.paste(text);
@@ -422,12 +472,63 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     element.addEventListener("paste", clipboardPaste, true);
     const unregisterReceiver = sshTerminal && inputOrigin ? registerBroadcastReceiver(pane.id, ({ kind, text }) => {
       if (kind === "paste") applyPaste(text, false);
-      else terminal.input(text, false);
+      else {
+        dismissScripts();
+        terminal.input(text, false);
+      }
     }) : undefined;
+    function updateScripts(data: string, fromUser: boolean) {
+      const picker = currentScriptPicker.current;
+      if (picker) {
+        if (!fromUser) { updateScriptPicker(); return; }
+        let query: string;
+        if (data === "\x7f" && picker.query) {
+          query = Array.from(picker.query).slice(0, -1).join("");
+        } else if (/^[^\x00-\x1f\x7f-\x9f]+$/.test(data) && picker.query.length + data.length <= 512) {
+          query = picker.query + data;
+        } else {
+          updateScriptPicker();
+          return;
+        }
+        const items = runnableShortcuts().filter((item) => item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+        updateScriptPicker(items.length ? { query, items, index: 0 } : undefined);
+        if (items.length) positionScripts();
+        return;
+      }
+      if (!fromUser || data !== "@" || !sshTerminal || !cursorPosition()) return;
+      const buffer = terminal.buffer.active;
+      const row = buffer.cursorY + buffer.baseY;
+      const line = buffer.getLine(row);
+      const atMarkedPrompt = command === "" && !recovering && inputCell?.x === buffer.cursorX && inputCell.y === row;
+      const atShellPrompt = !inputCell && /[#$%❯>] $/.test(line?.translateToString(false, 0, buffer.cursorX) ?? "")
+        && !line?.translateToString(true, buffer.cursorX).trim();
+      if (!atMarkedPrompt && !atShellPrompt) return;
+      const items = runnableShortcuts();
+      if (!items.length) return;
+      updateScriptPicker({ query: "", items, index: 0 });
+      positionScripts();
+    }
+    scriptSelection.current = (id) => {
+      const picker = currentScriptPicker.current;
+      if (!picker?.items.some((item) => item.id === id)) return;
+      updateScriptPicker();
+      // The picker only opens on a blank shell line. Erase the invocation, never on dismissal.
+      writeInput("\x7f".repeat(Array.from(picker.query).length + 1));
+      if (command !== undefined) command = "";
+      refreshPrediction();
+      terminal.focus();
+      onScriptPickRef.current(id);
+    };
+    function dismissScripts() { if (currentScriptPicker.current) updateScriptPicker(); }
+    terminal.textarea?.addEventListener("blur", dismissScripts);
     const stdin = terminal.onData((data) => {
       const fromUser = userInput && !localInput;
       userInput = false;
       if (!opened || ended) return;
+      const forwarded = fromUser && unregisterReceiver && !/^\x1b\[(?:M|<\d+;\d+;\d+[Mm])/.test(data)
+        && forwardTerminalInput(pane.id, { kind: "keys", text: data });
+      // Protocol replies never change or dismiss the query.
+      if (fromUser) updateScripts(data, !forwarded);
       if (command !== undefined) {
         if (currentPreferences.current.terminal.history && data === "\r" && command.trim() && !/(password|secret|token|passphrase)/i.test(command)) {
           history.unshift(command);
@@ -447,16 +548,13 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       }
       if (data === "\r" || data === "\x03") recovering = false;
       writeInput(data);
-      if (fromUser && unregisterReceiver && !/^\x1b\[(?:M|<\d+;\d+;\d+[Mm])/.test(data)) {
-        forwardTerminalInput(pane.id, { kind: "keys", text: data });
-      }
     });
     function scheduleFit() {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         if (mounted && element?.clientWidth && element.clientHeight) {
           fit.fit();
-          positionPrediction();
+          positionOverlays();
         }
       }, 55);
     }
@@ -499,7 +597,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         else if (event.type === "warning") notify(event.message);
         else {
           ended = true;
-          setScriptPicker(undefined);
+          updateScriptPicker();
           onStatus(pane.id, false);
           if (event.normal && !pane.local && !pane.container) {
             onExit(pane.id);
@@ -595,6 +693,9 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       element.removeEventListener("paste", clipboardPaste, true);
       pasteInput.current = undefined;
       stdin.dispose();
+      terminal.textarea?.removeEventListener("blur", dismissScripts);
+      dismissScripts();
+      scriptSelection.current = undefined;
       inputOrigin?.dispose();
       unregisterReceiver?.();
       cwd.dispose();
@@ -692,33 +793,14 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         { label: "查找", action: () => { setFind(true); findInput.current?.focus(); } },
         { label: "清屏", action: () => term.current?.clear() },
       ]} />
-      {scriptPicker && <div className="terminal-script-picker">
-        <div className="terminal-script-query"><span aria-hidden="true">@</span>
-          <input ref={scriptSearch} role="combobox" aria-label="查找本机脚本" aria-expanded="true"
-            aria-controls={scriptListId} aria-activedescendant={scriptMatches.length ? scriptListId + "-" + scriptPicker.index : undefined}
-            autoComplete="off" spellCheck={false} value={scriptPicker.query}
-            onBlur={() => { composingScriptQuery.current = false; setScriptPicker(undefined); }}
-            onCompositionStart={() => { composingScriptQuery.current = true; }}
-            onCompositionEnd={(event) => { composingScriptQuery.current = false; updateScriptQuery(event.currentTarget.value); }}
-            onChange={(event) => updateScriptQuery(event.target.value)} onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || composingScriptQuery.current) return;
-              if (event.key === "Escape" || event.key === "Enter") {
-                event.preventDefault();
-                closeScriptPicker(event.key === "Enter" ? scriptMatches[scriptPicker.index]?.id : undefined);
-              } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                const step = event.key === "ArrowDown" ? 1 : -1;
-                setScriptPicker({ ...scriptPicker, index: (scriptPicker.index + step + scriptMatches.length) % scriptMatches.length });
-              }
-            }} />
-        </div>
+      {scriptPicker && scriptPosition && <div className="terminal-script-picker" style={scriptPosition}>
         <div role="listbox" aria-label="本机脚本" id={scriptListId} className="terminal-script-options">
-          {scriptMatches.map((item, index) => {
+          {scriptPicker.items.map((item, index) => {
             const start = item.name.toLocaleLowerCase().indexOf(scriptPicker.query.toLocaleLowerCase());
             const end = start + scriptPicker.query.length;
             return <button key={item.id} type="button" role="option" tabIndex={-1} id={scriptListId + "-" + index}
               aria-selected={index === scriptPicker.index} onMouseDown={(event) => event.preventDefault()}
-              onClick={() => closeScriptPicker(item.id)}><FileCode2 size={14} /><span>
+              onClick={() => scriptSelection.current?.(item.id)}><FileCode2 size={14} /><span>
                 {scriptPicker.query ? <>{item.name.slice(0, start)}<mark>{item.name.slice(start, end)}</mark>{item.name.slice(end)}</> : item.name}
               </span></button>;
           })}

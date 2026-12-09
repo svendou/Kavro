@@ -18,23 +18,36 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tauri::{
-    ipc::Channel, AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    ipc::Channel, AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 type Reply<T> = Result<T, String>;
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+const EXIT_INTERRUPT_DELAY: Duration = Duration::from_millis(80);
 struct Session {
     window: String,
     input: tokio::sync::mpsc::Sender<terminal::Input>,
     remote: Arc<ssh::Remote>,
+    shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 #[derive(Default)]
 struct SessionRegistry {
     windows: HashSet<String>,
+    closing: HashSet<String>,
+    quitting: bool,
+    exit_ready: bool,
     entries: HashMap<String, Session>,
+}
+
+impl SessionRegistry {
+    fn accepts_terminals(&self, label: &str) -> bool {
+        !self.quitting && self.windows.contains(label) && !self.closing.contains(label)
+    }
 }
 
 #[derive(Default)]
@@ -310,7 +323,13 @@ async fn open_host_window(
     let profile = uuid::Uuid::parse_str(&profile).map_err(|_| "无效的 SSH 连接 ID")?;
     let label = format!("ssh-{}", uuid::Uuid::new_v4());
     let url = WebviewUrl::App("index.html".into());
-    state.0.lock().unwrap().windows.insert(label.clone());
+    {
+        let mut sessions = state.0.lock().unwrap();
+        if sessions.quitting {
+            return Err("Kavro 正在退出".into());
+        }
+        sessions.windows.insert(label.clone());
+    }
     let builder = WebviewWindowBuilder::new(&app, &label, url)
         .title("Kavro")
         .initialization_script(format!("window.kavroInitialHost = '{profile}';"))
@@ -956,6 +975,32 @@ async fn docker_action(
         .await
 }
 
+async fn exit_terminals(app: &AppHandle, label: Option<&str>) {
+    let mut waiting = tokio::task::JoinSet::new();
+    {
+        let workspace = app.state::<Workspace>();
+        let sessions = workspace.0.lock().unwrap();
+        for session in sessions
+            .entries
+            .values()
+            .filter(|session| label.is_none_or(|label| session.window == label))
+        {
+            session.shutdown.send_if_modified(|closing| {
+                let first_request = !*closing;
+                *closing = true;
+                first_request
+            });
+            let shutdown = session.shutdown.clone();
+            waiting.spawn(async move { shutdown.closed().await });
+        }
+    }
+    app.state::<local_terminal::LocalTerminals>().request_exit(label, &mut waiting);
+    let _ = tokio::time::timeout(EXIT_GRACE, async {
+        while waiting.join_next().await.is_some() {}
+    })
+    .await;
+}
+
 fn main() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
@@ -1013,14 +1058,36 @@ fn main() {
                     window_chrome::round_corners(handle.0, rounded, window.scale_factor().unwrap_or(1.0));
                 }
             }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let state = window.state::<Workspace>();
+                let mut sessions = state.0.lock().unwrap();
+                if sessions.closing.insert(window.label().into()) && !sessions.quitting {
+                    let window = window.clone();
+                    tauri::async_runtime::spawn(async move {
+                        exit_terminals(window.app_handle(), Some(window.label())).await;
+                        if window.destroy().is_err() {
+                            window
+                                .state::<Workspace>()
+                                .0
+                                .lock()
+                                .unwrap()
+                                .closing
+                                .remove(window.label());
+                        }
+                    });
+                }
+            }
             if matches!(event, WindowEvent::Destroyed) {
                 let state = window.state::<Workspace>();
                 let mut sessions = state.0.lock().unwrap();
                 sessions.windows.remove(window.label());
+                sessions.closing.remove(window.label());
                 sessions
                     .entries
                     .retain(|_, session| session.window != window.label());
-                window.state::<local_terminal::LocalTerminals>().close_window(window.label());
+                drop(sessions);
+                window.state::<local_terminal::LocalTerminals>().close(Some(window.label()));
                 window.state::<logs::Streams>().close_window(window.label());
                 window.state::<DirectoryReads>().0.lock().unwrap().retain(|(label, _), cancel| {
                     if label != window.label() { return true; }
@@ -1107,6 +1174,35 @@ fn main() {
             docker_image_users,
             docker_action
         ])
-        .run(tauri::generate_context!())
-        .expect("could not start Kavro");
+        .build(tauri::generate_context!())
+        .expect("could not start Kavro")
+        .run(|app, event| {
+            let RunEvent::ExitRequested { api, code, .. } = event else {
+                return;
+            };
+            if code == Some(tauri::RESTART_EXIT_CODE) {
+                return;
+            }
+            let state = app.state::<Workspace>();
+            let mut sessions = state.0.lock().unwrap();
+            if sessions.exit_ready || sessions.windows.is_empty() {
+                return;
+            }
+            api.prevent_exit();
+            if sessions.quitting {
+                return;
+            }
+            sessions.quitting = true;
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                exit_terminals(&app, None).await;
+                app.state::<Workspace>().0.lock().unwrap().entries.clear();
+                app.state::<local_terminal::LocalTerminals>().close(None);
+                for window in app.webview_windows().into_values() {
+                    let _ = window.destroy();
+                }
+                app.state::<Workspace>().0.lock().unwrap().exit_ready = true;
+                app.exit(code.unwrap_or(0));
+            });
+        });
 }

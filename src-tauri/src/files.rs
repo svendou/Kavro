@@ -1,5 +1,6 @@
 use russh_sftp::{client::SftpSession, protocol::OpenFlags};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Component, Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
@@ -626,6 +627,24 @@ pub async fn cleanup_shortcut_scripts(remote: &crate::ssh::Remote) -> Reply<()> 
     Ok(())
 }
 
+const SCRIPT_CACHE_KEY_LENGTH: usize = 48;
+
+fn shortcut_script_cache_entry(name: &str) -> bool {
+    let cached = name
+        .get(..SCRIPT_CACHE_KEY_LENGTH + 1)
+        .and_then(|prefix| prefix.strip_suffix('-'))
+        .is_some_and(|key| key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let previous = name
+        .get(..37)
+        .and_then(|prefix| prefix.strip_suffix('-'))
+        .is_some_and(|prefix| uuid::Uuid::parse_str(prefix).is_ok());
+    let incomplete = name
+        .strip_prefix(".kavro-")
+        .and_then(|name| name.strip_suffix(".part"))
+        .is_some_and(|key| uuid::Uuid::parse_str(key).is_ok());
+    cached || previous || incomplete
+}
+
 async fn expire_shortcut_scripts(sftp: &SftpSession, directory: &str) -> Reply<()> {
     let entries = sftp
         .read_dir(directory)
@@ -634,12 +653,8 @@ async fn expire_shortcut_scripts(sftp: &SftpSession, directory: &str) -> Reply<(
     let retention = Duration::from_secs(10 * 24 * 60 * 60);
     for entry in entries {
         let name = entry.file_name().to_string();
-        let saved = name
-            .get(..37)
-            .and_then(|prefix| prefix.strip_suffix('-'))
-            .is_some_and(|prefix| uuid::Uuid::parse_str(prefix).is_ok());
         let metadata = entry.metadata();
-        if saved
+        if shortcut_script_cache_entry(&name)
             && metadata.is_regular()
             && metadata
                 .modified()
@@ -675,34 +690,54 @@ pub async fn stage_shortcut_script(
         .await
         .map_err(|error| format!("无法清理过期的远端脚本 · {error}"))?;
 
-    let path = remote_path(&directory, &format!("{}-{name}", uuid::Uuid::new_v4()))?;
-    let attributes = russh_sftp::protocol::FileAttributes {
-        permissions: Some(0o600),
-        ..Default::default()
-    };
-    let mut file = sftp
-        .open_with_flags_and_attributes(
-            path.as_str(),
-            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
-            attributes,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
     let content = text
         .trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
         .replace('\r', "\n");
+    let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+    let path = remote_path(
+        &directory,
+        &format!("{}-{name}", &digest[..SCRIPT_CACHE_KEY_LENGTH]),
+    )?;
+    let existing = remote_metadata(sftp, &path).await?;
+    if let Some(metadata) = &existing {
+        if !metadata.is_regular() {
+            return Err("远端临时脚本路径不是普通文件".into());
+        }
+        if metadata.len() == content.len() as u64
+            && read_text(sftp, &path).await.is_ok_and(|current| current == content)
+        {
+            return Ok(path);
+        }
+    }
+
+    let (temp, mut file) = remote_stage(sftp, &directory, Some(0o600)).await?;
     let result = async {
-        file.write_all(content.as_bytes()).await?;
-        file.shutdown().await
+        file.write_all(content.as_bytes())
+            .await
+            .map_err(|error| error.to_string())?;
+        file.shutdown().await.map_err(|error| error.to_string())?;
+        if existing.is_some() {
+            return replace_remote(sftp, &temp, &path).await;
+        }
+        if let Err(error) = sftp.rename(temp.as_str(), path.as_str()).await {
+            // A second session can publish the same cache entry while this session is uploading.
+            if let Ok(current) = read_text(sftp, &path).await {
+                if current == content {
+                    let _ = sftp.remove_file(temp.as_str()).await;
+                    return Ok(());
+                }
+            }
+            return Err(error.to_string());
+        }
+        Ok(())
     }
     .await;
-    if let Err(error) = result {
-        drop(file);
-        let _ = sftp.remove_file(&path).await;
-        return Err(error.to_string());
+    drop(file);
+    if result.is_err() {
+        let _ = sftp.remove_file(temp.as_str()).await;
     }
-    Ok(path)
+    result.map(|()| path)
 }
 
 async fn remote_stage(

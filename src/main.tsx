@@ -428,10 +428,15 @@ function App() {
   }, []);
   const forwardTerminalInput = useCallback((source: string, input: BroadcastInput) => {
     const receivers = broadcastRoutes.current;
-    if (!receivers.includes(source) || !broadcastReceivers.current.has(source)) return;
+    if (!receivers.includes(source) || !broadcastReceivers.current.has(source)) return false;
+    let forwarded = false;
     for (const paneId of receivers) {
-      if (paneId !== source) broadcastReceivers.current.get(paneId)?.(input);
+      const receive = paneId === source ? undefined : broadcastReceivers.current.get(paneId);
+      if (!receive) continue;
+      receive(input);
+      forwarded = true;
     }
+    return forwarded;
   }, []);
   const [tool, setTool] = useState<{ pane: string; action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean }>();
   useEffect(() => {

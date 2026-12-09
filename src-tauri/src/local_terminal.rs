@@ -1,4 +1,4 @@
-use crate::{Reply, TerminalEvent, Workspace};
+use crate::{Reply, TerminalEvent, Workspace, EXIT_INTERRUPT_DELAY};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::{
     collections::HashMap,
@@ -16,6 +16,8 @@ struct LocalTerminal {
     master: Box<dyn MasterPty + Send>,
     writer: Writer,
     killer: Killer,
+    exited: tokio::sync::watch::Receiver<()>,
+    closing: bool,
 }
 
 impl Drop for LocalTerminal {
@@ -30,11 +32,39 @@ impl Drop for LocalTerminal {
 pub struct LocalTerminals(Mutex<HashMap<(String, Uuid), LocalTerminal>>);
 
 impl LocalTerminals {
-    pub fn close_window(&self, label: &str) {
+    pub fn request_exit(&self, label: Option<&str>, waiting: &mut tokio::task::JoinSet<()>) {
+        let mut entries = self.0.lock().unwrap();
+        for ((owner, _), terminal) in entries.iter_mut() {
+            if label.is_some_and(|label| owner != label) {
+                continue;
+            }
+            let mut exited = terminal.exited.clone();
+            if !terminal.closing && exited.has_changed().is_ok() {
+                terminal.closing = true;
+                let writer = Arc::clone(&terminal.writer);
+                tauri::async_runtime::spawn_blocking(move || {
+                    let mut writer = writer.lock().unwrap();
+                    if writer
+                        .write_all(b"\x03")
+                        .and_then(|_| writer.flush())
+                        .is_ok()
+                    {
+                        std::thread::sleep(EXIT_INTERRUPT_DELAY);
+                        let _ = writer.write_all(b"exit\r").and_then(|_| writer.flush());
+                    }
+                });
+            }
+            waiting.spawn(async move {
+                let _ = exited.changed().await;
+            });
+        }
+    }
+
+    pub fn close(&self, label: Option<&str>) {
         self.0
             .lock()
             .unwrap()
-            .retain(|(owner, _), _| owner != label);
+            .retain(|(owner, _), _| label.is_some_and(|label| owner != label));
     }
 }
 
@@ -85,6 +115,7 @@ pub async fn open_local_terminal(
 ) -> Reply<()> {
     let key = key(&window, &id)?;
     let home = window.app_handle().path().home_dir().ok();
+    let (exited, completion) = tokio::sync::watch::channel(());
     let (terminal, mut reader, mut child) =
         tauri::async_runtime::spawn_blocking(move || -> Reply<_> {
             let pair = native_pty_system()
@@ -106,6 +137,8 @@ pub async fn open_local_terminal(
                 master: pair.master,
                 writer: Arc::new(Mutex::new(writer)),
                 killer: Arc::new(Mutex::new(Some(child.clone_killer()))),
+                exited: completion,
+                closing: false,
             };
             Ok((terminal, reader, child))
         })
@@ -113,9 +146,9 @@ pub async fn open_local_terminal(
         .map_err(|error| error.to_string())??;
     let killer = Arc::clone(&terminal.killer);
     {
-        // The window registry is also locked during destruction, before terminal cleanup.
+        // Register while the window lock is held so shutdown can take a complete snapshot.
         let windows = workspace.0.lock().unwrap();
-        if !windows.windows.contains(window.label()) {
+        if !windows.accepts_terminals(window.label()) {
             return Err("窗口已关闭".into());
         }
         let mut entries = terminals.0.lock().unwrap();
@@ -147,6 +180,7 @@ pub async fn open_local_terminal(
         let normal = child.wait().is_ok_and(|status| status.success());
         killer.lock().unwrap().take();
         let _ = events.send(TerminalEvent::Exit { normal });
+        drop(exited);
     });
     Ok(())
 }
@@ -164,6 +198,7 @@ pub async fn local_terminal_input(
         .lock()
         .unwrap()
         .get(&key)
+        .filter(|terminal| !terminal.closing)
         .map(|terminal| Arc::clone(&terminal.writer))
         .ok_or("本地终端已关闭")?;
     tauri::async_runtime::spawn_blocking(move || {

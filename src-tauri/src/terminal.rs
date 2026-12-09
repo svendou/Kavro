@@ -5,7 +5,7 @@ use tokio::{io::AsyncWriteExt, sync::mpsc as async_mpsc};
 
 use crate::{
     ssh::{docker_id, Remote},
-    Reply, Session, TerminalEvent, Workspace,
+    Reply, Session, TerminalEvent, Workspace, EXIT_GRACE, EXIT_INTERRUPT_DELAY,
 };
 
 pub enum Input {
@@ -14,8 +14,15 @@ pub enum Input {
 }
 
 pub async fn send(id: &str, input: Input, state: &Workspace) -> Reply<()> {
-    let sender = state.0.lock().unwrap().entries.get(id)
-        .map(|session| session.input.clone()).ok_or("终端已关闭")?;
+    let sender = state
+        .0
+        .lock()
+        .unwrap()
+        .entries
+        .get(id)
+        .filter(|session| !*session.shutdown.borrow())
+        .map(|session| session.input.clone())
+        .ok_or("终端已关闭")?;
     sender.send(input).await.map_err(|_| "终端已关闭".to_owned())
 }
 
@@ -153,9 +160,10 @@ pub async fn open_ssh(
         .take(80)
         .collect();
     let (tx, mut rx) = async_mpsc::channel(128);
+    let (shutdown, mut closing) = tokio::sync::watch::channel(false);
     {
         let mut sessions = state.0.lock().unwrap();
-        if !sessions.windows.contains(window) {
+        if !sessions.accepts_terminals(window) {
             return Err("窗口已关闭".into());
         }
         if sessions.entries.contains_key(id) {
@@ -167,6 +175,7 @@ pub async fn open_ssh(
                 window: window.into(),
                 input: tx,
                 remote,
+                shutdown,
             },
         );
     }
@@ -191,39 +200,69 @@ pub async fn open_ssh(
             }
         };
         let mut normal = false;
-        loop {
-            tokio::select! {
-                item = rx.recv() => match item {
-                    Some(Input::Write(data)) => {
-                        if channel.data_bytes(data.into_bytes()).await.is_err() { break; }
-                    }
-                    Some(Input::Resize(cols, rows)) => {
-                        if channel.window_change(cols.max(1).into(), rows.max(1).into(), 0, 0).await.is_err() { break; }
-                    }
-                    None => break,
-                },
-                message = channel.wait() => match message {
-                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                        if events.send(TerminalEvent::Output { bytes: data.to_vec() }).is_err() { break; }
-                        if let Some(sender) = &logger {
-                            if let Err(error) = sender.try_send(data.to_vec()) {
-                                if matches!(error, async_mpsc::error::TrySendError::Full(_)) {
-                                    let _ = events.send(TerminalEvent::Warning {
-                                        message: "日志写入速度不足，本次会话已停止记录".into(),
-                                    });
-                                }
-                                logger = None;
-                            }
+        let mut receive = |message| match message {
+            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                if events
+                    .send(TerminalEvent::Output { bytes: data.to_vec() })
+                    .is_err()
+                {
+                    return false;
+                }
+                if let Some(sender) = &logger {
+                    if let Err(error) = sender.try_send(data.to_vec()) {
+                        if matches!(error, async_mpsc::error::TrySendError::Full(_)) {
+                            let _ = events.send(TerminalEvent::Warning {
+                                message: "日志写入速度不足，本次会话已停止记录".into(),
+                            });
                         }
+                        logger = None;
                     }
-                    Some(ChannelMsg::ExitStatus { .. }) => normal = true,
-                    None | Some(ChannelMsg::Close) => break,
-                    _ => {}
-                },
+                }
+                true
             }
+            Some(ChannelMsg::ExitStatus { .. }) => {
+                normal = true;
+                true
+            }
+            None | Some(ChannelMsg::Close) => false,
+            _ => true,
+        };
+        let graceful = tokio::select! {
+            biased;
+            request = closing.changed() => request.is_ok(),
+            _ = async {
+                loop {
+                    tokio::select! {
+                        item = rx.recv() => match item {
+                            Some(Input::Write(data)) => {
+                                if channel.data_bytes(data.into_bytes()).await.is_err() { break; }
+                            }
+                            Some(Input::Resize(cols, rows)) => {
+                                if channel.window_change(cols.max(1).into(), rows.max(1).into(), 0, 0).await.is_err() { break; }
+                            }
+                            None => break,
+                        },
+                        message = channel.wait() => if !receive(message) { break; }
+                    }
+                }
+            } => false,
+        };
+        if graceful {
+            let _ = tokio::time::timeout(EXIT_GRACE - EXIT_INTERRUPT_DELAY, async {
+                // Cancel the current line before typing exit so its text cannot be appended to a draft command.
+                if channel.data_bytes(&b"\x03"[..]).await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(EXIT_INTERRUPT_DELAY).await;
+                if channel.data_bytes(&b"exit\r"[..]).await.is_err() {
+                    return;
+                }
+                while receive(channel.wait().await) {}
+            })
+            .await;
         }
         drop(logger);
-        let _ = channel.close().await;
+        let _ = tokio::time::timeout(EXIT_INTERRUPT_DELAY, channel.close()).await;
         let _ = events.send(TerminalEvent::Exit { normal });
     });
     Ok(())
