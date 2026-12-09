@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "kavro"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -2680,6 +2680,7 @@ dependencies = [
  "reqwest",
  "russh",
  "russh-sftp",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

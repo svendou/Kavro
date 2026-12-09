@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { quoteCommandArgument } from "./commandParameters";
-import { shortcutSuggestions } from "./QuickCommands";
+import { runnableShortcuts, shortcutSuggestions } from "./QuickCommands";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -10,7 +10,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
-import { LoaderCircle, TerminalSquare } from "lucide-react";
+import { FileCode2, LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, TerminalEvent } from "./data";
 import { ActionMenu } from "./ui";
@@ -56,6 +56,7 @@ type Props = {
   onPath: (id: string, path: string) => void;
   onStatus: (id: string, connected: boolean) => void;
   onExit: (id: string) => void;
+  onScriptPick: (id: string) => void;
   trust: (host: Host, fingerprint: string, paneId: string, changed?: boolean) => Promise<boolean>;
   saveTrust: (host: Host, fingerprint?: string) => void;
   askCredential: (host: Host, reason: string | null, paneId: string) => Promise<Auth | undefined>;
@@ -69,7 +70,7 @@ type Props = {
   tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean };
 };
 
-export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput }: Props) {
+export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef(autoFocus);
   focusOnOpen.current = autoFocus;
@@ -85,6 +86,29 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
   const currentPreferences = useRef(preferences);
   currentPreferences.current = preferences;
   const finder = useRef<SearchAddon | null>(null);
+  const scriptSearch = useRef<HTMLInputElement>(null);
+  const composingScriptQuery = useRef(false);
+  const scriptListId = useId();
+  const [scriptPicker, setScriptPicker] = useState<{ query: string; items: ReturnType<typeof runnableShortcuts>; index: number }>();
+  const pickerOpen = Boolean(scriptPicker);
+  const scriptMatches = scriptPicker?.items.filter((item) => item.name.toLocaleLowerCase().includes(scriptPicker.query.toLocaleLowerCase())) ?? [];
+  useEffect(() => { if (pickerOpen) scriptSearch.current?.focus(); }, [pickerOpen]);
+  useEffect(() => { if (!autoFocus) setScriptPicker(undefined); }, [autoFocus]);
+  useEffect(() => {
+    if (scriptPicker) document.getElementById(scriptListId + "-" + scriptPicker.index)?.scrollIntoView({ block: "nearest" });
+  }, [scriptListId, scriptPicker]);
+  function updateScriptQuery(query: string) {
+    if (!scriptPicker) return;
+    if (!composingScriptQuery.current && !scriptPicker.items.some((item) => item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) {
+      closeScriptPicker();
+    } else setScriptPicker({ ...scriptPicker, query, index: 0 });
+  }
+  function closeScriptPicker(id?: string) {
+    composingScriptQuery.current = false;
+    setScriptPicker(undefined);
+    term.current?.focus();
+    if (id) onScriptPick(id);
+  }
   const findInput = useRef<HTMLInputElement>(null);
   const [find, setFind] = useState(false);
   const [query, setQuery] = useState("");
@@ -286,6 +310,24 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       return true;
     });
     terminal.attachCustomKeyEventHandler((event) => {
+      if (event.type === "keydown" && event.key === "@" && !event.isComposing && !event.metaKey
+        && ((!event.ctrlKey && !event.altKey) || event.getModifierState("AltGraph"))
+        && opened && !ended && !pane.local && !pane.container) {
+        const buffer = terminal.buffer.active;
+        const row = buffer.cursorY + buffer.baseY;
+        const line = buffer.getLine(row);
+        const atMarkedPrompt = command === "" && !recovering && inputCell?.x === buffer.cursorX && inputCell.y === row;
+        const atShellPrompt = !inputCell && /[#$%❯>] $/.test(line?.translateToString(false, 0, buffer.cursorX) ?? "")
+          && !line?.translateToString(true, buffer.cursorX).trim();
+        if (buffer.type === "normal" && buffer.viewportY === buffer.baseY && (atMarkedPrompt || atShellPrompt)) {
+          const items = runnableShortcuts();
+          if (items.length) {
+            event.preventDefault();
+            setScriptPicker({ query: "", items, index: 0 });
+            return false;
+          }
+        }
+      }
       if (event.type === "keydown" && (event.key === "ArrowRight" || event.key === "Tab") && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && currentPreferences.current.suggest && predictionVisible && suggestion) {
         event.preventDefault();
         terminal.input(suggestion, true);
@@ -457,6 +499,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         else if (event.type === "warning") notify(event.message);
         else {
           ended = true;
+          setScriptPicker(undefined);
           onStatus(pane.id, false);
           if (event.normal && !pane.local && !pane.container) {
             onExit(pane.id);
@@ -649,6 +692,38 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         { label: "查找", action: () => { setFind(true); findInput.current?.focus(); } },
         { label: "清屏", action: () => term.current?.clear() },
       ]} />
+      {scriptPicker && <div className="terminal-script-picker">
+        <div className="terminal-script-query"><span aria-hidden="true">@</span>
+          <input ref={scriptSearch} role="combobox" aria-label="查找本机脚本" aria-expanded="true"
+            aria-controls={scriptListId} aria-activedescendant={scriptMatches.length ? scriptListId + "-" + scriptPicker.index : undefined}
+            autoComplete="off" spellCheck={false} value={scriptPicker.query}
+            onBlur={() => { composingScriptQuery.current = false; setScriptPicker(undefined); }}
+            onCompositionStart={() => { composingScriptQuery.current = true; }}
+            onCompositionEnd={(event) => { composingScriptQuery.current = false; updateScriptQuery(event.currentTarget.value); }}
+            onChange={(event) => updateScriptQuery(event.target.value)} onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || composingScriptQuery.current) return;
+              if (event.key === "Escape" || event.key === "Enter") {
+                event.preventDefault();
+                closeScriptPicker(event.key === "Enter" ? scriptMatches[scriptPicker.index]?.id : undefined);
+              } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const step = event.key === "ArrowDown" ? 1 : -1;
+                setScriptPicker({ ...scriptPicker, index: (scriptPicker.index + step + scriptMatches.length) % scriptMatches.length });
+              }
+            }} />
+        </div>
+        <div role="listbox" aria-label="本机脚本" id={scriptListId} className="terminal-script-options">
+          {scriptMatches.map((item, index) => {
+            const start = item.name.toLocaleLowerCase().indexOf(scriptPicker.query.toLocaleLowerCase());
+            const end = start + scriptPicker.query.length;
+            return <button key={item.id} type="button" role="option" tabIndex={-1} id={scriptListId + "-" + index}
+              aria-selected={index === scriptPicker.index} onMouseDown={(event) => event.preventDefault()}
+              onClick={() => closeScriptPicker(item.id)}><FileCode2 size={14} /><span>
+                {scriptPicker.query ? <>{item.name.slice(0, start)}<mark>{item.name.slice(start, end)}</mark>{item.name.slice(end)}</> : item.name}
+              </span></button>;
+          })}
+        </div>
+      </div>}
       {find && <form className="terminal-find" onSubmit={(event) => { event.preventDefault(); search(query); }}
         onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); hideSearch(); } }}>
         <input ref={findInput} aria-label="查找终端内容" placeholder="查找终端内容" value={query}

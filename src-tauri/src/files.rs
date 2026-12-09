@@ -268,6 +268,7 @@ async fn remote_metadata(
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Change {
     Create { name: String },
+    CreateFile { name: String },
     Rename { name: String, next: String },
     Delete { name: String },
 }
@@ -276,6 +277,18 @@ pub async fn change(sftp: Option<&SftpSession>, directory: &str, change: Change)
     if let Some(sftp) = sftp {
         match change {
             Change::Create { name } => sftp.create_dir(remote_path(directory, &name)?).await,
+            Change::CreateFile { name } => {
+                sftp.open_with_flags(
+                    remote_path(directory, &name)?,
+                    OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+                )
+                .await
+                .map_err(|error| error.to_string())?
+                .shutdown()
+                .await
+                .map_err(|error| error.to_string())?;
+                return Ok(());
+            }
             Change::Rename { name, next } => {
                 sftp.rename(
                     remote_path(directory, &name)?,
@@ -307,6 +320,12 @@ pub async fn change(sftp: Option<&SftpSession>, directory: &str, change: Change)
         };
         match change {
             Change::Create { name } => tokio::fs::create_dir(resolve(&name)?).await,
+            Change::CreateFile { name } => tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(resolve(&name)?)
+                .await
+                .map(|_| ()),
             Change::Rename { name, next } => {
                 let source = resolve(&name)?;
                 let target = resolve(&next)?;
@@ -334,6 +353,192 @@ pub async fn change(sftp: Option<&SftpSession>, directory: &str, change: Change)
     }
 }
 
+pub async fn move_file(
+    sftp: Option<&SftpSession>,
+    directory: &str,
+    destination: &str,
+    name: &str,
+) -> Reply<()> {
+    if directory == destination {
+        return Err("文件已在此目录".into());
+    }
+    if let Some(sftp) = sftp {
+        let source = remote_path(directory, name)?;
+        let target = remote_path(destination, name)?;
+        if remote_metadata(sftp, &target).await?.is_some() {
+            return Err("目标目录已有同名项目".into());
+        }
+        // The SFTP v3 rename request fails if the destination already exists.
+        sftp.rename(source, target)
+            .await
+            .map_err(|error| error.to_string())
+    } else {
+        if !valid_name(name) || directory == "此电脑" || destination == "此电脑" {
+            return Err("无效的文件名或目录".into());
+        }
+        let source = local_path(directory).join(name);
+        let target = local_path(destination).join(name);
+        match tokio::task::spawn_blocking(move || rename_without_replacing(&source, &target)).await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err("目标目录已有同名项目".into())
+            }
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_without_replacing(source: &Path, target: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
+}
+
+#[cfg(target_os = "windows")]
+fn rename_without_replacing(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileW(source: *const u16, target: *const u16) -> i32;
+    }
+
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    let source = wide(source);
+    let target = wide(target);
+    if unsafe { MoveFileW(source.as_ptr(), target.as_ptr()) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[derive(Serialize)]
+pub struct FileMode {
+    mode: u32,
+    dir: bool,
+}
+
+pub async fn file_mode(sftp: Option<&SftpSession>, directory: &str, name: &str) -> Reply<FileMode> {
+    if let Some(sftp) = sftp {
+        let path = remote_path(directory, name)?;
+        let meta = remote_metadata(sftp, &path).await?.ok_or("文件已移除")?;
+        if !meta.is_dir() && !meta.is_regular() {
+            return Err("仅支持读取普通文件和文件夹的权限".into());
+        }
+        Ok(FileMode {
+            mode: meta.permissions.ok_or("服务器没有返回文件权限")? & 0o7777,
+            dir: meta.is_dir(),
+        })
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if !valid_name(name) {
+                return Err("无效的文件名".into());
+            }
+            let meta = tokio::fs::symlink_metadata(local_path(directory).join(name))
+                .await
+                .map_err(|error| error.to_string())?;
+            if !meta.is_dir() && !meta.is_file() {
+                return Err("仅支持读取普通文件和文件夹的权限".into());
+            }
+            Ok(FileMode {
+                mode: meta.permissions().mode() & 0o7777,
+                dir: meta.is_dir(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Err("Windows 本地文件使用系统访问权限".into())
+        }
+    }
+}
+
+pub async fn change_file_mode(
+    sftp: Option<&SftpSession>,
+    directory: &str,
+    name: &str,
+    mode: u32,
+    recursive: bool,
+) -> Reply<()> {
+    if mode > 0o777 {
+        return Err("权限必须在 000 至 777 之间".into());
+    }
+    let mut queue = vec![(directory.to_owned(), name.to_owned(), false, 0)];
+    let mut updated = 0;
+    while let Some((dir, name, ready, depth)) = queue.pop() {
+        let result = async {
+            let existing = file_mode(sftp, &dir, &name).await?;
+            if recursive && existing.dir && !ready {
+                if depth >= 64 {
+                    return Err("文件夹层级超过 64 层".into());
+                }
+                let path = if sftp.is_some() {
+                    remote_path(&dir, &name)?
+                } else {
+                    local_path(&dir).join(&name).to_string_lossy().into_owned()
+                };
+                let entries = match sftp {
+                    Some(sftp) => list_remote(sftp, &path).await?,
+                    None => list_local(&path).await?,
+                };
+                queue.push((dir.clone(), name.clone(), true, depth));
+                queue.extend(
+                    entries
+                        .entries
+                        .into_iter()
+                        .map(|entry| (path.clone(), entry.name, false, depth + 1)),
+                );
+                return Ok(false);
+            }
+            let permissions = (existing.mode & 0o7000) | mode;
+            if let Some(sftp) = sftp {
+                sftp.set_metadata(
+                    remote_path(&dir, &name)?,
+                    russh_sftp::protocol::FileAttributes {
+                        permissions: Some(permissions),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            } else {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    tokio::fs::set_permissions(
+                        local_path(&dir).join(&name),
+                        std::fs::Permissions::from_mode(permissions),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                }
+                #[cfg(not(unix))]
+                return Err("Windows 本地文件使用系统访问权限".into());
+            }
+            Ok::<_, String>(true)
+        }
+        .await;
+        match result {
+            Ok(true) => updated += 1,
+            Ok(false) => (),
+            Err(error) if updated > 0 => {
+                return Err(format!("已修改 {updated} 项，在「{name}」处停止 · {error}"))
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 const MAX_EDIT_BYTES: usize = 1024 * 1024;
 const COLLISION: &str = "KAVRO_TARGET_EXISTS";
 
@@ -358,6 +563,146 @@ async fn read_text(sftp: &SftpSession, path: &str) -> Reply<String> {
 
 pub async fn read_remote_text(sftp: &SftpSession, directory: &str, name: &str) -> Reply<String> {
     read_text(sftp, &remote_path(directory, name)?).await
+}
+
+pub async fn read_shortcut_script(path: &str) -> Reply<String> {
+    let metadata = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.len() > MAX_EDIT_BYTES as u64 {
+        return Err("请选择不超过 1 MiB 的 UTF-8 文本文件".into());
+    }
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(path)
+        .await
+        .map_err(|error| error.to_string())?
+        .take(MAX_EDIT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_EDIT_BYTES || bytes.contains(&0) {
+        return Err("请选择不超过 1 MiB 的 UTF-8 文本文件".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "脚本文件需要使用 UTF-8 编码".into())
+}
+
+async fn shortcut_script_directory(
+    remote: &crate::ssh::Remote,
+    create: bool,
+) -> Reply<Option<String>> {
+    // Remote temporary files are private to the authenticated Unix user.
+    let init = if create {
+        "umask 077; mkdir -m 700 \"$d\" 2>/dev/null || :; "
+    } else {
+        "if test ! -e \"$d\" && test ! -L \"$d\"; then exit 0; fi; "
+    };
+    let command = format!(
+        "sh -c 'uid=$(id -u) || exit 1; d=/tmp/kavro-scripts-$uid; {init}\
+         test -d \"$d\" && test ! -L \"$d\" && \
+         test \"$(stat -c %u:%a \"$d\" 2>/dev/null || stat -f %u:%Lp \"$d\")\" = \"$uid:700\" \
+         && printf %s \"$d\"'"
+    );
+    let output = remote
+        .exec(&command)
+        .await
+        .map_err(|error| format!("无法准备远端临时脚本目录 · {error}"))?;
+    let directory = output.trim();
+    if !create && directory.is_empty() {
+        return Ok(None);
+    }
+    if !directory
+        .strip_prefix("/tmp/kavro-scripts-")
+        .is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err("无法确认远端临时脚本目录".into());
+    }
+    Ok(Some(directory.to_owned()))
+}
+
+pub async fn cleanup_shortcut_scripts(remote: &crate::ssh::Remote) -> Reply<()> {
+    if let Some(directory) = shortcut_script_directory(remote, false).await? {
+        expire_shortcut_scripts(remote.sftp().await?, &directory).await?;
+    }
+    Ok(())
+}
+
+async fn expire_shortcut_scripts(sftp: &SftpSession, directory: &str) -> Reply<()> {
+    let entries = sftp
+        .read_dir(directory)
+        .await
+        .map_err(|error| error.to_string())?;
+    let retention = Duration::from_secs(10 * 24 * 60 * 60);
+    for entry in entries {
+        let name = entry.file_name().to_string();
+        let saved = name
+            .get(..37)
+            .and_then(|prefix| prefix.strip_suffix('-'))
+            .is_some_and(|prefix| uuid::Uuid::parse_str(prefix).is_ok());
+        let metadata = entry.metadata();
+        if saved
+            && metadata.is_regular()
+            && metadata
+                .modified()
+                .is_ok_and(|time| time.elapsed().is_ok_and(|age| age >= retention))
+        {
+            let path = remote_path(directory, &name)?;
+            if let Err(error) = sftp.remove_file(path).await {
+                if !missing(&error) {
+                    return Err(error.to_string());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn stage_shortcut_script(
+    remote: &crate::ssh::Remote,
+    name: &str,
+    text: &str,
+) -> Reply<String> {
+    if !valid_name(name) || name.len() > 200 || name.chars().any(char::is_control) {
+        return Err("脚本文件名无效".into());
+    }
+    if text.trim().is_empty() || text.len() > MAX_EDIT_BYTES || text.contains('\0') {
+        return Err("脚本须为不超过 1 MiB 的 UTF-8 文本".into());
+    }
+    let directory = shortcut_script_directory(remote, true)
+        .await?
+        .ok_or("无法准备远端临时脚本目录")?;
+    let sftp = remote.sftp().await?;
+    expire_shortcut_scripts(sftp, &directory)
+        .await
+        .map_err(|error| format!("无法清理过期的远端脚本 · {error}"))?;
+
+    let path = remote_path(&directory, &format!("{}-{name}", uuid::Uuid::new_v4()))?;
+    let attributes = russh_sftp::protocol::FileAttributes {
+        permissions: Some(0o600),
+        ..Default::default()
+    };
+    let mut file = sftp
+        .open_with_flags_and_attributes(
+            path.as_str(),
+            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+            attributes,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let content = text
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let result = async {
+        file.write_all(content.as_bytes()).await?;
+        file.shutdown().await
+    }
+    .await;
+    if let Err(error) = result {
+        drop(file);
+        let _ = sftp.remove_file(&path).await;
+        return Err(error.to_string());
+    }
+    Ok(path)
 }
 
 async fn remote_stage(
@@ -660,6 +1005,89 @@ async fn transfer_regular(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn create_and_move_without_replacing_local_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("subfolder");
+        tokio::fs::create_dir(&destination).await.unwrap();
+        let source_path = folder.path().to_str().unwrap();
+        let destination_path = destination.to_str().unwrap();
+        let name = "sample.txt";
+        super::change(
+            None,
+            source_path,
+            super::Change::CreateFile { name: name.into() },
+        )
+        .await
+        .unwrap();
+        assert!(super::change(
+            None,
+            source_path,
+            super::Change::CreateFile { name: name.into() }
+        )
+        .await
+        .is_err());
+        tokio::fs::write(destination.join(name), "existing")
+            .await
+            .unwrap();
+        assert!(super::move_file(None, source_path, destination_path, name)
+            .await
+            .is_err());
+        assert_eq!(
+            tokio::fs::read_to_string(destination.join(name))
+                .await
+                .unwrap(),
+            "existing"
+        );
+        tokio::fs::remove_file(destination.join(name))
+            .await
+            .unwrap();
+        super::move_file(None, source_path, destination_path, name)
+            .await
+            .unwrap();
+        assert!(destination.join(name).exists());
+        assert!(!folder.path().join(name).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn changes_nested_permissions_without_replacing_special_bits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let subfolder = folder.path().join("subfolder");
+        tokio::fs::create_dir(&subfolder).await.unwrap();
+        tokio::fs::set_permissions(&subfolder, std::fs::Permissions::from_mode(0o2700))
+            .await
+            .unwrap();
+        tokio::fs::write(subfolder.join("file.txt"), "sample")
+            .await
+            .unwrap();
+        super::change_file_mode(
+            None,
+            folder.path().to_str().unwrap(),
+            "subfolder",
+            0o750,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            super::file_mode(None, folder.path().to_str().unwrap(), "subfolder")
+                .await
+                .unwrap()
+                .mode,
+            0o2750
+        );
+        assert_eq!(
+            super::file_mode(None, subfolder.to_str().unwrap(), "file.txt")
+                .await
+                .unwrap()
+                .mode,
+            0o750
+        );
+    }
+
     #[test]
     fn transfer_accepts_only_single_names() {
         assert!(super::valid_name("设置.toml"));

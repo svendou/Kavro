@@ -1,15 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Dispatch, FormEvent, MouseEvent, ReactNode, SetStateAction } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ChevronDown, ChevronRight, FileCode2, FilePlus2, FolderPlus, ListPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
-import { id, message, moveItem } from "./data";
+import { hasDesktop, id, message, moveItem, request } from "./data";
 import { updateConfig } from "./settings";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
-import { commandParameters, renderCommand, scriptCommand } from "./commandParameters";
+import { commandParameters, isParameterName, renderCommand } from "./commandParameters";
 import { folderTree } from "./folders";
 import type { Folder, MoveFolder } from "./folders";
 
-import { detectScriptType, scriptTypes } from "./scriptType";
+import { detectScriptType, normalizeScript, scriptFilename, scriptInterpreter, scriptTypes, stagedScriptFilename } from "./scriptType";
+import type { ScriptEditorHandle } from "./ScriptEditor";
+
+const ScriptEditor = lazy(() => import("./ScriptEditor").then(({ ScriptEditor }) => ({ default: ScriptEditor })));
+const maxScriptBytes = 1024 * 1024;
 import type { ScriptType } from "./scriptType";
 
 export type ShortcutCreation = "command" | "script" | "folder";
@@ -20,7 +25,7 @@ type Command = {
 type ShortcutDraft = Omit<Command, "scriptType"> & { scriptType?: ScriptType | "auto" };
 const scriptTypeOptions = [{ value: "auto", label: "自动识别" }, ...scriptTypes] as const;
 function canRun(type?: ScriptType) {
-  return type === undefined || type === "sh" || type === "bash" || type === "python3";
+  return type === undefined || Boolean(scriptInterpreter(type));
 }
 function usesParameters(type?: ScriptType) {
   return type === undefined || type === "sh" || type === "bash";
@@ -42,11 +47,17 @@ export function shortcutSuggestions() {
   return readItems<Command>(commandPrefix).filter((command) => command.favorite && !command.scriptType && typeof command.text === "string"
     && /^[ -~]{2,512}$/.test(command.text) && !commandParameters(command.text).length).map((command) => command.text.trim());
 }
+export function runnableShortcuts() {
+  return readItems<Command>(commandPrefix).filter((item) => scriptInterpreter(item.scriptType) && typeof item.text === "string")
+    .map(({ id, name, scriptType }) => ({ id, name: scriptFilename(name, scriptType!) }));
+}
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion }: {
+export function QuickCommands({ connected, insert, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion, dark, scriptConnected, runScript, scriptRequest, onScriptHandled }: {
   connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; collection?: "commands" | "scripts"; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
   create?: ShortcutCreation; onCreateHandled?: () => void;
+  dark: boolean; scriptConnected: boolean; runScript: (name: string, source: string, interpreter: "sh" | "bash" | "python3", execute: boolean) => Promise<void>;
+  scriptRequest?: string; onScriptHandled?: () => void;
   folderExpansion?: { expanded: Record<string, boolean>; setExpanded: Dispatch<SetStateAction<Record<string, boolean>>> };
 }) {
   const favorites = collection !== undefined;
@@ -54,7 +65,18 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState<ShortcutDraft>();
-  const [detectedType, setDetectedType] = useState<ScriptType>("text");
+  const [scriptName, setScriptName] = useState("");
+  const [scriptText, setScriptText] = useState("");
+  const [importedName, setImportedName] = useState("");
+  const scriptEditor = useRef<ScriptEditorHandle | null>(null);
+  const scriptFile = useRef<HTMLInputElement>(null);
+  const dropZone = useRef<HTMLDivElement>(null);
+  const importVersion = useRef(0);
+  const [importing, setImporting] = useState(false);
+  const [dropHover, setDropHover] = useState(false);
+  const [running, setRunning] = useState(false);
+  const runningNow = useRef(false);
+  const detectedType = detectScriptType(importedName || scriptName, scriptText);
   const commandText = useRef<HTMLTextAreaElement>(null);
   const [context, setContext] = useState<{ kind: "list" | "folder" | "command"; id?: string; x: number; y: number; opener?: HTMLButtonElement }>();
   const [editingFolder, setEditingFolder] = useState("");
@@ -78,7 +100,12 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
   function edit(command?: Command, folder?: string, scriptType?: "auto") {
     setError("");
     setEditingFolder(command?.folder ?? folder ?? "");
-    setDetectedType(command ? detectScriptType(command.name, command.text) : "text");
+    importVersion.current++;
+    setImporting(false);
+    setDropHover(false);
+    setImportedName("");
+    setScriptName(command?.name ?? "");
+    setScriptText(normalizeScript(command?.text ?? ""));
     setEditing(command ? { ...command, scriptType: command.autoScriptType ? "auto" : command.scriptType }
       : { id: id(), name: "", text: "", folder, scriptType, favorite: favorites });
   }
@@ -101,12 +128,66 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
     setContext({ kind, id, x: event.clientX, y: event.clientY, opener });
   }
 
+  async function importScript(name: string, read: () => Promise<string>) {
+    const revision = ++importVersion.current;
+    setError("");
+    setImporting(true);
+    try {
+      const text = normalizeScript(await read());
+      if (revision !== importVersion.current) return;
+      if (text.includes("\0") || new TextEncoder().encode(text).length > maxScriptBytes) throw new Error("请选择不超过 1 MiB 的 UTF-8 文本文件");
+      setImportedName(name);
+      setScriptName((current) => current.trim() ? current : name);
+      setScriptText(text);
+    } catch (failure) {
+      if (revision === importVersion.current) setError(message(failure));
+    } finally {
+      if (revision === importVersion.current) setImporting(false);
+    }
+  }
+  function importLocalFile(file?: File) {
+    if (!file) return;
+    void importScript(file.name, async () => {
+      if (file.size > maxScriptBytes) throw new Error("请选择不超过 1 MiB 的 UTF-8 文本文件");
+      const bytes = await file.arrayBuffer();
+      try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+      catch { throw new Error("脚本文件需要使用 UTF-8 编码"); }
+    });
+  }
+  const scriptEditing = Boolean(editing?.scriptType);
+  useEffect(() => {
+    if (!scriptEditing || !hasDesktop || !/Windows/i.test(navigator.userAgent)) return;
+    let current = true;
+    const listener = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (!current) return;
+      if (payload.type === "leave") { setDropHover(false); return; }
+      const bounds = dropZone.current?.getBoundingClientRect();
+      const { x, y } = payload.position.toLogical(window.devicePixelRatio);
+      const inside = bounds && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
+      setDropHover(Boolean(inside) && payload.type !== "drop");
+      if (inside && payload.type === "drop") {
+        const [path] = payload.paths;
+        if (path && payload.paths.length === 1) {
+          void importScript(path.split(/[\\/]/).at(-1) ?? "", () => request<string>("read_shortcut_script", { path }));
+        } else setError("每次导入一个脚本文件");
+      }
+    });
+    return () => {
+      current = false;
+      void listener.then((unlisten) => unlisten(), () => undefined);
+    };
+  }, [scriptEditing]);
+  function closeEdit() {
+    importVersion.current++;
+    setEditing(undefined);
+  }
   function insertParameter() {
+    if (editing?.scriptType) { scriptEditor.current?.insertParameter(); return; }
     const text = commandText.current;
     if (!text) return;
     const { selectionStart: start, selectionEnd: end, value } = text;
     const selection = value.slice(start, end);
-    const validName = /^[\p{L}_][\p{L}\p{N}_-]{0,39}$/u.test(selection);
+    const validName = isParameterName(selection);
     const name = validName ? selection : "参数名";
     const insertion = "{{" + name + "}}";
     const replaceEnd = validName ? end : start;
@@ -148,19 +229,22 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
 
   function saveCommand(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editing) return;
+    if (!editing || importing) return;
     const data = new FormData(event.currentTarget);
     const name = String(data.get("name") ?? "").trim();
-    const content = String(data.get("text") ?? "").replace(/\r\n?/g, "\n");
-    const text = editing.scriptType ? content : content.trimEnd();
+    const text = editing.scriptType ? normalizeScript(scriptText) : normalizeScript(String(data.get("text") ?? "")).trimEnd();
     const folder = editingFolder || undefined;
     if (!name || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]/.test(text)) {
       setError("请输入名称和有效的命令或脚本。");
       return;
     }
-    const scriptType = editing.scriptType === "auto" ? detectScriptType(name, text) : editing.scriptType;
-    try { if (usesParameters(scriptType)) commandParameters(text); } catch (failure) { setError(String(failure)); return; }
-    store({ ...editing, name, text, folder, scriptType, autoScriptType: editing.scriptType === "auto" || undefined,
+    const scriptType = editing.scriptType === "auto" ? detectedType : editing.scriptType;
+    const filename = scriptType ? scriptFilename(name, scriptType) : name;
+    if (scriptType && (/[\\/]/.test(filename) || new TextEncoder().encode(filename).length > 200 || new TextEncoder().encode(text).length > maxScriptBytes)) {
+      setError("请使用有效的文件名和不超过 1 MiB 的脚本文本");
+      return;
+    }
+    store({ ...editing, name: filename, text, folder, scriptType, autoScriptType: editing.scriptType === "auto" || undefined,
       favorite: data.has("favorite") });
     if (folder) folderExpansion?.setExpanded((value) => ({ ...value, [folder]: true }));
     setEditing(undefined);
@@ -226,18 +310,36 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
     setError("");
     insert(renderCommand(command.text, {}), execute);
   }
-  function fill(event: FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    if (!scriptRequest) return;
+    const script = commands.find((item) => item.id === scriptRequest && scriptInterpreter(item.scriptType));
+    if (script) preview(script);
+    onScriptHandled?.();
+  }, [commands, scriptRequest, onScriptHandled]);
+
+  async function fill(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!parameters || !connected || !canRun(parameters.scriptType)) return;
+    if (!parameters || !connected || runningNow.current || !canRun(parameters.scriptType)) return;
     const data = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
     try {
       const button = (event.nativeEvent as SubmitEvent).submitter;
+      const execute = button instanceof HTMLButtonElement && button.value === "execute";
       const type = parameters.scriptType;
       const text = usesParameters(type) ? renderCommand(parameters.text, data) : parameters.text;
-      const input = type === "sh" || type === "bash" || type === "python3" ? scriptCommand(type, text) : text;
-      insert(input, button instanceof HTMLButtonElement && button.value === "execute");
+      const interpreter = scriptInterpreter(type);
+      if (interpreter) {
+        if (!scriptConnected) return;
+        runningNow.current = true;
+        setRunning(true);
+        setError("");
+        await runScript(stagedScriptFilename(parameters.name, interpreter), normalizeScript(text), interpreter, execute);
+      } else insert(text, execute);
       setParameters(undefined);
-    } catch (failure) { setError(String(failure)); }
+    } catch (failure) { setError(message(failure)); }
+    finally {
+      runningNow.current = false;
+      setRunning(false);
+    }
   }
 
   function row(command: Command) {
@@ -278,6 +380,8 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
     .sort((a, b) => (a.favoriteOrder ?? Infinity) - (b.favoriteOrder ?? Infinity));
   const empty = favorites ? !favoriteItems.length : !folders.length && !commands.length;
   const draftType = editing?.scriptType === "auto" ? detectedType : editing?.scriptType;
+  const filename = draftType ? scriptFilename(scriptName, draftType) : scriptName.trim();
+  const suffix = filename.startsWith(scriptName.trim()) ? filename.slice(scriptName.trim().length) : "";
   let parameterNames: string[] = [];
   if (parameters && usesParameters(parameters.scriptType)) {
     try { parameterNames = commandParameters(parameters.text); } catch { /* Show the validation error in the dialog. */ }
@@ -366,40 +470,67 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
     </div>
     {!favorites && <footer className="asset-footer"><span>{matching.length} 条指令</span><span>{visibleFolders.size} 个文件夹</span></footer>}
     {editing && <Modal size={editing.scriptType ? "editor" : undefined}
-      title={editing.scriptType ? (editing.name ? "编辑脚本" : "新建脚本") : (editing.name ? "编辑快捷指令" : "添加快捷指令")} dismiss={() => setEditing(undefined)}>
-      <form autoComplete="off" onSubmit={saveCommand} onChange={(event) => {
-        if (!editing.scriptType) return;
-        const fields = new FormData(event.currentTarget);
-        setDetectedType(detectScriptType(String(fields.get("name") ?? ""), String(fields.get("text") ?? "")));
-      }}>
+      title={editing.scriptType ? (editing.name ? "编辑脚本" : "新建脚本") : (editing.name ? "编辑快捷指令" : "添加快捷指令")} dismiss={closeEdit}>
+      <form autoComplete="off" onSubmit={saveCommand}>
         <div className="dialog-content quick-form">
-          <label>名称<input name="name" data-modal-focus required maxLength={80} defaultValue={editing.name} placeholder="例如 查看容器日志" /></label>
+          {editing.scriptType ? <label>文件名<span className="script-name">
+            <input name="name" data-modal-focus required maxLength={140} value={scriptName} onChange={(event) => { setImportedName(""); setScriptName(event.target.value); }} />
+            {suffix && <span className="muted">{suffix}</span>}
+          </span>{filename !== scriptName.trim() && !suffix && <small className="muted">保存为 {filename}</small>}</label> : <label>名称<input name="name" data-modal-focus required maxLength={80}
+            defaultValue={editing.name} placeholder="例如 查看容器日志" /></label>}
           <div className="quick-field"><span>文件夹</span><SelectField label="文件夹" value={editingFolder} change={setEditingFolder}
             options={[{ value: "", label: "根目录" }, ...tree.descendants().map(({ id, name }) => ({ value: id, label: name, title: tree.label(id), depth: tree.lineage(id).length - 1 }))]} /></div>
           {editing.scriptType && <div className="quick-field"><span>文件类型</span>
             <SelectField label="文件类型" value={editing.scriptType} options={[...scriptTypeOptions]}
+              selectedLabel={editing.scriptType === "auto" && (scriptText.trim() || detectedType !== "text")
+                ? scriptTypes.find(({ value }) => value === detectedType)?.label : undefined}
               change={(scriptType) => setEditing((item) => item && { ...item, scriptType })} />
-            {editing.scriptType === "auto" && <span className="script-detected muted" aria-live="polite">
-              识别结果 · {scriptTypes.find(({ value }) => value === detectedType)?.label}
-            </span>}
           </div>}
           <div className="quick-field">
             <div className="command-field-heading">
-              <label htmlFor="shortcut-command-text">{editing.scriptType ? "内容" : "命令或 Bash 脚本"}</label>
-              {(usesParameters(draftType) || editing.scriptType === "auto" && draftType === "text") && <button type="button" className="pill" onMouseDown={(event) => event.preventDefault()}
-                onClick={insertParameter}><ListPlus size={14} />插入参数</button>}
+              {editing.scriptType ? <span>内容</span> : <label htmlFor="shortcut-command-text">命令或 Bash 脚本</label>}
+              <div className="sync-method">
+                {editing.scriptType && <button type="button" className="pill" disabled={importing}
+                  onClick={() => scriptFile.current?.click()}>{importing ? "正在导入…" : "导入文件"}</button>}
+                {usesParameters(draftType) && <button type="button" className="pill" onMouseDown={(event) => event.preventDefault()}
+                  onClick={insertParameter}><ListPlus size={14} />插入参数</button>}
+              </div>
             </div>
-            <textarea ref={commandText} id="shortcut-command-text" name="text" rows={editing.scriptType ? 10 : 5}
-              className={editing.scriptType ? "script-editor" : undefined} spellCheck={false} autoCapitalize="off"
-              required maxLength={32000} defaultValue={editing.text}
-              placeholder={editing.scriptType ? undefined : "docker logs --tail 200 {{容器名}}"} />
+            {draftType ? <>
+              <input type="file" ref={scriptFile} hidden onChange={(event) => {
+                importLocalFile(event.currentTarget.files?.[0]);
+                event.currentTarget.value = "";
+              }} />
+              <div className={"script-drop" + (dropHover ? " drop-target" : "")} ref={dropZone}
+                onDragOver={(event) => {
+                  if (!event.dataTransfer.types.includes("Files")) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "copy";
+                  setDropHover(true);
+                }} onDragLeave={(event) => {
+                  if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropHover(false);
+                }} onDrop={(event) => {
+                  if (!event.dataTransfer.types.includes("Files")) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setDropHover(false);
+                  if (event.dataTransfer.files.length === 1) importLocalFile(event.dataTransfer.files[0]);
+                  else setError("每次导入一个脚本文件");
+                }}>
+                <Suspense fallback={<p className="muted">正在加载编辑器…</p>}>
+                  <ScriptEditor text={scriptText} type={draftType} dark={dark} change={setScriptText} handle={scriptEditor} />
+                </Suspense>
+              </div>
+            </> : <textarea ref={commandText} id="shortcut-command-text" name="text" rows={5}
+              spellCheck={false} autoCapitalize="off" required maxLength={32000} defaultValue={editing.text}
+              placeholder="docker logs --tail 200 {{容器名}}" />}
           </div>
           {usesParameters(draftType) && <p className="parameter-hint">输入 <code>{"{{参数名}}"}</code>，使用时填写参数。</p>}
           <label className="checkbox"><input type="checkbox" name="favorite" defaultChecked={editing.favorite} />收藏</label>
           {error && <p role="alert" className="inline-error">{error}</p>}
         </div>
-        <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setEditing(undefined)}>取消</button>
-          <button className="pill primary">保存</button></footer>
+        <footer className="dialog-actions"><button type="button" className="pill" onClick={closeEdit}>取消</button>
+          <button className="pill primary" disabled={importing}>保存</button></footer>
       </form>
     </Modal>}
     {folderEdit && <Modal title={folderEdit.name ? "重命名文件夹" : folderEdit.parent ? "新建子文件夹" : "新建文件夹"} dismiss={() => setFolderEdit(undefined)}>
@@ -417,22 +548,26 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
       <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setRemove(undefined)}>取消</button>
         <button type="button" className="pill danger" onClick={confirmDelete}>删除</button></footer>
     </Modal>}
-    {parameters && <Modal title={parameters.name} dismiss={() => setParameters(undefined)}>
-      <form autoComplete="off" onSubmit={fill}>
+    {parameters && <Modal title={parameters.scriptType ? scriptFilename(parameters.name, parameters.scriptType) : parameters.name}
+      dismiss={() => { if (!running) setParameters(undefined); }}>
+      <form autoComplete="off" onSubmit={(event) => void fill(event)}>
         <div className="dialog-content quick-form">
-          <pre className="command-preview mono">{parameters.text}</pre>
-          {canRun(parameters.scriptType) && !connected && <p className="muted">连接 SSH 主机后可填入终端。</p>}
+          {parameters.scriptType ? <p className="muted">{scriptTypes.find(({ value }) => value === parameters.scriptType)?.label}</p>
+            : <pre className="command-preview mono">{parameters.text}</pre>}
+          {running && <p role="status" className="muted">正在上传脚本…</p>}
+          {canRun(parameters.scriptType) && !(parameters.scriptType ? scriptConnected : connected) &&
+            <p className="muted">{parameters.scriptType ? "请在 SSH 主机终端中运行脚本。" : "连接 SSH 主机后可填入终端。"}</p>}
           {copied && <p role="status" className="muted">已复制内容</p>}
           {parameterNames.map((name, index) => <label key={name}>{name}<input name={name} required data-modal-focus={index === 0 || undefined} maxLength={1024} /></label>)}
           {error && <p className="inline-error" role="alert">{error}</p>}
         </div>
-        <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setParameters(undefined)}>取消</button>
+        <footer className="dialog-actions"><button type="button" className="pill" disabled={running} onClick={() => setParameters(undefined)}>取消</button>
           {parameters.scriptType && <button type="button" className={canRun(parameters.scriptType) ? "pill" : "pill primary"}
             onClick={() => void writeText(parameters.text).then(() => { setError(""); setCopied(true); })
               .catch((failure) => setError(message(failure)))}>复制内容</button>}
           {canRun(parameters.scriptType) && <>
-            <button className="pill" value="insert" disabled={!connected}>仅填入</button>
-            <button className="pill primary" value="execute" disabled={!connected}>填入并执行</button>
+            <button className="pill" value="insert" disabled={!(parameters.scriptType ? scriptConnected : connected) || running}>{parameters.scriptType ? "填入执行命令" : "仅填入"}</button>
+            <button className="pill primary" value="execute" disabled={!(parameters.scriptType ? scriptConnected : connected) || running}>{parameters.scriptType ? "运行脚本" : "填入并执行"}</button>
           </>}</footer>
       </form>
     </Modal>}

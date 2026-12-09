@@ -196,9 +196,9 @@ export function DockerIcon({ size = 16 }: { size?: number }) {
 
 type SelectOption<Choice extends string> = { value: Choice; label: string; group?: string; title?: string; depth?: number };
 
-export function SelectField<Choice extends string>({ label, options, value, change, modalFocus, disabled }: {
+export function SelectField<Choice extends string>({ label, options, value, change, modalFocus, disabled, selectedLabel }: {
   label: string; options: SelectOption<Choice>[]; value: Choice; change: (value: Choice) => void;
-  modalFocus?: boolean; disabled?: boolean;
+  modalFocus?: boolean; disabled?: boolean; selectedLabel?: string;
 }) {
   const [popup, setPopup] = useState<{ host: HTMLElement; left: number; width: number; top?: number; bottom?: number; maxHeight: number }>();
   const [active, setActive] = useState(0);
@@ -328,7 +328,7 @@ export function SelectField<Choice extends string>({ label, options, value, chan
       aria-activedescendant={popup && options[active] ? listId + "-" + active : undefined}
       title={options[selected]?.title} data-modal-focus={modalFocus || undefined} disabled={disabled || !options.length}
       onClick={() => popup ? setPopup(undefined) : openList(Math.max(0, selected))}
-      onKeyDown={handleKey}><span>{options[selected]?.label ?? "请选择"}</span><ChevronDown size={14} aria-hidden="true" /></button>
+      onKeyDown={handleKey}><span>{selectedLabel ?? options[selected]?.label ?? "请选择"}</span><ChevronDown size={14} aria-hidden="true" /></button>
     {popup && createPortal(<div className="select-options" ref={list} id={listId} role="listbox" aria-label={label}
       style={{ left: popup.left, width: popup.width, top: popup.top, bottom: popup.bottom, maxHeight: popup.maxHeight }}>
       {[...groups.entries()].map(([group, rows]) => group ? <div role="group" aria-label={group} key={group}>

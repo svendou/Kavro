@@ -793,6 +793,87 @@ async fn change_file(
 }
 
 #[tauri::command]
+async fn move_file(
+    id: Option<String>,
+    directory: String,
+    destination: String,
+    name: String,
+    state: State<'_, Workspace>,
+) -> Reply<()> {
+    match id {
+        Some(id) => {
+            files::move_file(
+                Some(state.remote(&id)?.sftp().await?),
+                &directory,
+                &destination,
+                &name,
+            )
+            .await
+        }
+        None => files::move_file(None, &directory, &destination, &name).await,
+    }
+}
+
+#[tauri::command]
+async fn file_mode(
+    id: Option<String>,
+    directory: String,
+    name: String,
+    state: State<'_, Workspace>,
+) -> Reply<files::FileMode> {
+    match id {
+        Some(id) => {
+            files::file_mode(Some(state.remote(&id)?.sftp().await?), &directory, &name).await
+        }
+        None => files::file_mode(None, &directory, &name).await,
+    }
+}
+
+#[tauri::command]
+async fn change_file_mode(
+    id: Option<String>,
+    directory: String,
+    name: String,
+    mode: u32,
+    recursive: bool,
+    state: State<'_, Workspace>,
+) -> Reply<()> {
+    match id {
+        Some(id) => {
+            files::change_file_mode(
+                Some(state.remote(&id)?.sftp().await?),
+                &directory,
+                &name,
+                mode,
+                recursive,
+            )
+            .await
+        }
+        None => files::change_file_mode(None, &directory, &name, mode, recursive).await,
+    }
+}
+
+#[tauri::command]
+async fn read_shortcut_script(path: String) -> Reply<String> {
+    files::read_shortcut_script(&path).await
+}
+
+#[tauri::command]
+async fn cleanup_shortcut_scripts(id: String, state: State<'_, Workspace>) -> Reply<()> {
+    files::cleanup_shortcut_scripts(&*state.remote(&id)?).await
+}
+
+#[tauri::command]
+async fn stage_shortcut_script(
+    id: String,
+    name: String,
+    text: String,
+    state: State<'_, Workspace>,
+) -> Reply<String> {
+    files::stage_shortcut_script(&*state.remote(&id)?, &name, &text).await
+}
+
+#[tauri::command]
 async fn read_remote_text(
     id: String,
     directory: String,
@@ -1007,6 +1088,12 @@ fn main() {
             append_dropped_file,
             discard_dropped_file,
             change_file,
+            move_file,
+            file_mode,
+            change_file_mode,
+            read_shortcut_script,
+            stage_shortcut_script,
+            cleanup_shortcut_scripts,
             read_remote_text,
             save_remote_text,
             host_metrics,

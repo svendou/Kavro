@@ -1,6 +1,6 @@
 [package]
 name = "kavro"
-version = "0.1.38"
+version = "0.1.39"
 edition = "2021"
 
 [build-dependencies]
@@ -28,6 +28,9 @@ encoding_rs = "0.8"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3.6.3", features = ["windows-native"] }

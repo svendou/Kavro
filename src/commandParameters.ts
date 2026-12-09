@@ -1,12 +1,8 @@
-const pattern = /\{\{\s*([\p{L}_][\p{L}\p{N}_-]{0,39})\s*\}\}/gu;
+const namePattern = String.raw`[\p{L}_][\p{L}\p{N}_-]{0,39}`;
+const validParameterName = new RegExp("^" + namePattern + "$", "u");
+const pattern = new RegExp(String.raw`\{\{\s*(` + namePattern + String.raw`)\s*\}\}`, "gu");
+export const isParameterName = (value: string) => validParameterName.test(value);
 export const quoteCommandArgument = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-
-export function scriptCommand(interpreter: "sh" | "bash" | "python3", source: string) {
-  const encoded = source.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\t", "\\t");
-  // The sentinel preserves trailing newlines during shell command substitution.
-  const launcher = 'script=$(printf "%b." "$2"); exec "$1" -c "${script%.}"';
-  return "sh -c " + quoteCommandArgument(launcher) + " sh " + interpreter + " " + quoteCommandArgument(encoded);
-}
 
 export function commandParameters(text: string) {
   return [...new Set(Array.from(text.matchAll(pattern), (match) => match[1]))];

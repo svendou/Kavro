@@ -142,7 +142,6 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .file-toolbar > span { flex: none; color: var(--muted); padding: 0 2px; }
 .file-toolbar input { flex: 1; min-width: 0; height: 27px; border-radius: 6px; border: 1px solid var(--edge); background: var(--recess); color: var(--text); padding-inline: 6px; font-family: var(--font-ui); font-size: 12px; }
 .file-toolbar .icon { width: 24px; }
-.file-toolbar .file-refreshed { color: var(--good); }
 .file-toolbar .file-refresh-status { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; padding: 0; }
 .file-drag-preview {
   position: fixed;
@@ -167,6 +166,10 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .file-drag-preview span { color: var(--muted); font-size: 11px; }
 .file-conflict p, .file-conflict code { overflow-wrap: anywhere; }
 .file-conflict code { display: block; margin-block-start: 5px; color: var(--muted); }
+.permissions-form { display: grid; gap: 10px; }
+.permissions-form fieldset { min-width: 0; margin: 0; padding: 7px 0 5px; border: 0; border-block-start: 1px solid var(--edge); }
+.permissions-form legend { padding-inline-end: 8px; }
+.permissions-form fieldset > div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .file-list {
   --file-size-track: clamp(76px, 19cqi, 98px);
   --file-date-track: clamp(115px, 29cqi, 146px);
@@ -466,8 +469,21 @@ progress::-moz-progress-bar { background: var(--brand); }
 .quick-form, .quick-form label { display: grid; gap: 5px; }
 .quick-form input:not([type=checkbox]), .quick-form select, .quick-form textarea { width: 100%; border: 1px solid var(--edge); border-radius: 6px; padding: 6px; color: var(--text); background: var(--recess); font: inherit; }
 .quick-form textarea { resize: vertical; font-family: var(--font-ui); }
-.quick-form textarea.script-editor { font-family: var(--font-code); line-height: 1.5; tab-size: 4; }
-.script-detected { font-size: 12px; }
+.script-name { display: flex; align-items: center; gap: 6px; }
+.script-name input { min-width: 0; flex: 1; }
+.script-name > span { padding-inline-end: 4px; }
+.script-drop { min-width: 0; }
+.script-editor .cm-editor { height: min(35vh, 310px); min-height: 125px; border: 1px solid var(--edge); border-radius: 6px; }
+.script-drop.drop-target .cm-editor { border-color: var(--accent); }
+.terminal-script-picker { position: absolute; z-index: 5; inset-block-start: 12px; inset-inline-start: 12px; width: min(310px, calc(100% - 24px)); background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 6px 20px #0005; }
+.terminal-script-query { display: flex; align-items: center; gap: 7px; padding: 7px 10px; border-block-end: 1px solid var(--edge); color: var(--accent); }
+.terminal-script-query input { flex: 1; min-width: 0; color: var(--text); background: transparent; border: 0; outline: none; }
+.terminal-script-options { max-height: min(35vh, 220px); overflow: auto; padding: 4px; }
+.terminal-script-options button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 4px 7px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: start; }
+.terminal-script-options button[aria-selected="true"], .terminal-script-options button:hover { background: var(--surface-selected); }
+.terminal-script-options button svg { flex: none; color: var(--muted); }
+.terminal-script-options button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-script-options mark { color: var(--accent); background: transparent; font-weight: 700; }
 
 .file-toolbar input:disabled { opacity: 1; color: var(--muted); }
 .file-browser .inline-empty { font-size: 13px; line-height: 1.55; }

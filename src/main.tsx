@@ -24,6 +24,7 @@ import { Resizer } from "./Resizer";
 import { PasswordInput } from "./PasswordInput";
 import { QuickCommands } from "./QuickCommands";
 import type { ShortcutCreation } from "./QuickCommands";
+import { quoteCommandArgument } from "./commandParameters";
 import { SshImport } from "./SshImport";
 import { AssetsOverview, useAssetLatency } from "./AssetsOverview";
 import { PreferencesDialog } from "./PreferencesDialog";
@@ -463,6 +464,12 @@ function App() {
   const [commandRailMenu, setCommandRailMenu] = useState<{ x: number; y: number }>();
   const [createCommandItem, setCreateCommandItem] = useState<ShortcutCreation>();
   const clearCommandRequest = useCallback(() => setCreateCommandItem(undefined), []);
+  const [scriptRequest, setScriptRequest] = useState<string>();
+  const clearScriptRequest = useCallback(() => setScriptRequest(undefined), []);
+  const openScript = useCallback((id: string) => {
+    setLeftPane("commands");
+    setScriptRequest(id);
+  }, []);
   const assetPage = page === "assets" || (page === "terminal" && !tabs.length);
   const workspaceView = dock === "full" ? "files" : page === "docker" ? "docker" : leftPane === "commands" ? "commands" : assetPage ? "assets" : "terminal";
   const showLeftPane = workspaceView === "commands" || showAssets;
@@ -503,6 +510,15 @@ function App() {
   }, [broadcastIds, availableBroadcastIds, broadcastMembers, broadcasting, broadcastOpen, page, dock]);
   const tabGroup = hosts.find((host) => host.id === tab?.host?.id)?.group;
   const session = tab?.host && online[tab.focusedPaneId] ? tab.focusedPaneId : null;
+  const scriptSession = useRef(session);
+  scriptSession.current = session;
+  useEffect(() => {
+    if (!session || tab?.container) return;
+    const clean = () => { void request("cleanup_shortcut_scripts", { id: session }).catch(() => undefined); };
+    clean();
+    const timer = window.setInterval(clean, 6 * 60 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [session, tab?.container]);
   const dockerHosts = tabs.filter((entry) => entry.host && !entry.container && entry.panes.some((pane) => online[pane.id]));
   const dockerHost = dockerHosts.find((entry) => entry.id === active)
     ?? dockerHosts.find((entry) => entry.host?.id === tab?.host?.id) ?? dockerHosts[0];
@@ -1001,6 +1017,12 @@ function App() {
     pickTab(active, true);
     setTool({ pane: session, action: "paste", text, execute, sequence: id() });
   }
+  async function runScript(name: string, text: string, interpreter: "sh" | "bash" | "python3", execute: boolean) {
+    if (!session || tab?.container) throw new Error("请在 SSH 主机终端中运行脚本");
+    const path = await request<string>("stage_shortcut_script", { id: session, name, text });
+    if (scriptSession.current !== session) throw new Error("当前 SSH 会话已切换，请重新选择运行目标");
+    insertCommand(interpreter + " " + quoteCommandArgument(path), execute);
+  }
   function updatePreferences(next: Preferences) {
     updateConfig({ [preferenceKey]: next });
     setPreferences(next);
@@ -1203,7 +1225,8 @@ function App() {
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
         {workspaceView === "commands" && <QuickCommands clickAction={preferences.shortcutClick} connected={Boolean(session)}
-          insert={insertCommand} collapse={() => setLeftPane("assets")}
+          insert={insertCommand} runScript={runScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} collapse={() => setLeftPane("assets")}
+          scriptRequest={scriptRequest} onScriptHandled={clearScriptRequest}
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
@@ -1305,7 +1328,7 @@ function App() {
                     {pane.waitingForSource ? <div className="terminal-pane"><p className="terminal-status" role="status">
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
                     </p></div> : <TerminalPane pane={pane} autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={preferences} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
-                      tool={tool?.pane === pane.id ? tool : undefined}
+                      tool={tool?.pane === pane.id ? tool : undefined} onScriptPick={openScript}
                       registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
                       onReconnected={() => reconnectAttempts.current.delete(entry.id)}
@@ -1341,7 +1364,7 @@ function App() {
               compactHeader={inspectorTabs} />
           </div>}
           {inspector !== "containers" && <QuickCommands key={inspector} collection={inspector} clickAction={preferences.shortcutClick}
-            connected={Boolean(session)} insert={insertCommand} openLibrary={showCommands} header={inspectorTabs} />}
+            connected={Boolean(session)} insert={insertCommand} runScript={runScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} openLibrary={showCommands} header={inspectorTabs} />}
         </section>
       </Telemetry>}
     </div>
