@@ -1,7 +1,10 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { Activity, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
 import { bytes, message, request } from "./data";
+import type { Host } from "./data";
+import { dockerListKey, invalidateDockerLists, readDockerLists, refreshDockerList, subscribeDockerLists } from "./dockerLists";
+import type { DockerItem } from "./dockerLists";
 import { updateConfig } from "./settings";
 import { ActionMenu, DockerIcon, IconButton, Modal } from "./ui";
 import { DockerRun, readLaunchTemplates } from "./DockerRun";
@@ -171,15 +174,14 @@ export function Telemetry({ session, expanded, toggle, children }: {
   </div>;
 }
 
-type DockerItem = { ID: string; Names?: string; Image?: string; Ports?: string; State?: string; Status?: string; Repository?: string; Tag?: string; Size?: string };
 const containerActions = [
   ["shell", "进入命令行"], ["logs", "查看日志"], ["inspect", "查看详情"], ["start", "启动"],
   ["stop", "停止"], ["restart", "重启"], ["remove", "删除容器"],
 ];
 const imageActions = [["run", "配置并启动容器"], ["image-inspect", "查看详情"], ["image-history", "查看镜像历史"], ["image-remove", "删除镜像"]];
 
-export function Docker({ session, compact, compactHeader, tools, openContainer, showOutput, showLogs, notify }: {
-  session: string | null; compact?: boolean; compactHeader?: ReactNode; tools?: ReactNode;
+export function Docker({ session, host, compact, compactHeader, tools, openContainer, showOutput, showLogs, notify }: {
+  session: string | null; host?: Host; compact?: boolean; compactHeader?: ReactNode; tools?: ReactNode;
   openContainer: (id: string, name: string) => void;
   showOutput: (title: string, content: string) => void;
   showLogs: (session: string, object: string, name: string) => void;
@@ -194,33 +196,30 @@ export function Docker({ session, compact, compactHeader, tools, openContainer, 
     updateConfig({ "kavro-docker-launch": next });
     setTemplates(next);
   }
-  const [revision, setRevision] = useState(0);
-  type Listing = { items: DockerItem[]; revision: number; error?: string };
-  const [snapshot, setSnapshot] = useState<{ session: string; containers?: Listing; images?: Listing }>();
   const [acting, setActing] = useState(false);
   const [confirmation, setConfirmation] = useState<{ session: string; key: string; label: string; name: string; id: string; running: boolean; refs?: string[] }>();
   const [force, setForce] = useState(false);
   const [volumes, setVolumes] = useState(false);
-  const listings = snapshot?.session === session ? snapshot : undefined;
+  const cacheKey = dockerListKey(host, session);
+  const getLists = useCallback(() => readDockerLists(cacheKey), [cacheKey]);
+  const listings = useSyncExternalStore(subscribeDockerLists, getLists);
   const listKey = images ? "images" : "containers";
-  const data = listings?.[listKey];
-  const pending = Boolean(session && data?.revision !== revision);
+  const data = listings[listKey];
+  const pending = Boolean(session && (!data || data.pending || data.invalidated));
+  const invalidated = data?.invalidated;
+
   useEffect(() => {
-    if (!session || data?.revision === revision) return;
-    let current = true;
-    const list = () => {
-      void request<DockerItem[]>("docker_list", { id: session, images }).then(
-        (items) => ({ items, revision }), (error) => ({ items: [], revision, error: message(error) }),
-      ).then((result) => {
-        if (current) setSnapshot((prior) => ({
-          ...(prior?.session === session ? prior : { session }), [listKey]: result,
-        }));
-      });
-    };
-    const timer = compact && revision === 0 ? window.setTimeout(list, 500) : undefined;
-    if (timer === undefined) list();
-    return () => { current = false; window.clearTimeout(timer); };
-  }, [session, images, revision, data?.revision, listKey, compact]);
+    if (cacheKey && session) refreshDockerList(cacheKey, session, listKey);
+  }, [cacheKey, session, listKey, invalidated]);
+
+  function refresh(force = false) {
+    if (cacheKey && session) refreshDockerList(cacheKey, session, listKey, force);
+  }
+
+  function refreshAfterChange() {
+    if (cacheKey) invalidateDockerLists(cacheKey);
+  }
+
   async function execute(target: string, key: string, label: string, name: string, object: string, force = false, volumes = false) {
     setActing(true);
     try {
@@ -228,7 +227,7 @@ export function Docker({ session, compact, compactHeader, tools, openContainer, 
       if (["inspect", "image-inspect", "image-history", "prune"].includes(key) && output.trim()) {
         showOutput(label + " · " + name, output);
       } else notify(label + "完成");
-      setRevision((value) => value + 1);
+      if (!["inspect", "image-inspect", "image-history"].includes(key)) refreshAfterChange();
     } catch (error) {
       showOutput(label + "失败", message(error));
     } finally {
@@ -274,20 +273,21 @@ export function Docker({ session, compact, compactHeader, tools, openContainer, 
     <header className="docker-tabs docker-toolbar">
       {compact ? compactHeader : <>
         <button className={images ? "selected" : ""} aria-pressed={images} onClick={() => setImages(true)}><Layers size={16} />镜像
-          {listings?.images && !listings.images.error && <span className="tab-count">{listings.images.items.length}</span>}</button>
+          {listings.images?.items && !listings.images.error && <span className="tab-count">{listings.images.items.length}</span>}</button>
         <button className={!images ? "selected" : ""} aria-pressed={!images} onClick={() => setImages(false)}><DockerIcon />容器
-          {listings?.containers && !listings.containers.error && <span className="tab-count">{listings.containers.items.length}</span>}</button>
+          {listings.containers?.items && !listings.containers.error && <span className="tab-count">{listings.containers.items.length}</span>}</button>
       </>}
       <div className="panel-actions">
         {tools}
         {images && session && <button className="pill" disabled={acting} onClick={() => void action("prune", "清理 dangling 镜像")}>清理 dangling 镜像</button>}
-        <button className="icon" aria-label="刷新 Docker 列表" title="刷新 Docker 列表" disabled={!session} onClick={() => setRevision((value) => value + 1)}><RefreshCw size={15} className={pending && session ? "spin" : ""} /></button>
+        <button className="icon" aria-label="刷新 Docker 列表" title="刷新 Docker 列表" disabled={!session} onClick={() => refresh(true)}><RefreshCw size={15} className={pending && session ? "spin" : ""} /></button>
       </div>
     </header>
     <div className="docker-body">
-      {!session || !data?.items.length ? <div className={"inline-empty" + (!session ? " docker-connect-empty" : "")}>
+      {session && data?.items?.length && data.error ? <p className="docker-error" role="status">{data.error}</p> : null}
+      {!session || !data?.items?.length ? <div className={"inline-empty" + (!session ? " docker-connect-empty" : "")}>
         {session ? <DockerIcon size={22} /> : <Server size={22} />}
-        <span>{!session ? "连接 SSH 主机后自动探测 Docker" : pending ? "正在读取 Docker…" : data?.error ? "无法读取 Docker" : images ? "此主机暂无镜像" : "此主机暂无容器"}</span>
+        <span>{!session ? "连接 SSH 主机后自动探测 Docker" : pending && !data?.items ? "正在读取 Docker…" : data?.error ? "无法读取 Docker" : images ? "此主机暂无镜像" : "此主机暂无容器"}</span>
         {data?.error && session && <span className="docker-error">{data.error}</span>}
       </div> : data.items.map((item) => {
         const name = item.Names ?? `${item.Repository ?? "<none>"}:${item.Tag ?? "<none>"}`;
@@ -313,7 +313,7 @@ export function Docker({ session, compact, compactHeader, tools, openContainer, 
     {launch && launch.session === session && <DockerRun target={launch} template={templates[launch.templateKey]}
       saveTemplate={saveTemplate} close={() => setLaunch(undefined)} launched={() => {
         setLaunch(undefined);
-        setRevision((value) => value + 1);
+        refreshAfterChange();
         notify("容器已启动");
       }} />}
     {selected && <Modal title={selected.label} dismiss={() => setConfirmation(undefined)}>

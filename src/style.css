@@ -1033,3 +1033,7 @@ progress::-moz-progress-bar { background: var(--brand); }
 }
 
 .password-control input::-ms-reveal { display: none; }
+
+.terminal-editor-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.terminal-editor-tools > .mono { margin-inline-start: auto; }
+.terminal-editor .script-editor .cm-editor { height: min(49vh, 480px); }

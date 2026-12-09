@@ -1,3 +1,4 @@
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Dispatch, FormEvent, MouseEvent, ReactNode, SetStateAction } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -5,15 +6,15 @@ import { ChevronDown, ChevronRight, FileCode2, FilePlus2, FolderPlus, ListPlus, 
 import { hasDesktop, id, message, moveItem, request } from "./data";
 import { updateConfig } from "./settings";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
-import { commandParameters, isParameterName, renderCommand } from "./commandParameters";
+import { commandParameters, renderCommand } from "./commandParameters";
 import { folderTree } from "./folders";
 import type { Folder, MoveFolder } from "./folders";
 
-import { detectScriptType, normalizeScript, scriptFilename, scriptInterpreter, scriptTypes } from "./scriptType";
+import { detectScriptType, isSqlScriptType, normalizeScript, scriptFilename, scriptInterpreter, scriptTypes, scriptTypeOptions } from "./scriptType";
 import type { ScriptEditorHandle } from "./ScriptEditor";
 import { ShortcutDialog } from "./ShortcutDialog";
 import type { PrepareScript } from "./ShortcutDialog";
-import { commandPrefix, readItems, usesParameters } from "./shortcuts";
+import { commandPrefix, readItems, shortcutLanguage, usesParameters } from "./shortcuts";
 import type { Command } from "./shortcuts";
 
 const ScriptEditor = lazy(() => import("./ScriptEditor").then(({ ScriptEditor }) => ({ default: ScriptEditor })));
@@ -22,17 +23,17 @@ import type { ScriptType } from "./scriptType";
 
 export type ShortcutCreation = "command" | "script" | "folder";
 type ShortcutDraft = Omit<Command, "scriptType"> & { scriptType?: ScriptType | "auto" };
-const scriptTypeOptions = [{ value: "auto", label: "自动识别" }, ...scriptTypes] as const;
 const commandDragType = "application/x-kavro-command";
 const favoriteDragType = "application/x-kavro-favorite";
 const folderPrefix = "kavro-command-folder:";
 const folderDragType = "application/x-kavro-command-folder";
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion, dark, scriptConnected, prepareScript }: {
+export function QuickCommands({ connected, insert, editInTerminal, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion, dark, scriptConnected, prepareScript }: {
   connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; collection?: "commands" | "scripts"; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
   create?: ShortcutCreation; onCreateHandled?: () => void;
   dark: boolean; scriptConnected: boolean; prepareScript: PrepareScript;
+  editInTerminal: (text: string, type: ScriptType) => void;
   folderExpansion?: { expanded: Record<string, boolean>; setExpanded: Dispatch<SetStateAction<Record<string, boolean>>> };
 }) {
   const favorites = collection !== undefined;
@@ -42,6 +43,7 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
   const [editing, setEditing] = useState<ShortcutDraft>();
   const [scriptName, setScriptName] = useState("");
   const [scriptText, setScriptText] = useState("");
+  const [copiedSql, setCopiedSql] = useState("");
   const [importedName, setImportedName] = useState("");
   const scriptEditor = useRef<ScriptEditorHandle | null>(null);
   const scriptFile = useRef<HTMLInputElement>(null);
@@ -50,7 +52,6 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
   const [importing, setImporting] = useState(false);
   const [dropHover, setDropHover] = useState(false);
   const detectedType = detectScriptType(importedName || scriptName, scriptText);
-  const commandText = useRef<HTMLTextAreaElement>(null);
   const [context, setContext] = useState<{ kind: "list" | "folder" | "command"; id?: string; x: number; y: number; opener?: HTMLButtonElement }>();
   const [editingFolder, setEditingFolder] = useState("");
   const [folderEdit, setFolderEdit] = useState<Folder>();
@@ -71,6 +72,7 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
 
   function edit(command?: Command, folder?: string, scriptType?: "auto") {
     setError("");
+    setCopiedSql("");
     setEditingFolder(command?.folder ?? folder ?? "");
     importVersion.current++;
     setImporting(false);
@@ -153,26 +155,6 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
     importVersion.current++;
     setEditing(undefined);
   }
-  function insertParameter() {
-    if (editing?.scriptType) { scriptEditor.current?.insertParameter(); return; }
-    const text = commandText.current;
-    if (!text) return;
-    const { selectionStart: start, selectionEnd: end, value } = text;
-    const selection = value.slice(start, end);
-    const validName = isParameterName(selection);
-    const name = validName ? selection : "参数名";
-    const insertion = "{{" + name + "}}";
-    const replaceEnd = validName ? end : start;
-    if (value.length - (replaceEnd - start) + insertion.length > text.maxLength) {
-      setError("命令最多可输入 " + text.maxLength + " 个字符");
-      return;
-    }
-    setError("");
-    text.setRangeText(insertion, start, replaceEnd, "end");
-    text.focus();
-    text.setSelectionRange(start + 2, start + 2 + name.length);
-  }
-
   function store(command: Command) {
     updateConfig({ [commandPrefix + command.id]: command });
     announce();
@@ -204,12 +186,13 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
     if (!editing || importing) return;
     const data = new FormData(event.currentTarget);
     const name = String(data.get("name") ?? "").trim();
-    const text = editing.scriptType ? normalizeScript(scriptText) : normalizeScript(String(data.get("text") ?? "")).trimEnd();
+    const text = editing.scriptType ? normalizeScript(scriptText) : normalizeScript(scriptText).trimEnd();
     const folder = editingFolder || undefined;
     if (!name || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]/.test(text)) {
       setError("请输入名称和有效的命令或脚本。");
       return;
     }
+    if (!editing.scriptType && text.length > 32_000) { setError("命令最多可输入 32000 个字符"); return; }
     const scriptType = editing.scriptType === "auto" ? detectedType : editing.scriptType;
     const filename = scriptType ? scriptFilename(name, scriptType) : name;
     if (scriptType && (/[\\/]/.test(filename) || new TextEncoder().encode(filename).length > 200 || new TextEncoder().encode(text).length > maxScriptBytes)) {
@@ -270,6 +253,11 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
     setRemove(undefined);
   }
   function open(command: Command, execute = clickAction === "execute") {
+    const language = shortcutLanguage(command);
+    if (isSqlScriptType(language) && connected) {
+      editInTerminal(command.text, language);
+      return;
+    }
     if (command.scriptType || !connected || commandParameters(command.text).length) {
       setParameters(command);
       return;
@@ -279,7 +267,8 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
   }
 
   function row(command: Command) {
-    const count = usesParameters(command.scriptType) ? commandParameters(command.text).length : 0;
+    const sql = isSqlScriptType(shortcutLanguage(command));
+    const count = !sql && usesParameters(command.scriptType) ? commandParameters(command.text).length : 0;
     const dragType = favorites ? favoriteDragType : commandDragType;
     return <div key={command.id} className="command-row"
       onContextMenu={(event) => showContext(event, "command", command.id)}
@@ -289,7 +278,7 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
         {command.scriptType ? <FileCode2 size={14} /> : <Zap size={14} />}<span><strong>{command.name}</strong></span>
       </button>
       {count > 0 && <span className="command-count" title={count + " 个参数"}>{count} 参数</span>}
-      {!command.scriptType && count === 0 && connected && <IconButton label={clickAction === "execute" ? "填入终端" : "执行 " + command.name}
+      {!command.scriptType && !sql && count === 0 && connected && <IconButton label={clickAction === "execute" ? "填入终端" : "执行 " + command.name}
         onClick={() => open(command, clickAction !== "execute")}><Play size={13} /></IconButton>}
       <IconButton label={command.favorite ? "取消收藏" : "收藏"} active={!!command.favorite}
         onClick={() => store({ ...command, favorite: !command.favorite })}><Star size={15} fill={command.favorite ? "currentColor" : "none"} /></IconButton>
@@ -316,6 +305,8 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
     .sort((a, b) => (a.favoriteOrder ?? Infinity) - (b.favoriteOrder ?? Infinity));
   const empty = favorites ? !favoriteItems.length : !folders.length && !commands.length;
   const draftType = editing?.scriptType === "auto" ? detectedType : editing?.scriptType;
+  const language = draftType ?? editing?.language ?? detectScriptType("", scriptText);
+  const parameterEditing = !isSqlScriptType(language) && usesParameters(draftType);
   const filename = draftType ? scriptFilename(scriptName, draftType) : scriptName.trim();
   const suffix = filename.startsWith(scriptName.trim()) ? filename.slice(scriptName.trim().length) : "";
 
@@ -401,7 +392,7 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
       </>}
     </div>
     {!favorites && <footer className="asset-footer"><span>{matching.length} 条指令</span><span>{visibleFolders.size} 个文件夹</span></footer>}
-    {editing && <Modal size={editing.scriptType ? "editor" : undefined}
+    {editing && <Modal size="editor"
       title={editing.scriptType ? (editing.name ? "编辑脚本" : "新建脚本") : (editing.name ? "编辑快捷指令" : "添加快捷指令")} dismiss={closeEdit}>
       <form autoComplete="off" onSubmit={saveCommand}>
         <div className="dialog-content quick-form">
@@ -418,14 +409,23 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
                 ? scriptTypes.find(({ value }) => value === detectedType)?.label : undefined}
               change={(scriptType) => setEditing((item) => item && { ...item, scriptType })} />
           </div>}
+          {!editing.scriptType && <div className="quick-field"><span>语法</span>
+            <SelectField label="快捷指令语法" value={editing.language ?? "auto"} options={[...scriptTypeOptions]}
+              selectedLabel={!editing.language && scriptText.trim() ? scriptTypes.find(({ value }) => value === language)?.label : undefined}
+              change={(language) => setEditing((item) => item && { ...item, language: language === "auto" ? undefined : language })} />
+          </div>}
           <div className="quick-field">
             <div className="command-field-heading">
-              {editing.scriptType ? <span>内容</span> : <label htmlFor="shortcut-command-text">命令或 Bash 脚本</label>}
+              <span>内容</span>
               <div className="sync-method">
+                {isSqlScriptType(language) && <button type="button" className="pill" disabled={!scriptText.trim()}
+                  onClick={() => { void writeText(scriptText).then(() => setCopiedSql(scriptText), (failure) => setError(message(failure))); }}>
+                  {copiedSql === scriptText && scriptText ? "已复制" : "复制"}
+                </button>}
                 {editing.scriptType && <button type="button" className="pill" disabled={importing}
                   onClick={() => scriptFile.current?.click()}>{importing ? "正在导入…" : "导入文件"}</button>}
-                {usesParameters(draftType) && <button type="button" className="pill" onMouseDown={(event) => event.preventDefault()}
-                  onClick={insertParameter}><ListPlus size={14} />插入参数</button>}
+                {parameterEditing && <button type="button" className="pill" onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => scriptEditor.current?.insertParameter()}><ListPlus size={14} />插入参数</button>}
               </div>
             </div>
             {draftType ? <>
@@ -453,11 +453,11 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
                   <ScriptEditor text={scriptText} type={draftType} dark={dark} change={setScriptText} handle={scriptEditor} />
                 </Suspense>
               </div>
-            </> : <textarea ref={commandText} id="shortcut-command-text" name="text" rows={5}
-              spellCheck={false} autoCapitalize="off" required maxLength={32000} defaultValue={editing.text}
-              placeholder="docker logs --tail 200 {{容器名}}" />}
+            </> : <Suspense fallback={<p className="muted">正在加载编辑器…</p>}>
+              <ScriptEditor text={scriptText} type={language} dark={dark} change={setScriptText} handle={scriptEditor} label="快捷指令内容" />
+            </Suspense>}
           </div>
-          {usesParameters(draftType) && <p className="parameter-hint">输入 <code>{"{{参数名}}"}</code>，使用时填写参数。</p>}
+          {parameterEditing && <p className="parameter-hint">输入 <code>{"{{参数名}}"}</code>，使用时填写参数。</p>}
           <label className="checkbox"><input type="checkbox" name="favorite" defaultChecked={editing.favorite} />收藏</label>
           {error && <p role="alert" className="inline-error">{error}</p>}
         </div>
@@ -481,6 +481,6 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
         <button type="button" className="pill danger" onClick={confirmDelete}>删除</button></footer>
     </Modal>}
     {parameters && <ShortcutDialog command={parameters} connected={connected} scriptConnected={scriptConnected}
-      insert={insert} prepareScript={prepareScript} dismiss={() => setParameters(undefined)} />}
+      insert={insert} editInTerminal={editInTerminal} prepareScript={prepareScript} dismiss={() => setParameters(undefined)} />}
   </section>;
 }

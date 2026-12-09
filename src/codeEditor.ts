@@ -1,6 +1,12 @@
 import { EditorView } from "@codemirror/view";
 import { StreamLanguage } from "@codemirror/language";
 import type { Extension } from "@codemirror/state";
+import type { SqlScriptType } from "./scriptType";
+
+export async function loadSqlLanguage(type: SqlScriptType = "sql") {
+  const { sql, StandardSQL, MySQL, PostgreSQL, SQLite, MSSQL } = await import("@codemirror/lang-sql");
+  return sql({ dialect: { sql: StandardSQL, mysql: MySQL, postgresql: PostgreSQL, sqlite: SQLite, mssql: MSSQL }[type] });
+}
 
 export const editorTheme = (dark: boolean) => EditorView.theme({
   "&": { color: "var(--text)", backgroundColor: "var(--recess)" },
@@ -21,7 +27,7 @@ const languages = [
   { name: "XML", matches: /\.(xml|xsd|svg|plist|xsl)$/i, load: () => import("@codemirror/lang-xml").then(({ xml }) => xml()) },
   { name: "C / C++", matches: /\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$/i, load: () => import("@codemirror/lang-cpp").then(({ cpp }) => cpp()) },
   { name: "Rust", matches: /\.rs$/i, load: () => import("@codemirror/lang-rust").then(({ rust }) => rust()) },
-  { name: "SQL", matches: /\.sql$/i, load: () => import("@codemirror/lang-sql").then(({ sql }) => sql()) },
+  { name: "SQL", matches: /\.sql$/i, load: () => loadSqlLanguage() },
   { name: "Markdown", matches: /\.(md|markdown)$/i, load: () => import("@codemirror/lang-markdown").then(({ markdown }) => markdown()) },
   { name: "YAML", matches: /\.ya?ml$/i, load: () => import("@codemirror/lang-yaml").then(({ yaml }) => yaml()) },
   { name: "TOML", matches: /\.toml$/i, load: () => import("@codemirror/legacy-modes/mode/toml").then(({ toml }) => StreamLanguage.define(toml)) },

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { quoteCommandArgument } from "./commandParameters";
 import { runnableShortcuts, shortcutSuggestions } from "./shortcuts";
@@ -13,10 +13,22 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { FileCode2, LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane } from "./data";
-import { ActionMenu } from "./ui";
+import { ActionMenu, Modal } from "./ui";
+import { normalizeScript } from "./scriptType";
+import type { ScriptType } from "./scriptType";
 import { isMac, terminalFonts, terminalTheme } from "./preferences";
 import type { Preferences } from "./preferences";
 import "@xterm/xterm/css/xterm.css";
+
+const TerminalEditor = lazy(() => import("./TerminalEditor").then(({ TerminalEditor }) => ({ default: TerminalEditor })));
+
+export type TerminalTool = {
+  action: "search" | "clear" | "paste" | "focus" | "edit";
+  sequence: string;
+  text?: string;
+  execute?: boolean;
+  language?: ScriptType;
+};
 
 let bellAudio: AudioContext | undefined;
 function playBell() {
@@ -83,7 +95,7 @@ type Props = {
   reconnect?: (automatic?: boolean) => void;
   registerBroadcastReceiver: (id: string, receive: (input: BroadcastInput) => void) => () => void;
   forwardTerminalInput: (source: string, input: BroadcastInput) => boolean;
-  tool?: { action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean };
+  tool?: TerminalTool;
 };
 
 export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
@@ -92,6 +104,14 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
   focusOnOpen.current = autoFocus;
   const term = useRef<Terminal | null>(null);
   const pasteInput = useRef<(text: string, broadcast: boolean, execute?: boolean) => void>(undefined);
+  const [editor, setEditor] = useState<{ text: string; language?: ScriptType }>();
+  const fillFromEditor = useRef<(text: string, mysql: boolean, signal: AbortSignal) => Promise<void>>(undefined);
+
+  function closeEditor() {
+    setEditor(undefined);
+    requestAnimationFrame(() => term.current?.focus());
+  }
+
   function pasteClipboard() {
     const paste = pasteInput.current;
     void readText().then((value) => { if (paste === pasteInput.current) paste?.(value, true); })
@@ -158,6 +178,8 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         });
         return !open;
       });
+    } else if (tool?.action === "edit") {
+      setEditor({ text: tool.text ?? "", language: tool.language });
     } else if (tool?.action === "focus") {
       term.current?.focus();
     } else if (tool?.action === "clear") {
@@ -525,18 +547,50 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     const closeCommand = pane.local ? "close_local_terminal" : "close_terminal";
     let transmitting = false;
     let queuedInput = "";
+    let queuedEditorInput: { text: string; signal: AbortSignal; resolve: () => void; reject: (error: unknown) => void } | undefined;
     async function flushInput() {
       transmitting = true;
       try {
-        while (mounted && !ended && queuedInput) {
-          const data = queuedInput;
-          queuedInput = "";
-          await request(inputCommand, { id: pane.id, data });
+        while (mounted && !ended && (queuedInput || queuedEditorInput)) {
+          if (queuedInput) {
+            const data = queuedInput;
+            queuedInput = "";
+            await request(inputCommand, { id: pane.id, data });
+            continue;
+          }
+          const editorWrite = queuedEditorInput!;
+          queuedEditorInput = undefined;
+          if (!editorWrite.signal.aborted) {
+            try {
+              const { text } = editorWrite;
+              const bracketed = terminal.modes.bracketedPasteMode;
+              if (!bracketed && /[\n\t]/.test(text)) {
+                throw new Error("当前程序不支持整块粘贴。MySQL 可选择「MySQL 脚本（source）」，或先在远端打开 Vi 再填入。");
+              }
+              if (!bracketed && new TextEncoder().encode(text).length > 4095) {
+                throw new Error("当前程序不支持整块粘贴，单行文本也超过了终端可安全接收的长度。");
+              }
+              const data = bracketed ? "\x1b[200~" + text + "\x1b[201~" : text;
+              await request(inputCommand, { id: pane.id, data });
+            } catch (error) {
+              editorWrite.reject(error);
+              continue;
+            }
+          }
+          editorWrite.resolve();
         }
       } catch (error) {
         queuedInput = "";
+        queuedEditorInput?.reject(error);
+        queuedEditorInput = undefined;
         if (mounted) setStatus(message(error));
-      } finally { transmitting = false; }
+      } finally {
+        if (queuedEditorInput && (!mounted || ended)) {
+          queuedEditorInput.reject(new Error("终端已断开，请重新连接后再填入。"));
+          queuedEditorInput = undefined;
+        }
+        transmitting = false;
+      }
     }
     function writeInput(data: string) {
       if (!mounted || !opened || ended) return;
@@ -560,6 +614,37 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       if (broadcast && inputOrigin && sshTerminal) forwardTerminalInput(pane.id, { kind: "paste", text });
     }
     pasteInput.current = applyPaste;
+    fillFromEditor.current = async (text, mysql, signal) => {
+      function checkSession() {
+        if (!mounted || !opened || ended) throw new Error("终端已断开，请重新连接后再填入。");
+      }
+      checkSession();
+      let input = normalizeScript(text).replace(/\n+$/, "");
+      if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(input)) {
+        throw new Error("文本中有终端控制字符，请移除后再填入。");
+      }
+      if (mysql) {
+        if (!sshTerminal) throw new Error("请在 SSH 主机的 mysql> 提示符中使用此方式。");
+        const path = await request<string>("stage_shortcut_script", { id: pane.id, name: "statement.sql", text });
+        if (signal.aborted) return;
+        checkSession();
+        if (!/^\/tmp\/kavro-scripts-\d+\/[0-9a-f]{48}-statement\.sql$/.test(path)) {
+          throw new Error("无法确认远端 SQL 文件路径。");
+        }
+        input = "source " + path;
+      }
+      if (signal.aborted) return;
+      if (queuedEditorInput && !queuedEditorInput.signal.aborted) throw new Error("正在填入上一段文本，请稍后重试。");
+      queuedEditorInput?.resolve();
+      dismissScripts();
+      stopLocalEcho();
+      command = undefined;
+      refreshPrediction();
+      await new Promise<void>((resolve, reject) => {
+        queuedEditorInput = { text: input, signal, resolve, reject };
+        if (!transmitting) void flushInput();
+      });
+    };
     function clipboardPaste(event: ClipboardEvent) {
       if (!event.clipboardData) return;
       event.preventDefault();
@@ -857,6 +942,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       clearTimeout(outputHintTimer);
       element.removeEventListener("paste", clipboardPaste, true);
       pasteInput.current = undefined;
+      fillFromEditor.current = undefined;
       stdin.dispose();
       terminal.textarea?.removeEventListener("blur", dismissScripts);
       terminal.textarea?.removeEventListener("blur", hideLocalEcho);
@@ -901,7 +987,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
   }, [pane, fontsReady, preferences.terminal.gpuAcceleration]);
 
   const retryDelay = [3, 6, 12, 20, 30][retry];
-  const retrying = interrupted && preferences.terminal.autoReconnect && Boolean(reconnect) && !cancelledRetry && retryDelay !== undefined;
+  const retrying = !editor && interrupted && preferences.terminal.autoReconnect && Boolean(reconnect) && !cancelledRetry && retryDelay !== undefined;
   useEffect(() => {
     if (!retrying) return;
     const deadline = Date.now() + retryDelay * 1000;
@@ -989,6 +1075,14 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         <button className="icon" aria-label="查找下一处" disabled={!matched}>↓</button>
         <button type="button" className="icon" aria-label="关闭查找" onClick={hideSearch}>×</button>
       </form>}
+      {editor && <Suspense fallback={<Modal title="终端编辑器" dismiss={closeEditor}><div className="dialog-content">正在打开编辑器…</div></Modal>}>
+        <TerminalEditor initialText={editor.text} initialType={editor.language} dark={preferences.appTheme !== "light"}
+          canStageMysql={!pane.local && !pane.container} dismiss={closeEditor}
+          fill={(text, mysql, signal) => {
+            if (!fillFromEditor.current) return Promise.reject(new Error("终端已断开，请重新连接后再填入。"));
+            return fillFromEditor.current(text, mysql, signal);
+          }} />
+      </Suspense>}
       {!status && waitingForOutput && <span className="terminal-startup-hint" role="status">Shell 已启动，等待远端输出…</span>}
       {(status || (closed && reconnect)) && <div className="terminal-status" role="status">
         {status.startsWith("正在") ? <LoaderCircle className="spin" size={17} /> : <TerminalSquare size={17} />}

@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FileCode2, FolderOpen, List, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Brush, CheckCircle2, Pencil, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FileCode2, FolderOpen, List, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -11,7 +11,8 @@ import { Docker, Telemetry } from "./Inspector";
 import { DockerLogs } from "./DockerLogs";
 import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
-import type { BroadcastInput } from "./TerminalPane";
+import type { BroadcastInput, TerminalTool } from "./TerminalPane";
+import type { ScriptType } from "./scriptType";
 import { assetFolderDragType, groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, WorkspaceTab } from "./data";
 import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, rowInsertion, SelectField } from "./ui";
@@ -441,7 +442,7 @@ function App() {
     }
     return forwarded;
   }, []);
-  const [tool, setTool] = useState<{ pane: string; action: "search" | "clear" | "paste" | "focus"; sequence: string; text?: string; execute?: boolean }>();
+  const [tool, setTool] = useState<TerminalTool & { pane: string }>();
   useEffect(() => {
     if (desktopWindow && desktopWindow.label !== "main") return;
     const timer = setTimeout(() => updateConfig({ "kavro-layout": layout }), 250);
@@ -1027,6 +1028,11 @@ function App() {
   function showLogs(session: string, object: string, name: string) {
     setLogs({ session, object, name });
   }
+  function editTerminalText(text = "", language?: ScriptType) {
+    if (!tab || !online[tab.focusedPaneId]) return;
+    pickTab(active, true);
+    setTool({ pane: tab.focusedPaneId, action: "edit", text, language, sequence: id() });
+  }
   function insertCommand(text: string, execute = false) {
     if (!session) return;
     pickTab(active, true);
@@ -1245,7 +1251,7 @@ function App() {
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
         {workspaceView === "commands" && <QuickCommands clickAction={preferences.shortcutClick} connected={Boolean(session)}
-          insert={insertCommand} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} collapse={() => setLeftPane("assets")}
+          insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} collapse={() => setLeftPane("assets")}
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
@@ -1329,6 +1335,8 @@ function App() {
                       } else setBroadcastOpen(true);
                     }}><Radio size={16} /></IconButton>
                   <IconButton label="清空终端显示" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "clear", sequence: id() }); }}><Brush size={15} /></IconButton>
+                  <IconButton label="编辑器" disabled={!tab || !online[tab.focusedPaneId]}
+                    onClick={() => editTerminalText()}><Pencil size={15} /></IconButton>
                   <IconButton label="左右分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("row")}><SplitSquareHorizontal size={16} /></IconButton>
                   <IconButton label="上下分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("column")}><SplitSquareVertical size={16} /></IconButton>
                 </div>
@@ -1363,7 +1371,7 @@ function App() {
                 </div>;
                 })}
               </div>
-              {page === "docker" && <Docker session={dockerSession} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
+              {page === "docker" && <Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
                 tools={dockerHosts.length > 1 && dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id}
                   options={dockerHosts.map(({ id, name }) => ({ value: id, label: name }))} change={setActive} /></div>
@@ -1379,17 +1387,18 @@ function App() {
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
           {inspector === "containers" && <div className="inspector-content">
-            <Docker session={session} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify}
+            <Docker session={session} host={tab?.host} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify}
               compactHeader={inspectorTabs} />
           </div>}
           {inspector !== "containers" && <QuickCommands key={inspector} collection={inspector} clickAction={preferences.shortcutClick}
-            connected={Boolean(session)} insert={insertCommand} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} openLibrary={showCommands} header={inspectorTabs} />}
+            connected={Boolean(session)} insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} openLibrary={showCommands} header={inspectorTabs} />}
         </section>
       </Telemetry>}
     </div>
     {terminalScript && <ShortcutDialog command={terminalScript.command}
       connected={session === terminalScript.pane} scriptConnected={session === terminalScript.pane && !tab?.container}
       prepareScript={(...args) => stageScript(terminalScript.pane, ...args)}
+      editInTerminal={editTerminalText}
       insert={(text, execute) => {
         setTool({ pane: terminalScript.pane, action: "paste", text, execute, sequence: id() });
       }}
