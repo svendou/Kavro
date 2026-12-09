@@ -30,10 +30,33 @@ pub struct Directory {
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Progress {
     copied: u64,
     total: u64,
+    completed_files: usize,
 }
+
+struct TransferProgress {
+    events: Channel<Progress>,
+    completed_files: usize,
+}
+
+impl TransferProgress {
+    fn send(&self, copied: u64, total: u64) {
+        let _ = self.events.send(Progress {
+            copied,
+            total,
+            completed_files: self.completed_files,
+        });
+    }
+
+    fn complete_file(&mut self) {
+        self.completed_files += 1;
+        self.send(0, 0);
+    }
+}
+
 
 fn sorted(mut entries: Vec<Entry>) -> Vec<Entry> {
     entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.cmp(&b.name)));
@@ -221,12 +244,12 @@ async fn copy(
     reader: &mut (impl AsyncRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
     total: u64,
-    progress: Channel<Progress>,
+    progress: &TransferProgress,
 ) -> std::io::Result<()> {
     let mut last = Instant::now();
     let mut copied = 0;
     let mut buffer = vec![0; 64 * 1024];
-    let _ = progress.send(Progress { copied, total });
+    progress.send(copied, total);
     loop {
         let length = reader.read(&mut buffer).await?;
         if length == 0 {
@@ -235,13 +258,13 @@ async fn copy(
         writer.write_all(&buffer[..length]).await?;
         copied += length as u64;
         if last.elapsed() >= Duration::from_millis(100) {
-            let _ = progress.send(Progress { copied, total });
+            progress.send(copied, total);
             last = Instant::now();
         }
     }
     writer.flush().await?;
     writer.shutdown().await?;
-    let _ = progress.send(Progress { copied, total });
+    progress.send(copied, total);
     Ok(())
 }
 
@@ -923,6 +946,84 @@ pub async fn save_remote_text(
     result
 }
 
+const MAX_TRANSFER_DEPTH: usize = 64;
+
+async fn transfer_source_is_directory(
+    sftp: Option<&SftpSession>,
+    directory: &str,
+    name: &str,
+) -> Reply<bool> {
+    if !valid_name(name) {
+        return Err("无效的文件名".into());
+    }
+    if let Some(sftp) = sftp {
+        let path = remote_path(directory, name)?;
+        let metadata = remote_metadata(sftp, &path).await?.ok_or("远端项目已移除")?;
+        if metadata.is_dir() || metadata.is_regular() {
+            return Ok(metadata.is_dir());
+        }
+    } else {
+        let metadata = tokio::fs::symlink_metadata(local_path(directory).join(name))
+            .await
+            .map_err(|error| format!("无法读取「{name}」 · {error}"))?;
+        if metadata.is_dir() || metadata.is_file() {
+            return Ok(metadata.is_dir());
+        }
+    }
+    Err(format!("「{name}」不是普通文件或文件夹"))
+}
+
+async fn transfer_source_directory(
+    sftp: Option<&SftpSession>,
+    directory: &str,
+    name: &str,
+) -> Reply<Directory> {
+    if let Some(sftp) = sftp {
+        list_remote(sftp, &remote_path(directory, name)?).await
+    } else {
+        list_local(&local_path(directory).join(name).to_string_lossy()).await
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TransferSource {
+    directory: String,
+    name: String,
+}
+
+pub async fn count_transfer_files(
+    sftp: Option<&SftpSession>,
+    sources: Vec<TransferSource>,
+) -> Reply<Vec<usize>> {
+    let mut counts = Vec::with_capacity(sources.len());
+    for TransferSource { directory, name } in sources {
+        if !transfer_source_is_directory(sftp, &directory, &name).await? {
+            counts.push(1);
+            continue;
+        }
+        let mut count = 0;
+        let mut pending = vec![(directory, name, 0)];
+        while let Some((directory, name, depth)) = pending.pop() {
+            if depth > MAX_TRANSFER_DEPTH {
+                return Err("文件夹层级超过 64 层".into());
+            }
+            let listing = transfer_source_directory(sftp, &directory, &name).await?;
+            for entry in listing.entries {
+                if depth == MAX_TRANSFER_DEPTH || !valid_name(&entry.name) {
+                    return Err(format!("无法传输「{}」 · 文件夹层级过深或文件名无效", entry.name));
+                }
+                if entry.dir {
+                    pending.push((listing.path.clone(), entry.name, depth + 1));
+                } else {
+                    count += 1;
+                }
+            }
+        }
+        counts.push(count);
+    }
+    Ok(counts)
+}
+
 pub async fn transfer(
     sftp: &SftpSession,
     local_dir: &str,
@@ -932,23 +1033,17 @@ pub async fn transfer(
     overwrite: bool,
     progress: Channel<Progress>,
     cancel: &tokio::sync::Notify,
-) -> Reply<()> {
-    let first_remote = remote_path(remote_dir, name)?;
-    let is_directory = if upload {
-        tokio::fs::symlink_metadata(local_path(local_dir).join(name))
-            .await
-            .map_err(|error| error.to_string())?
-            .is_dir()
-    } else {
-        remote_metadata(sftp, &first_remote)
-            .await?
-            .is_some_and(|entry| entry.is_dir())
-    };
-    if !is_directory {
-        return transfer_regular(
-            sftp, local_dir, remote_dir, name, upload, overwrite, progress, cancel,
+) -> Reply<usize> {
+    let mut progress = TransferProgress { events: progress, completed_files: 0 };
+    let remote_source = (!upload).then_some(sftp);
+    let source_dir = if upload { local_dir } else { remote_dir };
+    if !transfer_source_is_directory(remote_source, source_dir, name).await? {
+        transfer_regular(
+            sftp, local_dir, remote_dir, name, upload, overwrite, &progress, cancel,
         )
-        .await;
+        .await?;
+        progress.complete_file();
+        return Ok(progress.completed_files);
     }
 
     let mut queue = vec![(
@@ -959,7 +1054,7 @@ pub async fn transfer(
         0,
     )];
     while let Some((local, remote, name, directory, depth)) = queue.pop() {
-        if depth > 64 {
+        if depth > MAX_TRANSFER_DEPTH {
             return Err("文件夹层级超过 64 层".into());
         }
         if !directory {
@@ -970,10 +1065,11 @@ pub async fn transfer(
                 &name,
                 upload,
                 false,
-                progress.clone(),
+                &progress,
                 cancel,
             )
             .await?;
+            progress.complete_file();
             continue;
         }
         let next_local = local_path(&local)
@@ -985,7 +1081,8 @@ pub async fn transfer(
             biased;
             _ = cancel.notified() => return Err("传输已取消".into()),
             result = async {
-                let entries = if upload { list_local(&next_local).await? } else { list_remote(sftp, &next_remote).await? };
+                let source = if upload { &local } else { &remote };
+                let entries = transfer_source_directory(remote_source, source, &name).await?;
                 change(upload.then_some(sftp), if upload { &remote } else { &local }, Change::Create { name }).await?;
                 Ok::<_, String>(entries.entries)
             } => result?
@@ -1000,14 +1097,14 @@ pub async fn transfer(
             )
         }));
     }
-    Ok(())
+    Ok(progress.completed_files)
 }
 
 async fn copy_cancellable(
     reader: &mut (impl AsyncRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
     total: u64,
-    progress: Channel<Progress>,
+    progress: &TransferProgress,
     cancel: &tokio::sync::Notify,
 ) -> Reply<()> {
     tokio::select! {
@@ -1024,7 +1121,7 @@ async fn transfer_regular(
     name: &str,
     upload: bool,
     overwrite: bool,
-    progress: Channel<Progress>,
+    progress: &TransferProgress,
     cancel: &tokio::sync::Notify,
 ) -> Reply<()> {
     let remote = remote_path(remote_dir, name)?;

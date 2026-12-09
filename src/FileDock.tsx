@@ -15,7 +15,8 @@ import { FilePermissions } from "./FilePermissions";
 const loadEditor = () => import("./FileEditor");
 const FileEditor = lazy(() => loadEditor().then(({ FileEditor }) => ({ default: FileEditor })));
 const windowsDrop = hasDesktop && /Windows/i.test(navigator.userAgent);
-type DroppedEntry = { name: string; file: File } | { name: string; localDir: string };
+type LocalFile = { name: string; localDir: string };
+type DroppedEntry = { name: string; file: File } | LocalFile;
 type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean; file?: File };
 
 export type DockMode = "collapsed" | "split" | "full";
@@ -91,7 +92,7 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2
 const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const fileType = (entry: Entry) => entry.dir ? "文件夹" : entry.name.match(/\.([^.]+)$/)?.[1]?.toUpperCase() ?? "文件";
 
-function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDrop, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles, browse, operationBusy }: {
+function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDrop, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles, pasteFiles, browse, operationBusy }: {
   remote: boolean;
   session: string | null;
   enabled: boolean;
@@ -107,6 +108,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
   hiddenFiles: boolean;
   openFile: "edit" | "download";
   dropFiles?: (files: DroppedEntry[]) => void;
+  pasteFiles?: () => void;
   browse?: () => void;
 }) {
   const [input, setInput] = useState<string>();
@@ -115,6 +117,13 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
   const [dragPreview, setDragPreview] = useState<FileDragPreview>();
   const cancelGesture = useRef<() => void>(undefined);
   const [dropHover, setDropHover] = useState(false);
+  const [refreshFeedback, setRefreshFeedback] = useState(false);
+  useEffect(() => {
+    if (!refreshFeedback) return;
+    const timer = window.setTimeout(() => setRefreshFeedback(false), 440);
+    return () => window.clearTimeout(timer);
+  }, [refreshFeedback]);
+  const refreshing = dir.pending || refreshFeedback;
   const dropList = useRef<HTMLDivElement>(null);
   const dropHandler = useRef(dropFiles);
   dropHandler.current = dropFiles;
@@ -161,6 +170,8 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
   const scope = JSON.stringify([remote ? session : null, dir.data?.path]);
   const selected = selection?.scope === scope ? selection : undefined;
   const visibleEntries = entries.slice(0, pageSize);
+  const parent = dir.data?.parent;
+  const parentDestination = !dir.pending && parent !== "此电脑" ? parent : undefined;
   const latestDrag = useRef({ scope, busy, transferDrop });
   latestDrag.current = { scope, busy, transferDrop };
   useEffect(() => {
@@ -276,8 +287,10 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       if (!pane) return;
       const row = element?.closest<HTMLElement>(".file-row[data-file-directory]");
       if (pane.dataset.fileSide === (remote ? "remote" : "local")) {
-        if (sourcePath === "此电脑" || pane.dataset.fileOperationBusy === "true" || !row?.dataset.fileName
-          || dragNames.includes(row.dataset.fileName) || !(transferGesture || originInName)) return;
+        if (sourcePath === "此电脑" || pane.dataset.fileOperationBusy === "true" || !row
+          || !(transferGesture || originInName)) return;
+        const targetName = row.dataset.fileName;
+        if (targetName && dragNames.includes(targetName)) return;
         return row;
       }
       if (latestDrag.current.busy) return;
@@ -419,9 +432,14 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       {!remote && <button type="button" className="icon" title="浏览本地文件夹" aria-label="浏览本地文件夹"
         disabled={!browse} onClick={browse}><FolderOpen size={15} /></button>}
       <button type="button" className="icon" title="上一级" aria-label="上一级" disabled={!dir.data?.parent} onClick={() => go(dir.data!.parent!)}><ArrowUp size={15} /></button>
-      <button type="button" className="icon" title="刷新目录" aria-label="刷新目录" aria-busy={dir.pending}
-        disabled={!enabled || dir.pending} onClick={() => dir.refresh(true)}>
-        <RefreshCw size={15} className={dir.pending ? "spin" : ""} />
+      <button type="button" className="icon file-refresh" title="刷新目录" aria-label="刷新目录"
+        aria-busy={refreshing} data-refreshed={!refreshing && dir.refreshed} disabled={!enabled}
+        onClick={() => {
+          if (refreshing) return;
+          setRefreshFeedback(true);
+          dir.refresh(true);
+        }}>
+        <RefreshCw size={15} />
       </button>
       {dir.refreshed && <span className="file-refresh-status" role="status">{remote ? "远端目录已刷新" : "本地目录已刷新"}</span>}
       <button type="button" className="icon" title="新建目录" aria-label={remote ? "新建远端目录" : "新建本地目录"} disabled={!dir.data || dir.data.path === "此电脑" || dir.pending} onClick={() => manage("create")}><FolderPlus size={15} /></button>
@@ -429,8 +447,16 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     </form>
     <div ref={dropList} data-file-directory={!dir.pending && dir.data?.path !== "此电脑" ? dir.data?.path : undefined}
       className={"file-list" + (dropHover ? " drop-target" : "")} tabIndex={enabled ? 0 : undefined}
-      aria-label={remote ? "远端文件列表" : "本地文件列表"} aria-keyshortcuts="Shift+F10"
+      aria-label={remote ? "远端文件列表" : "本地文件列表"}
+      aria-keyshortcuts={remote ? "Shift+F10 " + (isMac ? "Meta+V" : "Control+V") : "Shift+F10"}
       onKeyDown={(event) => {
+        if (pasteFiles && selectionModifier(event) && !event.altKey && !event.shiftKey
+          && !event.nativeEvent.isComposing && event.key.toLowerCase() === "v") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) pasteFiles();
+          return;
+        }
         if (event.target !== event.currentTarget || !dir.data || dir.pending
           || (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))) return;
         event.preventDefault();
@@ -441,6 +467,10 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       if (!(target instanceof Element) || !event.currentTarget.contains(target) || target.closest(".file-row, button")) return;
       setSelection(undefined);
       setContext(undefined);
+    }} onPaste={(event) => {
+      if (!pasteFiles) return;
+      event.preventDefault();
+      pasteFiles();
     }} onDragOver={(event) => {
       if (!dropFiles || !event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
@@ -466,8 +496,13 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
         <span /><span />
       </div>
       {selectionBox && <div className="file-selection-box" style={selectionBox} aria-hidden="true" />}
-      {dir.data?.parent && <div className="file-row"><button type="button" className="file-name file-parent" title="返回上一级"
-        aria-label="返回上一级" disabled={dir.pending} onClick={(event) => { if (event.detail < 2) go(dir.data!.parent!); }}><FolderIcon /><span>..</span></button></div>}
+      {parent && <div className="file-row" data-file-directory={parentDestination}>
+        <button type="button" className="file-name file-parent"
+          title={parentDestination ? "返回上一级 · 拖到这里可移出当前目录" : "返回上一级"}
+          aria-label="返回上一级" disabled={dir.pending} onClick={(event) => { if (event.detail < 2) go(parent); }}>
+          <FolderIcon /><span>..</span>
+        </button>
+      </div>}
       <ActionMenu label="目录操作" contextOnly context={context?.name === "" ? context : undefined}
         onDismiss={() => setContext((current) => current?.name === "" ? undefined : current)} items={[
           { label: "新建文件", disabled: dir.data?.path === "此电脑", action: () => manage("createFile") },
@@ -541,6 +576,9 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entries: Entry[] }>();
   const [conflict, setConflict] = useState<{ name: string; directory: string; upload: boolean; resolve: (overwrite: boolean) => void }>();
   const [job, setJob] = useState<{ token: string; name: string; progress?: Progress }>();
+  const [batch, setBatch] = useState<{ completed: number; total: number }>();
+  const readingClipboard = useRef(false);
+  const clipboardTarget = useRef<{ session: string; remoteDir: string } | undefined>(undefined);
   const transferBusy = useRef(false);
   const activeSession = useRef(session);
   activeSession.current = session;
@@ -555,21 +593,40 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     transferBusy.current = true;
     cancelled.current = false;
     let completed = 0;
+    let transferredFiles = 0;
+    let currentFiles = 0;
     let skipped = 0;
+    let total = 0;
     setResult(undefined);
+    const { upload, session, localDir, remoteDir } = targets[0];
     try {
-      for (const { file, ...target } of targets) {
-        const token = id();
-        const progress = new Channel<Progress>();
-        progress.onmessage = (value) => setJob((current) => current?.token === token ? { ...current, progress: value } : current);
+      const countToken = id();
+      setJob({ token: countToken, name: "正在统计文件…" });
+      const sources = targets.filter((target) => !target.file).map((target) => ({
+        directory: upload ? target.localDir : target.remoteDir, name: target.name,
+      }));
+      const counts = sources.length ? await request<number[]>("count_transfer_files", {
+        id: upload ? null : session, sources, token: countToken,
+      }) : [];
+      if (cancelled.current) throw new Error("传输已取消");
+      let nextCount = 0;
+      const fileCounts = targets.map((target) => target.file ? 1 : counts[nextCount++]);
+      total = fileCounts.reduce((sum, count) => sum + count, 0);
+      setBatch({ completed: 0, total });
+
+      for (const [index, { file, ...target }] of targets.entries()) {
+        currentFiles = 0;
         async function send(overwrite: boolean) {
           if (cancelled.current) throw new Error("传输已取消");
+          const token = id();
           setJob({ token, name: target.name });
+          const progress = new Channel<Progress>();
+          progress.onmessage = (value) => {
+            currentFiles = value.completedFiles;
+            setJob((current) => current?.token === token ? { ...current, progress: value } : current);
+          };
           const args = { ...target, id: target.session, overwrite, progress, token };
-          if (!file) {
-            await request("transfer_file", args);
-            return;
-          }
+          if (!file) return request<number>("transfer_file", args);
           const staged = await request<string>("start_dropped_file", { name: target.name });
           try {
             for (let offset = 0; offset < file.size; offset += 262144) {
@@ -578,33 +635,40 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
               await request("append_dropped_file", { token: staged, chunk: Array.from(chunk) });
             }
             if (cancelled.current) throw new Error("传输已取消");
-            await request("transfer_file", { ...args, staged });
+            return await request<number>("transfer_file", { ...args, staged });
           } finally {
             await request("discard_dropped_file", { token: staged }).catch(() => undefined);
           }
         }
+        let fileCount: number;
         try {
-          await send(false);
+          fileCount = await send(false);
         } catch (error) {
           if (message(error) !== "KAVRO_TARGET_EXISTS") throw error;
           setJob(undefined);
           const overwrite = await new Promise<boolean>((resolve) => setConflict({
             name: target.name, directory: target.upload ? target.remoteDir : target.localDir, upload: target.upload, resolve,
           }));
-          if (!overwrite) { skipped++; continue; }
-          await send(true);
+          if (!overwrite) { skipped += fileCounts[index]; continue; }
+          fileCount = await send(true);
         }
+        transferredFiles += fileCount;
+        total += fileCount - fileCounts[index];
         completed++;
+        setBatch({ completed: transferredFiles, total });
+        setJob(undefined);
       }
-      const success = completed ? (targets[0].upload ? "已上传 " : "已下载 ") + completed + " 项" : "";
-      const omissions = skipped ? "已跳过 " + skipped + " 项" : "";
-      setResult({ text: [success, omissions].filter(Boolean).join(" · "), path: targets[0].upload ? targets[0].remoteDir : targets[0].localDir });
+      const success = (upload ? "已上传 " : "已下载 ") + transferredFiles + " / " + total + " 个文件";
+      const omissions = skipped ? "已跳过 " + skipped + " 个文件" : "";
+      setResult({ text: [success, omissions].filter(Boolean).join(" · "), path: upload ? remoteDir : localDir });
     } catch (error) {
-      setResult({ text: message(error), error: true });
+      const partial = transferredFiles + currentFiles;
+      setResult({ text: (partial ? "已传 " + partial + " / " + Math.max(total, partial) + " 个文件 · " : "") + message(error), error: true });
     } finally {
-      if (completed) (targets[0].upload ? remote : local).refresh();
+      if (completed || currentFiles) (upload ? remote : local).refresh();
       transferBusy.current = false;
       setJob(undefined);
+      setBatch(undefined);
     }
   }
   function finishConflict(overwrite: boolean) {
@@ -617,6 +681,25 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     void operate(items.map((item) => ({
       ...item, session, remoteDir, localDir: "localDir" in item ? item.localDir : "", upload: true,
     })));
+  }
+  async function pasteFiles() {
+    const target = clipboardTarget.current;
+    if (!target || readingClipboard.current) return;
+    readingClipboard.current = true;
+    try {
+      const items = await request<LocalFile[]>("read_clipboard_files");
+      const current = clipboardTarget.current;
+      if (current?.session !== target.session || current.remoteDir !== target.remoteDir) return;
+      if (!items.length) {
+        setResult({ text: "剪贴板没有文件或文件夹", error: true });
+        return;
+      }
+      void operate(items.map((item) => ({ ...item, ...target, upload: true })));
+    } catch (error) {
+      setResult({ text: message(error), error: true });
+    } finally {
+      readingClipboard.current = false;
+    }
   }
   async function pickDirectory(title: string) {
     if (pickerBusy.current) return;
@@ -740,10 +823,15 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   const operationBusy = Boolean(job || conflict || picking || moving || changing || permission);
   const remoteLocked = operationBusy || !session || !remote.data || remote.pending;
   const localLocked = remoteLocked || !local.data || local.pending || local.data.path === "此电脑";
+  clipboardTarget.current = mode !== "collapsed" && !remoteLocked && session && remote.data
+    ? { session, remoteDir: remote.data.path } : undefined;
+  const filesTransferred = (batch?.completed ?? 0) + (progress?.completedFiles ?? 0);
+  const fileCount = batch ? "已传 " + filesTransferred + " / " + Math.max(batch.total, filesTransferred) + " 个文件" : undefined;
   return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
     {mode === "collapsed" && <header className="panel-header">
       <button className="file-restore" title="展开文件面板" onClick={() => setMode("split")}>
         <FolderOpen size={16} /><strong>Xftp 文件传输</strong><span className="filename mono">{remote.data?.path ?? "未连接"}</span>
+        {fileCount && <span className="mono file-transfer-count">{fileCount}</span>}
         {job && <><progress aria-label="传输进度" max={100} value={progressValue} /><span className="mono">{Math.round(progressValue)}%</span></>}
         <ChevronUp size={16} />
       </button>
@@ -754,7 +842,8 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
         {options.layout !== "remote" && <FileBrowser remote={false} session={session} enabled dir={local} busy={localLocked} operationBusy={operationBusy}
           browse={hasDesktop && !picking ? () => void browseLocal() : undefined} columns={options.localColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => transfer(entries, true)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, true, move)}
           manage={(action, entries) => openAction(false, action, entries)} />}
-        <FileBrowser remote session={session} dropFiles={!remoteLocked ? uploadDropped : undefined} enabled={Boolean(session)} dir={remote} busy={remoteLocked} operationBusy={operationBusy} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => void download(entries)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, false, move)}
+        <FileBrowser remote session={session}
+          dropFiles={!remoteLocked ? uploadDropped : undefined} pasteFiles={!remoteLocked ? () => void pasteFiles() : undefined} enabled={Boolean(session)} dir={remote} busy={remoteLocked} operationBusy={operationBusy} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => void download(entries)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, false, move)}
           manage={(action, entries) => openAction(true, action, entries)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
           <button type="button" className={"icon" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
           <button type="button" className="icon" title="收起文件面板" aria-label="收起文件面板" onClick={() => setMode("collapsed")}><Minus size={16} /></button>
@@ -766,6 +855,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       <footer className="transfer-status" role="status">
         <ArrowUpFromLine size={14} />
         <span className={result?.error ? "inline-error" : ""} title={result?.path}>{job?.name ?? result?.text ?? "传输队列为空"}</span>
+        {fileCount && <span className="mono file-transfer-count">{fileCount}</span>}
         {job && <><progress aria-label="传输进度" max={100} value={progressValue} /><span className="mono">{Math.round(progressValue)}%</span>
           <button type="button" className="pill" onClick={() => { cancelled.current = true; void request("cancel_transfer", { token: job.token }); }}>取消传输</button></>}
       </footer>
@@ -790,8 +880,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       <form onSubmit={finishChange}>
         <div className="dialog-content">
           {manage.action === "delete"
-            ? <p>确定要删除所选择的 {manage.entries.length} 个项目吗？
-              {manage.entries.some((entry) => entry.dir) && " 文件夹内的文件和子文件夹也会一并删除。"}</p>
+            ? <p>确定要删除所选择的 {manage.entries.length} 个项目吗？</p>
             : <label className="file-name-input">名称<input name="name" defaultValue={manage.entries[0]?.name} required autoFocus /></label>}
           {actionError && <p className="inline-error" role="alert">{actionError}</p>}
         </div>

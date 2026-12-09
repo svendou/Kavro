@@ -730,6 +730,70 @@ async fn list_files(
     result
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardFile {
+    name: String,
+    local_dir: String,
+}
+
+#[tauri::command]
+async fn read_clipboard_files() -> Reply<Vec<ClipboardFile>> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut clipboard = arboard::Clipboard::new()
+            .map_err(|error| format!("无法读取系统剪贴板 · {error}"))?;
+        let paths = match clipboard.get().file_list() {
+            Ok(paths) => paths,
+            Err(arboard::Error::ContentNotAvailable) => return Ok(Vec::new()),
+            Err(error) => return Err(format!("无法读取剪贴板文件 · {error}")),
+        };
+        let mut seen = HashSet::new();
+        paths.into_iter().filter(|path| seen.insert(path.clone())).map(|path| {
+            let name = path.file_name().and_then(|name| name.to_str())
+                .filter(|name| files::valid_name(name)).ok_or("剪贴板包含不支持的文件名")?;
+            let local_dir = path.parent().filter(|parent| parent.is_absolute())
+                .and_then(|parent| parent.to_str()).ok_or("剪贴板包含无效的本地路径")?;
+            Ok(ClipboardFile { name: name.to_owned(), local_dir: local_dir.to_owned() })
+        }).collect()
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn count_transfer_files(
+    id: Option<String>,
+    sources: Vec<files::TransferSource>,
+    token: String,
+    window: WebviewWindow,
+    state: State<'_, Workspace>,
+    transfers: State<'_, Transfers>,
+) -> Reply<Vec<usize>> {
+    let remote = id.as_deref().map(|id| state.remote(id)).transpose()?;
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    register_transfer(&transfers, &token, window.label(), &cancel)?;
+    let result = tokio::select! {
+        biased;
+        _ = cancel.notified() => Err("传输已取消".into()),
+        result = async {
+            let sftp = match &remote {
+                Some(remote) => Some(remote.sftp().await?),
+                None => None,
+            };
+            files::count_transfer_files(sftp, sources).await
+        } => result,
+    };
+    transfers.0.lock().unwrap().remove(&token);
+    result
+}
+
+fn register_transfer(transfers: &Transfers, token: &str, window: &str, cancel: &Arc<tokio::sync::Notify>) -> Reply<()> {
+    let mut active = transfers.0.lock().unwrap();
+    if active.contains_key(token) {
+        return Err("传输已在进行".into());
+    }
+    active.insert(token.to_owned(), ActiveTransfer { window: window.to_owned(), cancel: cancel.clone() });
+    Ok(())
+}
+
 #[tauri::command]
 async fn transfer_file(
     id: String,
@@ -745,7 +809,7 @@ async fn transfer_file(
     progress: Channel<files::Progress>,
     state: State<'_, Workspace>,
     transfers: State<'_, Transfers>,
-) -> Reply<()> {
+) -> Reply<usize> {
     let stage = if let Some(staged) = staged {
         let mut stages = files.0.lock().unwrap();
         if !upload
@@ -767,19 +831,7 @@ async fn transfer_file(
         .unwrap_or(local_dir);
     let remote = state.remote(&id)?;
     let cancel = Arc::new(tokio::sync::Notify::new());
-    {
-        let mut active = transfers.0.lock().unwrap();
-        if active.contains_key(&token) {
-            return Err("传输已在进行".into());
-        }
-        active.insert(
-            token.clone(),
-            ActiveTransfer {
-                window: window.label().to_owned(),
-                cancel: cancel.clone(),
-            },
-        );
-    }
+    register_transfer(&transfers, &token, window.label(), &cancel)?;
     let result = async {
         files::transfer(
             remote.sftp().await?,
@@ -1150,6 +1202,8 @@ fn main() {
             default_terminal_log_directory,
             list_files,
             transfer_file,
+            count_transfer_files,
+            read_clipboard_files,
             cancel_transfer,
             start_dropped_file,
             append_dropped_file,
