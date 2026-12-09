@@ -185,10 +185,10 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
   </Modal>;
 }
 
-function Assets({ hosts, folders, selected, connected, collapsed, setCollapsed, onPick, actions,
+function Assets({ hosts, folders, selected, connected, expandedFolders, setExpandedFolders, onPick, actions,
   add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync }: {
   hosts: Host[]; folders: Folder[]; selected?: string; connected: Set<string>;
-  collapsed: Record<string, boolean>; setCollapsed: Dispatch<SetStateAction<Record<string, boolean>>>;
+  expandedFolders: Record<string, boolean>; setExpandedFolders: Dispatch<SetStateAction<Record<string, boolean>>>;
   onPick: (host: Host) => void; actions: (host: Host) => MenuItem[];
   add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void;
   renameFolder: (group: string) => void; deleteFolder: (group: string) => void;
@@ -247,7 +247,7 @@ function Assets({ hosts, folders, selected, connected, collapsed, setCollapsed, 
     if (query && !visible.has(group)) return null;
     const children = groups.get(group) ?? [];
     const subfolders = tree.children(group);
-    const expanded = Boolean(query) || collapsed[group] !== true;
+    const expanded = Boolean(query) || expandedFolders[group] === true;
     return <section className="asset-group" key={group}>
         <div className="asset-folder" onContextMenu={(event) => {
           event.preventDefault();
@@ -261,7 +261,7 @@ function Assets({ hosts, folders, selected, connected, collapsed, setCollapsed, 
               if (position) setContext({ ...position, group });
             }} onClick={() => {
               setContext(undefined);
-              setCollapsed((value) => ({ ...value, [group]: !value[group] }));
+              setExpandedFolders((value) => ({ ...value, [group]: !value[group] }));
             }}>
             {!expanded ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{name}</span><span className="group-count">{children.length}</span>
           </button>
@@ -269,7 +269,7 @@ function Assets({ hosts, folders, selected, connected, collapsed, setCollapsed, 
             restoreFocus={() => context?.opener?.focus()} onDismiss={() => setContext((current) => current?.group === group ? undefined : current)} items={[
             { label: "新建主机", action: () => add(group) },
             { label: "新建子文件夹", action: () => {
-              setCollapsed((value) => ({ ...value, [group]: false }));
+              setExpandedFolders((value) => ({ ...value, [group]: true }));
               addFolder(group);
             } },
             { label: "重命名文件夹", action: () => renameFolder(group) },
@@ -429,7 +429,8 @@ function App() {
   }, [layout]);
   const hasAssets = hosts.length > 0 || folders.length > 0;
   const [showAssets, setShowAssets] = useState(hasAssets);
-  const [collapsedAssetFolders, setCollapsedAssetFolders] = useState<Record<string, boolean>>({});
+  const [expandedAssetFolders, setExpandedAssetFolders] = useState<Record<string, boolean>>({});
+  const [expandedCommandFolders, setExpandedCommandFolders] = useState<Record<string, boolean>>({});
   useEffect(() => { if (hasAssets) setShowAssets(true); }, [hasAssets]);
   const toggleMetrics = useCallback(() => setLayout((value) => ({ ...value, showMetrics: !value.showMetrics })), []);
   const [paths, setPaths] = useState<Record<string, string>>({});
@@ -1188,9 +1189,10 @@ function App() {
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
         {workspaceView === "commands" && <QuickCommands clickAction={preferences.shortcutClick} connected={Boolean(session)}
           insert={insertCommand} collapse={() => setLeftPane("assets")}
+          folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
-          collapsed={collapsedAssetFolders} setCollapsed={setCollapsedAssetFolders} onPick={pickHost} actions={hostActions}
+          expandedFolders={expandedAssetFolders} setExpandedFolders={setExpandedAssetFolders} onPick={pickHost} actions={hostActions}
           add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder}
           moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}

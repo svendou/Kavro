@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent, MouseEvent, ReactNode } from "react";
+import type { Dispatch, FormEvent, MouseEvent, ReactNode, SetStateAction } from "react";
 import { ChevronDown, ChevronRight, FolderPlus, ListPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
 import { id, moveItem } from "./data";
 import { updateConfig } from "./settings";
@@ -28,14 +28,14 @@ export function shortcutSuggestions() {
 }
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary, header, clickAction, create, onCreateHandled }: {
+export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion }: {
   connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
   create?: "command" | "folder"; onCreateHandled?: () => void;
+  folderExpansion?: { expanded: Record<string, boolean>; setExpanded: Dispatch<SetStateAction<Record<string, boolean>>> };
 }) {
   const [commands, setCommands] = useState(() => readItems<Command>(commandPrefix).filter((cmd) => typeof cmd.text === "string"));
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
   const [filter, setFilter] = useState("");
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Command>();
   const commandText = useRef<HTMLTextAreaElement>(null);
   const [context, setContext] = useState<{ kind: "list" | "folder" | "command"; id?: string; x: number; y: number; opener?: HTMLButtonElement }>();
@@ -138,7 +138,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     }
     try { commandParameters(text); } catch (failure) { setError(String(failure)); return; }
     store({ ...editing, name, text, folder, favorite: data.has("favorite") });
-    if (folder) setCollapsed((value) => ({ ...value, [folder]: false }));
+    if (folder) folderExpansion?.setExpanded((value) => ({ ...value, [folder]: true }));
     setEditing(undefined);
   }
   function saveFolder(event: FormEvent<HTMLFormElement>) {
@@ -157,7 +157,8 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     }
     updateConfig({ [folderPrefix + folderEdit.id]: { ...folderEdit, name } });
     announce();
-    if (folderEdit.parent) setCollapsed((current) => ({ ...current, [folderEdit.parent!]: false }));
+    const parent = folderEdit.parent;
+    if (parent) folderExpansion?.setExpanded((current) => ({ ...current, [parent]: true }));
     setFolderEdit(undefined);
   }
   const moveFolder: MoveFolder = (source, target, placement) => {
@@ -248,7 +249,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
 
   function folderRow(folder: Folder) {
     if (!visibleFolders.has(folder.id)) return null;
-    const expanded = Boolean(query) || !collapsed[folder.id];
+    const expanded = Boolean(query) || folderExpansion?.expanded[folder.id] === true;
     const children = matching.filter((command) => command.folder === folder.id);
     const subfolders = tree.children(folder.id);
     return <section className="command-group" key={folder.id}>
@@ -261,9 +262,9 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
                 if (position) setContext({ ...position, kind: "folder", id: folder.id });
               }} onClick={() => {
                 setContext(undefined);
-                setCollapsed((state) => ({ ...state, [folder.id]: !state[folder.id] }));
+                folderExpansion?.setExpanded((state) => ({ ...state, [folder.id]: !state[folder.id] }));
               }}>
-              {!query && collapsed[folder.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               <FolderIcon /><span className="group-name">{folder.name}</span>
             </button>
             <ActionMenu label={folder.name + " 操作"} contextOnly context={context?.kind === "folder" && context.id === folder.id ? context : undefined}
