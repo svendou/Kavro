@@ -441,6 +441,8 @@ progress::-moz-progress-bar { background: var(--brand); }
 .quick-form, .quick-form label { display: grid; gap: 5px; }
 .quick-form input:not([type=checkbox]), .quick-form select, .quick-form textarea { width: 100%; border: 1px solid var(--edge); border-radius: 6px; padding: 6px; color: var(--text); background: var(--recess); font: inherit; }
 .quick-form textarea { resize: vertical; font-family: var(--font-ui); }
+.quick-form textarea.script-editor { font-family: var(--font-code); line-height: 1.5; tab-size: 4; }
+.script-detected { font-size: 12px; }
 
 .file-toolbar input:disabled { opacity: 1; color: var(--muted); }
 .file-browser .inline-empty { font-size: 13px; line-height: 1.55; }

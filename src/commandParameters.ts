@@ -1,6 +1,13 @@
 const pattern = /\{\{\s*([\p{L}_][\p{L}\p{N}_-]{0,39})\s*\}\}/gu;
 export const quoteCommandArgument = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
+export function scriptCommand(interpreter: "sh" | "bash" | "python3", source: string) {
+  const encoded = source.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\t", "\\t");
+  // The sentinel preserves trailing newlines during shell command substitution.
+  const launcher = 'script=$(printf "%b." "$2"); exec "$1" -c "${script%.}"';
+  return "sh -c " + quoteCommandArgument(launcher) + " sh " + interpreter + " " + quoteCommandArgument(encoded);
+}
+
 export function commandParameters(text: string) {
   return [...new Set(Array.from(text.matchAll(pattern), (match) => match[1]))];
 }
