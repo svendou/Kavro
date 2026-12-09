@@ -75,13 +75,25 @@ type DropRule = {
 };
 const dropHandlers = new WeakMap<HTMLElement, Record<string, DropRule>>();
 
-export function folderDrop(type: string, move: (id: string) => void, alternate?: DropRule) {
+export function folderDrop(type: string, action: ((id: string) => void) | Omit<DropRule, "type">, alternate?: DropRule) {
+  const rule = typeof action === "function" ? { type, move: action } : { type, ...action };
   return {
     "data-kavro-drop": alternate ? type + " " + alternate.type : type,
     ref: (element: HTMLElement | null) => {
-      if (element) dropHandlers.set(element, alternate ? { [type]: { type, move }, [alternate.type]: alternate } : { [type]: { type, move } });
+      if (element) dropHandlers.set(element, alternate ? { [type]: rule, [alternate.type]: alternate } : { [type]: rule });
     },
   };
+}
+
+export type InsertSide = Exclude<FolderPlacement, "inside">;
+
+export function rowInsertion(type: string, target: string, move: (source: string, side: InsertSide) => void) {
+  return folderDrop(type, {
+    placement: (source, fraction) => source === target ? undefined : fraction < 0.5 ? "before" : "after",
+    move: (source, placement) => {
+      if (placement !== "inside") move(source, placement);
+    },
+  });
 }
 
 export function folderPlacement(type: string, tree: ReturnType<typeof folderTree>, target: string | undefined, move: MoveFolder, insideOnly = false): DropRule {

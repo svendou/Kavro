@@ -884,6 +884,7 @@ progress::-moz-progress-bar { background: var(--brand); }
 [data-drop-placement="before"]::after { inset-block-start: 0; }
 [data-drop-placement="after"]::after { inset-block-end: 0; }
 .moving-item [data-drop-placement] :is(.group-row:hover, .asset-entry-name:hover),
+.moving-item .asset-row[data-drop-placement]:not(.current):hover,
 .moving-item .asset-table tbody tr[data-drop-placement]:hover { background: transparent; }
 .window-host { max-width: min(26vw, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .update-dialog { display: flex; flex-direction: column; max-height: calc(100dvh - 78px); }

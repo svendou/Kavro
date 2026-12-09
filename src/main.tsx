@@ -12,10 +12,10 @@ import { DockerLogs } from "./DockerLogs";
 import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
 import type { BroadcastInput } from "./TerminalPane";
-import { assetFolderDragType, groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, moveItem, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
+import { assetFolderDragType, groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, WorkspaceTab } from "./data";
-import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
-import type { MenuItem } from "./ui";
+import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, rowInsertion, SelectField } from "./ui";
+import type { InsertSide, MenuItem } from "./ui";
 import { folderTree } from "./folders";
 import type { Folder, MoveFolder } from "./folders";
 import { boundsStyle, changeSplit, paneStyle, remapSplit, resizeSplit, splitLayout } from "./splits";
@@ -192,7 +192,7 @@ function Assets({ hosts, folders, selected, connected, collapsed, setCollapsed, 
   onPick: (host: Host) => void; actions: (host: Host) => MenuItem[];
   add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void;
   renameFolder: (group: string) => void; deleteFolder: (group: string) => void;
-  moveFolder: MoveFolder; moveHost: (profile: string, group: string, before?: string) => void;
+  moveFolder: MoveFolder; moveHost: (profile: string, group: string, target?: { id: string; side: InsertSide }) => void;
 }) {
   const [context, setContext] = useState<{ id?: string; group?: string; x: number; y: number; opener?: HTMLButtonElement }>();
   const [filter, setFilter] = useState("");
@@ -219,7 +219,7 @@ function Assets({ hosts, folders, selected, connected, collapsed, setCollapsed, 
   const noMatches = !ungrouped.length && !(query ? visible.size : folders.length);
   function hostRow(host: Host) {
     return <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
-      {...folderDrop(hostDragType, (profile) => moveHost(profile, host.group, host.id))}
+      {...rowInsertion(hostDragType, host.id, (profile, side) => moveHost(profile, host.group, { id: host.id, side }))}
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -817,22 +817,16 @@ function App() {
       if (failed) notify("文件夹已删除，" + failed + " 台服务器的系统凭据清理失败");
     }
   }
-  function moveHost(profile: string, group: string, target?: string) {
+  function moveHost(profile: string, group: string, target?: { id: string; side: InsertSide }) {
     const current = readHosts();
     const host = current.find((entry) => entry.id === profile);
-    if (!host || target === profile || (!target && host.group === group)
+    if (!host || target?.id === profile || (!target && host.group === group)
       || (group !== rootGroup && !readGroups().some((folder) => folder.id === group))) return;
-    const moved = { ...host, group };
     const siblings = current.filter((item) => item.group === group && item.id !== profile);
-    const existing = current.filter((item) => item.group === group);
-    const ordered = target && host.group === group ? moveItem(existing, profile, target) : undefined;
-    if (target && host.group !== group) {
-      const index = siblings.findIndex((item) => item.id === target);
-      siblings.splice(index < 0 ? siblings.length : index, 0, moved);
-    } else siblings.push(moved);
-    updateConfig({
-      ...Object.fromEntries((ordered ?? siblings).map((item, order) => [hostPrefix + item.id, { ...item, order }])),
-    });
+    const index = target ? siblings.findIndex((item) => item.id === target.id) : siblings.length;
+    if (index < 0) return;
+    siblings.splice(index + Number(target?.side === "after"), 0, { ...host, group });
+    updateConfig(Object.fromEntries(siblings.map((item, order) => [hostPrefix + item.id, { ...item, order }])));
     setFolders(readGroups());
     setHosts(readHosts());
   }

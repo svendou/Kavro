@@ -3,8 +3,8 @@ import type { MouseEvent, ReactNode, RefObject } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, FileUp, FolderPlus, Github, Home, Import, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
 import { assetFolderDragType, hasDesktop, hostDragType, request, rootGroup } from "./data";
 import type { Host } from "./data";
-import { ActionMenu, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, moveByPointer } from "./ui";
-import type { MenuItem } from "./ui";
+import { ActionMenu, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, moveByPointer, rowInsertion } from "./ui";
+import type { InsertSide, MenuItem } from "./ui";
 import { folderTree } from "./folders";
 import type { Folder, MoveFolder } from "./folders";
 
@@ -64,7 +64,7 @@ type Props = {
   renameFolder: (group: string) => void;
   deleteFolder: (group: string) => void;
   moveFolder: MoveFolder;
-  moveHost: (id: string, folder: string) => void;
+  moveHost: (id: string, folder: string, target?: { id: string; side: InsertSide }) => void;
   openImport: () => void;
   openSync: () => void;
   openCommands: () => void;
@@ -245,7 +245,9 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
             {context(folder.id, <><FolderIcon /><span>{query ? tree.label(folder.id) : folder.name}</span></>, () => browse(folder.id),
               folderMenu(folder.id), folder.name, assetFolderDragType)}
           </td></tr>)}
-          {visibleHosts.map((host) => <tr role="row" key={host.id} {...moveByPointer(hostDragType, host.id)} onContextMenu={(event) => entryContext(host.id, event)}
+          {visibleHosts.map((host) => <tr role="row" key={host.id} {...moveByPointer(hostDragType, host.id)}
+            {...(!sort ? rowInsertion(hostDragType, host.id, (id, side) => moveHost(id, host.group, { id: host.id, side })) : {})}
+            onContextMenu={(event) => entryContext(host.id, event)}
             onDoubleClick={(event) => activateRow(event, () => connect(host))}>
             <td role="cell">{hostName(host)}</td><td role="cell"><LatencyValue latency={latency.get(host)} /></td>
             <td role="cell" className="mono asset-address" title={address(host)}>{address(host)}</td>
