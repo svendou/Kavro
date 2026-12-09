@@ -23,6 +23,9 @@ import type { Direction } from "./splits";
 import { Resizer } from "./Resizer";
 import { PasswordInput } from "./PasswordInput";
 import { QuickCommands } from "./QuickCommands";
+import { ShortcutDialog } from "./ShortcutDialog";
+import type { PrepareScript } from "./ShortcutDialog";
+import { findRunnableShortcut } from "./shortcuts";
 import type { ShortcutCreation } from "./QuickCommands";
 import { quoteCommandArgument } from "./commandParameters";
 import { SshImport } from "./SshImport";
@@ -469,11 +472,12 @@ function App() {
   const [commandRailMenu, setCommandRailMenu] = useState<{ x: number; y: number }>();
   const [createCommandItem, setCreateCommandItem] = useState<ShortcutCreation>();
   const clearCommandRequest = useCallback(() => setCreateCommandItem(undefined), []);
-  const [scriptRequest, setScriptRequest] = useState<string>();
-  const clearScriptRequest = useCallback(() => setScriptRequest(undefined), []);
-  const openScript = useCallback((id: string) => {
-    setLeftPane("commands");
-    setScriptRequest(id);
+  const [terminalScript, setTerminalScript] = useState<{
+    command: NonNullable<ReturnType<typeof findRunnableShortcut>>; pane: string;
+  }>();
+  const openScript = useCallback((id: string, pane: string) => {
+    const command = findRunnableShortcut(id);
+    if (command) setTerminalScript({ command, pane });
   }, []);
   const assetPage = page === "assets" || (page === "terminal" && !tabs.length);
   const workspaceView = dock === "full" ? "files" : page === "docker" ? "docker" : leftPane === "commands" ? "commands" : assetPage ? "assets" : "terminal";
@@ -1022,12 +1026,17 @@ function App() {
     pickTab(active, true);
     setTool({ pane: session, action: "paste", text, execute, sequence: id() });
   }
-  async function runScript(name: string, text: string, interpreter: "sh" | "bash" | "python3", execute: boolean) {
-    if (!session || tab?.container) throw new Error("请在 SSH 主机终端中运行脚本");
-    const path = await request<string>("stage_shortcut_script", { id: session, name, text });
-    if (scriptSession.current !== session) throw new Error("当前 SSH 会话已切换，请重新选择运行目标");
-    insertCommand(interpreter + " " + quoteCommandArgument(path), execute);
+  async function stageScript(target: string | null, name: string, text: string, interpreter: "sh" | "bash" | "python3") {
+    if (!target || tab?.container) throw new Error("请在 SSH 主机终端中运行脚本");
+    const checkTarget = () => {
+      if (scriptSession.current !== target) throw new Error("当前 SSH 会话已切换，请重新选择运行目标");
+    };
+    checkTarget();
+    const path = await request<string>("stage_shortcut_script", { id: target, name, text });
+    checkTarget();
+    return interpreter + " " + quoteCommandArgument(path);
   }
+  const prepareScript: PrepareScript = (...args) => stageScript(session, ...args);
   function updatePreferences(next: Preferences) {
     updateConfig({ [preferenceKey]: next });
     setPreferences(next);
@@ -1230,8 +1239,7 @@ function App() {
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
         {workspaceView === "commands" && <QuickCommands clickAction={preferences.shortcutClick} connected={Boolean(session)}
-          insert={insertCommand} runScript={runScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} collapse={() => setLeftPane("assets")}
-          scriptRequest={scriptRequest} onScriptHandled={clearScriptRequest}
+          insert={insertCommand} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} collapse={() => setLeftPane("assets")}
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
@@ -1369,10 +1377,22 @@ function App() {
               compactHeader={inspectorTabs} />
           </div>}
           {inspector !== "containers" && <QuickCommands key={inspector} collection={inspector} clickAction={preferences.shortcutClick}
-            connected={Boolean(session)} insert={insertCommand} runScript={runScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} openLibrary={showCommands} header={inspectorTabs} />}
+            connected={Boolean(session)} insert={insertCommand} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} openLibrary={showCommands} header={inspectorTabs} />}
         </section>
       </Telemetry>}
     </div>
+    {terminalScript && <ShortcutDialog command={terminalScript.command}
+      connected={session === terminalScript.pane} scriptConnected={session === terminalScript.pane && !tab?.container}
+      prepareScript={(...args) => stageScript(terminalScript.pane, ...args)}
+      insert={(text, execute) => {
+        setTool({ pane: terminalScript.pane, action: "paste", text, execute, sequence: id() });
+      }}
+      dismiss={(submitted) => {
+        setTerminalScript(undefined);
+        if (!submitted && scriptSession.current === terminalScript.pane) {
+          setTool({ pane: terminalScript.pane, action: "focus", sequence: id() });
+        }
+      }} />}
     {broadcastOpen && <BroadcastDialog panes={broadcastPanes} dismiss={() => setBroadcastOpen(false)} apply={(paneIds) => {
         setBroadcastIds(paneIds);
         setBroadcastOpen(false);

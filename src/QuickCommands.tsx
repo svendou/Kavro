@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Dispatch, FormEvent, MouseEvent, ReactNode, SetStateAction } from "react";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ChevronDown, ChevronRight, FileCode2, FilePlus2, FolderPlus, ListPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
 import { hasDesktop, id, message, moveItem, request } from "./data";
@@ -10,54 +9,30 @@ import { commandParameters, isParameterName, renderCommand } from "./commandPara
 import { folderTree } from "./folders";
 import type { Folder, MoveFolder } from "./folders";
 
-import { detectScriptType, normalizeScript, scriptFilename, scriptInterpreter, scriptTypes, stagedScriptFilename } from "./scriptType";
+import { detectScriptType, normalizeScript, scriptFilename, scriptInterpreter, scriptTypes } from "./scriptType";
 import type { ScriptEditorHandle } from "./ScriptEditor";
+import { ShortcutDialog } from "./ShortcutDialog";
+import type { PrepareScript } from "./ShortcutDialog";
+import { commandPrefix, readItems, usesParameters } from "./shortcuts";
+import type { Command } from "./shortcuts";
 
 const ScriptEditor = lazy(() => import("./ScriptEditor").then(({ ScriptEditor }) => ({ default: ScriptEditor })));
 const maxScriptBytes = 1024 * 1024;
 import type { ScriptType } from "./scriptType";
 
 export type ShortcutCreation = "command" | "script" | "folder";
-type Command = {
-  id: string; name: string; text: string; scriptType?: ScriptType; autoScriptType?: boolean; folder?: string;
-  favorite?: boolean; order?: number; favoriteOrder?: number;
-};
 type ShortcutDraft = Omit<Command, "scriptType"> & { scriptType?: ScriptType | "auto" };
 const scriptTypeOptions = [{ value: "auto", label: "自动识别" }, ...scriptTypes] as const;
-function canRun(type?: ScriptType) {
-  return type === undefined || Boolean(scriptInterpreter(type));
-}
-function usesParameters(type?: ScriptType) {
-  return type === undefined || type === "sh" || type === "bash";
-}
-const commandPrefix = "kavro-command:";
 const commandDragType = "application/x-kavro-command";
 const favoriteDragType = "application/x-kavro-favorite";
 const folderPrefix = "kavro-command-folder:";
 const folderDragType = "application/x-kavro-command-folder";
-function readItems<T>(prefix: string) {
-  return Object.keys(localStorage).filter((key) => key.startsWith(prefix)).flatMap((key) => {
-    try {
-      const item = JSON.parse(localStorage.getItem(key) ?? "null");
-      return item && typeof item.id === "string" && typeof item.name === "string" ? [item as T] : [];
-    } catch { return []; }
-  }).sort((a, b) => (a as { name: string }).name.localeCompare((b as { name: string }).name));
-}
-export function shortcutSuggestions() {
-  return readItems<Command>(commandPrefix).filter((command) => command.favorite && !command.scriptType && typeof command.text === "string"
-    && /^[ -~]{2,512}$/.test(command.text) && !commandParameters(command.text).length).map((command) => command.text.trim());
-}
-export function runnableShortcuts() {
-  return readItems<Command>(commandPrefix).filter((item) => scriptInterpreter(item.scriptType) && typeof item.text === "string")
-    .map(({ id, name, scriptType }) => ({ id, name: scriptFilename(name, scriptType!) }));
-}
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion, dark, scriptConnected, runScript, scriptRequest, onScriptHandled }: {
+export function QuickCommands({ connected, insert, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion, dark, scriptConnected, prepareScript }: {
   connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; collection?: "commands" | "scripts"; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
   create?: ShortcutCreation; onCreateHandled?: () => void;
-  dark: boolean; scriptConnected: boolean; runScript: (name: string, source: string, interpreter: "sh" | "bash" | "python3", execute: boolean) => Promise<void>;
-  scriptRequest?: string; onScriptHandled?: () => void;
+  dark: boolean; scriptConnected: boolean; prepareScript: PrepareScript;
   folderExpansion?: { expanded: Record<string, boolean>; setExpanded: Dispatch<SetStateAction<Record<string, boolean>>> };
 }) {
   const favorites = collection !== undefined;
@@ -74,8 +49,6 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
   const importVersion = useRef(0);
   const [importing, setImporting] = useState(false);
   const [dropHover, setDropHover] = useState(false);
-  const [running, setRunning] = useState(false);
-  const runningNow = useRef(false);
   const detectedType = detectScriptType(importedName || scriptName, scriptText);
   const commandText = useRef<HTMLTextAreaElement>(null);
   const [context, setContext] = useState<{ kind: "list" | "folder" | "command"; id?: string; x: number; y: number; opener?: HTMLButtonElement }>();
@@ -83,7 +56,6 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
   const [folderEdit, setFolderEdit] = useState<Folder>();
   const [remove, setRemove] = useState<{ command?: Command; folder?: Folder }>();
   const [parameters, setParameters] = useState<Command>();
-  const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     function sync(event: Event) {
@@ -297,49 +269,13 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
     announce();
     setRemove(undefined);
   }
-  function preview(command: Command) {
-    setError("");
-    setCopied(false);
-    setParameters(command);
-  }
   function open(command: Command, execute = clickAction === "execute") {
     if (command.scriptType || !connected || commandParameters(command.text).length) {
-      preview(command);
+      setParameters(command);
       return;
     }
     setError("");
     insert(renderCommand(command.text, {}), execute);
-  }
-  useEffect(() => {
-    if (!scriptRequest) return;
-    const script = commands.find((item) => item.id === scriptRequest && scriptInterpreter(item.scriptType));
-    if (script) preview(script);
-    onScriptHandled?.();
-  }, [commands, scriptRequest, onScriptHandled]);
-
-  async function fill(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!parameters || !connected || runningNow.current || !canRun(parameters.scriptType)) return;
-    const data = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
-    try {
-      const button = (event.nativeEvent as SubmitEvent).submitter;
-      const execute = button instanceof HTMLButtonElement && button.value === "execute";
-      const type = parameters.scriptType;
-      const text = usesParameters(type) ? renderCommand(parameters.text, data) : parameters.text;
-      const interpreter = scriptInterpreter(type);
-      if (interpreter) {
-        if (!scriptConnected) return;
-        runningNow.current = true;
-        setRunning(true);
-        setError("");
-        await runScript(stagedScriptFilename(parameters.name, interpreter), normalizeScript(text), interpreter, execute);
-      } else insert(text, execute);
-      setParameters(undefined);
-    } catch (failure) { setError(message(failure)); }
-    finally {
-      runningNow.current = false;
-      setRunning(false);
-    }
   }
 
   function row(command: Command) {
@@ -360,7 +296,7 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
       <ActionMenu label={command.name + " 操作"} context={context?.kind === "command" && context.id === command.id ? context : undefined}
         onDismiss={() => setContext((current) => current?.kind === "command" && current.id === command.id ? undefined : current)} items={[
         { label: "编辑", action: () => edit(command) },
-        { label: "预览", action: () => preview(command) },
+        { label: "预览", action: () => setParameters(command) },
         { label: "删除", danger: true, action: () => setRemove({ command }) },
       ]} />
     </div>;
@@ -382,10 +318,6 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
   const draftType = editing?.scriptType === "auto" ? detectedType : editing?.scriptType;
   const filename = draftType ? scriptFilename(scriptName, draftType) : scriptName.trim();
   const suffix = filename.startsWith(scriptName.trim()) ? filename.slice(scriptName.trim().length) : "";
-  let parameterNames: string[] = [];
-  if (parameters && usesParameters(parameters.scriptType)) {
-    try { parameterNames = commandParameters(parameters.text); } catch { /* Show the validation error in the dialog. */ }
-  }
 
   function folderRow(folder: Folder) {
     if (!visibleFolders.has(folder.id)) return null;
@@ -548,28 +480,7 @@ export function QuickCommands({ connected, insert, collection, collapse, openLib
       <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setRemove(undefined)}>取消</button>
         <button type="button" className="pill danger" onClick={confirmDelete}>删除</button></footer>
     </Modal>}
-    {parameters && <Modal title={parameters.scriptType ? scriptFilename(parameters.name, parameters.scriptType) : parameters.name}
-      dismiss={() => { if (!running) setParameters(undefined); }}>
-      <form autoComplete="off" onSubmit={(event) => void fill(event)}>
-        <div className="dialog-content quick-form">
-          {parameters.scriptType ? <p className="muted">{scriptTypes.find(({ value }) => value === parameters.scriptType)?.label}</p>
-            : <pre className="command-preview mono">{parameters.text}</pre>}
-          {running && <p role="status" className="muted">正在上传脚本…</p>}
-          {canRun(parameters.scriptType) && !(parameters.scriptType ? scriptConnected : connected) &&
-            <p className="muted">{parameters.scriptType ? "请在 SSH 主机终端中运行脚本。" : "连接 SSH 主机后可填入终端。"}</p>}
-          {copied && <p role="status" className="muted">已复制内容</p>}
-          {parameterNames.map((name, index) => <label key={name}>{name}<input name={name} required data-modal-focus={index === 0 || undefined} maxLength={1024} /></label>)}
-          {error && <p className="inline-error" role="alert">{error}</p>}
-        </div>
-        <footer className="dialog-actions"><button type="button" className="pill" disabled={running} onClick={() => setParameters(undefined)}>取消</button>
-          {parameters.scriptType && <button type="button" className={canRun(parameters.scriptType) ? "pill" : "pill primary"}
-            onClick={() => void writeText(parameters.text).then(() => { setError(""); setCopied(true); })
-              .catch((failure) => setError(message(failure)))}>复制内容</button>}
-          {canRun(parameters.scriptType) && <>
-            <button className="pill" value="insert" disabled={!(parameters.scriptType ? scriptConnected : connected) || running}>{parameters.scriptType ? "填入执行命令" : "仅填入"}</button>
-            <button className="pill primary" value="execute" disabled={!(parameters.scriptType ? scriptConnected : connected) || running}>{parameters.scriptType ? "运行脚本" : "填入并执行"}</button>
-          </>}</footer>
-      </form>
-    </Modal>}
+    {parameters && <ShortcutDialog command={parameters} connected={connected} scriptConnected={scriptConnected}
+      insert={insert} prepareScript={prepareScript} dismiss={() => setParameters(undefined)} />}
   </section>;
 }

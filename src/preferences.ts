@@ -150,6 +150,11 @@ export const palettes = {
   },
 } satisfies Record<string, { name: string; terminal: ITheme }>;
 
+export function terminalTheme(name: keyof typeof palettes) {
+  const colors = palettes[name].terminal;
+  return { ...colors, cursorAccent: colors.background };
+}
+
 export const terminalFonts = {
   jetbrains: '"JetBrains Mono Variable", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace',
   fira: '"Fira Code Variable", "Microsoft YaHei UI", "PingFang SC", monospace',

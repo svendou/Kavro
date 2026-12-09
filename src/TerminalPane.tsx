@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { quoteCommandArgument } from "./commandParameters";
-import { runnableShortcuts, shortcutSuggestions } from "./QuickCommands";
+import { runnableShortcuts, shortcutSuggestions } from "./shortcuts";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -14,7 +14,7 @@ import { FileCode2, LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane, TerminalEvent } from "./data";
 import { ActionMenu } from "./ui";
-import { isMac, palettes, terminalFonts } from "./preferences";
+import { isMac, terminalFonts, terminalTheme } from "./preferences";
 import type { Preferences } from "./preferences";
 import "@xterm/xterm/css/xterm.css";
 
@@ -59,7 +59,7 @@ type Props = {
   onPath: (id: string, path: string) => void;
   onStatus: (id: string, connected: boolean) => void;
   onExit: (id: string) => void;
-  onScriptPick: (id: string) => void;
+  onScriptPick: (id: string, paneId: string) => void;
   trust: (host: Host, fingerprint: string, paneId: string, changed?: boolean) => Promise<boolean>;
   saveTrust: (host: Host, fingerprint?: string) => void;
   askCredential: (host: Host, reason: string | null, paneId: string) => Promise<Auth | undefined>;
@@ -161,9 +161,11 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
   useEffect(() => { if (find) { findInput.current?.focus(); search(query); } }, [find]);
   const [status, setStatus] = useState("正在启动终端…");
   useEffect(() => {
+    if (term.current) term.current.options.theme = terminalTheme(preferences.terminalPalette);
+  }, [preferences.terminalPalette]);
+  useEffect(() => {
     const terminal = term.current;
     if (!terminal) return;
-    terminal.options.theme = palettes[preferences.terminalPalette].terminal;
     terminal.options.cursorStyle = preferences.terminal.cursorStyle;
     terminal.options.cursorBlink = preferences.terminal.cursorBlink;
     terminal.options.scrollback = preferences.terminal.scrollback;
@@ -223,7 +225,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       letterSpacing: 0,
       lineHeight: 1.25,
       scrollback: options.terminal.scrollback,
-      theme: palettes[options.terminalPalette].terminal,
+      theme: terminalTheme(options.terminalPalette),
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
@@ -517,7 +519,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       if (command !== undefined) command = "";
       refreshPrediction();
       terminal.focus();
-      onScriptPickRef.current(id);
+      onScriptPickRef.current(id, pane.id);
     };
     function dismissScripts() { if (currentScriptPicker.current) updateScriptPicker(); }
     terminal.textarea?.addEventListener("blur", dismissScripts);

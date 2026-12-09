@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AppWindow, Check, Copy, FileCog, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal } from "lucide-react";
-import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, terminalSizeLimits, windowLimits, windowPresetGroups } from "./preferences";
+import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, terminalSizeLimits, terminalTheme, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
@@ -97,7 +97,12 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
     setError("");
   };
   const selected = settingsPages.find(({ id }) => id === page)!;
-  const palette = palettes[value.terminalPalette].terminal;
+  const palette = terminalTheme(value.terminalPalette);
+  const ansiRows = [
+    [palette.black, palette.red, palette.green, palette.yellow, palette.blue, palette.magenta, palette.cyan, palette.white],
+    [palette.brightBlack, palette.brightRed, palette.brightGreen, palette.brightYellow, palette.brightBlue,
+      palette.brightMagenta, palette.brightCyan, palette.brightWhite],
+  ];
 
   return <Modal title="设置" movable dismiss={close} dismissOnBackdrop={!moving}>
     <div className="settings-layout">
@@ -133,11 +138,17 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
             </div>
             <div className="terminal-theme-preview" aria-label="终端配色预览"
               style={{ background: palette.background, color: palette.foreground, fontFamily: terminalFonts[value.terminalFont], fontSize: value.size }}>
-              <span><b style={{ color: palette.green }}>$</b> ls --color=auto</span>
-              <span><b style={{ color: palette.blue }}>src/</b>{"  "}README.md{"  "}<b style={{ color: palette.green }}>deploy.sh</b></span>
+              <span><b style={{ color: palette.green }}>$</b> ls --color=auto
+                <i className="terminal-preview-cursor" style={{ background: palette.cursor }} aria-hidden="true" />
+              </span>
+              <span><b style={{ color: palette.blue }}>src/</b>{"  "}
+                <span style={{ background: palette.selectionBackground }}>README.md</span>{"  "}
+                <b style={{ color: palette.brightGreen }}>deploy.sh</b>
+              </span>
               <div className="terminal-preview-colors" aria-hidden="true">
-                {[palette.red, palette.yellow, palette.green, palette.cyan, palette.blue, palette.magenta].map((color, index) =>
-                  <i key={index} style={{ background: color }} />)}
+                {ansiRows.map((row, index) => <div key={index} title={index === 0 ? "ANSI 普通色" : "ANSI 高亮色"}>
+                  {row.map((color, slot) => <i key={slot} style={{ background: color }} />)}
+                </div>)}
               </div>
             </div>
           </SettingSection>
