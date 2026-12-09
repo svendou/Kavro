@@ -142,6 +142,31 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .file-toolbar > span { flex: none; color: var(--muted); padding: 0 2px; }
 .file-toolbar input { flex: 1; min-width: 0; height: 27px; border-radius: 6px; border: 1px solid var(--edge); background: var(--recess); color: var(--text); padding-inline: 6px; font-family: var(--font-ui); font-size: 12px; }
 .file-toolbar .icon { width: 24px; }
+.file-toolbar .file-refreshed { color: var(--good); }
+.file-toolbar .file-refresh-status { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; padding: 0; }
+.file-drag-preview {
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 110px;
+  max-width: min(216px, calc(100vw - 16px));
+  padding: 6px 9px;
+  border: 1px solid var(--border-selected);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 4px 14px #0005;
+  opacity: .92;
+  pointer-events: none;
+}
+.file-drag-preview > svg { flex: none; color: var(--accent); }
+.file-drag-preview > div { min-width: 0; }
+.file-drag-preview :is(strong, span) { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-drag-preview span { color: var(--muted); font-size: 11px; }
+.file-conflict p, .file-conflict code { overflow-wrap: anywhere; }
+.file-conflict code { display: block; margin-block-start: 5px; color: var(--muted); }
 .file-list {
   --file-size-track: clamp(76px, 19cqi, 98px);
   --file-date-track: clamp(115px, 29cqi, 146px);
@@ -483,6 +508,7 @@ progress::-moz-progress-bar { background: var(--brand); }
 .docker-toolbar { align-items: center; min-height: 40px; }
 .docker-toolbar .panel-actions { margin-left: auto; }
 .docker-toolbar .panel-actions .icon { padding: 0; }
+.docker-toolbar .inspector-script-tab { padding-inline: 5px; white-space: nowrap; }
 .command-list { overflow: auto; flex: 1; min-height: 0; padding: 6px 7px; }
 .favorite-commands { flex: 1; display: flex; min-height: 0; flex-direction: column; }
 .command-group + .command-group { margin-top: 4px; }

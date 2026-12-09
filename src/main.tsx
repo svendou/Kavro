@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FilePlus2, FolderOpen, List, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FileCode2, FolderOpen, List, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -458,13 +458,11 @@ function App() {
   const removingGroups = folderRemoval ? new Set([folderRemoval.group, ...assetTree.descendants(folderRemoval.group).map(({ id }) => id)]) : undefined;
   const folderMemberCount = removingGroups ? hosts.filter((host) => removingGroups.has(host.group)).length : 0;
   const [folderError, setFolderError] = useState("");
-  const [inspector, setInspector] = useState<"containers" | "commands">("containers");
+  const [inspector, setInspector] = useState<"containers" | "commands" | "scripts">("containers");
   const [leftPane, setLeftPane] = useState<"assets" | "commands">("assets");
   const [commandRailMenu, setCommandRailMenu] = useState<{ x: number; y: number }>();
   const [createCommandItem, setCreateCommandItem] = useState<ShortcutCreation>();
   const clearCommandRequest = useCallback(() => setCreateCommandItem(undefined), []);
-  const [createFavoriteScript, setCreateFavoriteScript] = useState(false);
-  const clearFavoriteScriptRequest = useCallback(() => setCreateFavoriteScript(false), []);
   const assetPage = page === "assets" || (page === "terminal" && !tabs.length);
   const workspaceView = dock === "full" ? "files" : page === "docker" ? "docker" : leftPane === "commands" ? "commands" : assetPage ? "assets" : "terminal";
   const showLeftPane = workspaceView === "commands" || showAssets;
@@ -1152,7 +1150,9 @@ function App() {
       onClick={() => setInspector("containers")}><DockerIcon size={14} />容器</button>
     <button type="button" className={inspector === "commands" ? "selected" : ""} aria-pressed={inspector === "commands"}
       onClick={() => setInspector("commands")}><Zap size={14} />收藏指令</button>
-    <IconButton label="添加收藏脚本" onClick={() => { setInspector("commands"); setCreateFavoriteScript(true); }}><FilePlus2 size={15} /></IconButton>
+    <button type="button" className={"inspector-script-tab" + (inspector === "scripts" ? " selected" : "")}
+      aria-label="收藏脚本" title="收藏脚本" aria-pressed={inspector === "scripts"}
+      onClick={() => setInspector("scripts")}><FileCode2 size={15} />脚本</button>
   </>;
 
   return <div className="app" onDragOver={(event) => {
@@ -1187,7 +1187,7 @@ function App() {
           }}><Zap size={19} /></IconButton>
           <ActionMenu label="快捷指令库操作" contextOnly context={commandRailMenu} items={[
             { label: "新建快捷指令", action: () => { showCommands(); setCreateCommandItem("command"); } },
-            { label: "添加脚本", action: () => { showCommands(); setCreateCommandItem("script"); } },
+            { label: "新建脚本", action: () => { showCommands(); setCreateCommandItem("script"); } },
             { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
           ]} />
           <div className="rail-divider" aria-hidden="true" />
@@ -1340,9 +1340,8 @@ function App() {
             <Docker session={session} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify}
               compactHeader={inspectorTabs} />
           </div>}
-          {inspector === "commands" && <QuickCommands favorites clickAction={preferences.shortcutClick} connected={Boolean(session)} insert={insertCommand}
-            openLibrary={showCommands} header={inspectorTabs}
-            create={createFavoriteScript ? "script" : undefined} onCreateHandled={clearFavoriteScriptRequest} />}
+          {inspector !== "containers" && <QuickCommands key={inspector} collection={inspector} clickAction={preferences.shortcutClick}
+            connected={Boolean(session)} insert={insertCommand} openLibrary={showCommands} header={inspectorTabs} />}
         </section>
       </Telemetry>}
     </div>

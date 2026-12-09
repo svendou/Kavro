@@ -440,13 +440,27 @@ fn install_mac_menu(app: &AppHandle) -> tauri::Result<()> {
 }
 
 #[tauri::command]
-async fn pick_local_path(app: AppHandle, directory: bool) -> Reply<Option<String>> {
+async fn pick_local_path(
+    app: AppHandle,
+    directory: bool,
+    initial_directory: Option<String>,
+    title: Option<String>,
+) -> Reply<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     let (send, receive) = tokio::sync::oneshot::channel();
     let callback = move |path| {
         let _ = send.send(path);
     };
-    let picker = app.dialog().file();
+    let mut picker = app.dialog().file();
+    if let Some(path) = initial_directory
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_dir())
+    {
+        picker = picker.set_directory(path);
+    }
+    if let Some(title) = title {
+        picker = picker.set_title(title);
+    }
     if directory {
         picker.pick_folder(callback);
     } else {

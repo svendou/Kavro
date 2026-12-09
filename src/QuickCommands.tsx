@@ -44,11 +44,12 @@ export function shortcutSuggestions() {
 }
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert, favorites = false, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion }: {
-  connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; favorites?: boolean; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
+export function QuickCommands({ connected, insert, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion }: {
+  connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; collection?: "commands" | "scripts"; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
   create?: ShortcutCreation; onCreateHandled?: () => void;
   folderExpansion?: { expanded: Record<string, boolean>; setExpanded: Dispatch<SetStateAction<Record<string, boolean>>> };
 }) {
+  const favorites = collection !== undefined;
   const [commands, setCommands] = useState(() => readItems<Command>(commandPrefix).filter((cmd) => typeof cmd.text === "string"));
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
   const [filter, setFilter] = useState("");
@@ -273,7 +274,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
       for (const ancestor of tree.lineage(folder.id)) visibleFolders.add(ancestor.id);
     }
   }
-  const favoriteItems = commands.filter((command) => command.favorite)
+  const favoriteItems = commands.filter((command) => command.favorite && Boolean(command.scriptType) === (collection === "scripts"))
     .sort((a, b) => (a.favoriteOrder ?? Infinity) - (b.favoriteOrder ?? Infinity));
   const empty = favorites ? !favoriteItems.length : !folders.length && !commands.length;
   const draftType = editing?.scriptType === "auto" ? detectedType : editing?.scriptType;
@@ -306,7 +307,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
               restoreFocus={() => context?.opener?.focus()}
               onDismiss={() => setContext((current) => current?.kind === "folder" && current.id === folder.id ? undefined : current)} items={[
               { label: "新建快捷指令", action: () => edit(undefined, folder.id) },
-              { label: "添加脚本", action: () => edit(undefined, folder.id, "auto") },
+              { label: "新建脚本", action: () => edit(undefined, folder.id, "auto") },
               { label: "新建子文件夹", action: () => editFolder(undefined, folder.id) },
               { label: "重命名文件夹", action: () => editFolder(folder) },
               { label: "删除文件夹", danger: true, action: () => setRemove({ folder }) },
@@ -318,20 +319,20 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
         </section>;
   }
   return <section className={favorites ? "favorite-commands" : "island assets command-library"}
-    aria-label={favorites ? "收藏的快捷指令" : "快捷指令"}
+    aria-label={collection === "scripts" ? "收藏脚本" : favorites ? "收藏的快捷指令" : "快捷指令"}
     onContextMenu={(event) => { if (!favorites) showContext(event, "list"); }}>
     {favorites && <header className="docker-tabs docker-toolbar">
       {header}
-      <div className="panel-actions">
+      {collection === "commands" && <div className="panel-actions">
         <IconButton label="新建收藏快捷指令" onClick={() => edit()}><Plus size={16} /></IconButton>
-      </div>
+      </div>}
     </header>}
     {!favorites && <header className="panel-header">
       <div className="panel-title"><Zap size={16} /><h2>快捷指令</h2></div>
       <div className="panel-actions">
         <IconButton label="新建文件夹" onClick={() => editFolder()}><FolderPlus size={16} /></IconButton>
         <IconButton label="添加快捷指令" onClick={() => edit()}><Plus size={17} /></IconButton>
-        <IconButton label="添加脚本" onClick={() => edit(undefined, undefined, "auto")}><FilePlus2 size={16} /></IconButton>
+        <IconButton label="新建脚本" onClick={() => edit(undefined, undefined, "auto")}><FilePlus2 size={16} /></IconButton>
         {collapse && <IconButton label="收起快捷指令" onClick={collapse}><PanelLeft size={16} /></IconButton>}
       </div>
     </header>}
@@ -345,14 +346,13 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
       <ActionMenu label="快捷指令操作" contextOnly context={context?.kind === "list" ? context : undefined}
         onDismiss={() => setContext((current) => current?.kind === "list" ? undefined : current)} items={[
         { label: "新建快捷指令", action: () => edit() },
-        { label: "添加脚本", action: () => edit(undefined, undefined, "auto") },
+        { label: "新建脚本", action: () => edit(undefined, undefined, "auto") },
         ...(!favorites ? [{ label: "新建文件夹", action: () => editFolder() }] : []),
       ]} />
       {favorites ? <>
         {favoriteItems.map((command) => row(command))}
-        {empty && <EmptyCard icon={<Star size={18} />} title="暂无收藏指令"
-          text="在指令库中标星，或直接在这里新建。">
-          <button type="button" className="pill primary" onClick={() => edit()}>新建指令</button>
+        {empty && <EmptyCard icon={<Star size={18} />} title={collection === "scripts" ? "暂无收藏脚本" : "暂无收藏指令"}>
+          {collection === "commands" && <button type="button" className="pill primary" onClick={() => edit()}>新建指令</button>}
           {openLibrary && <button type="button" className="pill" onClick={openLibrary}>打开指令库</button>}
         </EmptyCard>}
       </> : <>
@@ -366,7 +366,7 @@ export function QuickCommands({ connected, insert, favorites = false, collapse, 
     </div>
     {!favorites && <footer className="asset-footer"><span>{matching.length} 条指令</span><span>{visibleFolders.size} 个文件夹</span></footer>}
     {editing && <Modal size={editing.scriptType ? "editor" : undefined}
-      title={editing.scriptType ? (editing.name ? "编辑脚本" : "添加脚本") : (editing.name ? "编辑快捷指令" : "添加快捷指令")} dismiss={() => setEditing(undefined)}>
+      title={editing.scriptType ? (editing.name ? "编辑脚本" : "新建脚本") : (editing.name ? "编辑快捷指令" : "添加快捷指令")} dismiss={() => setEditing(undefined)}>
       <form autoComplete="off" onSubmit={saveCommand} onChange={(event) => {
         if (!editing.scriptType) return;
         const fields = new FormData(event.currentTarget);
