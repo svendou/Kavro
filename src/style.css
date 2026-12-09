@@ -546,7 +546,6 @@ progress::-moz-progress-bar { background: var(--brand); }
 .asset-delay.fast { color: var(--good); }
 .asset-delay.slow { color: var(--amber); }
 .asset-delay.high, .asset-delay.unavailable { color: var(--danger); }
-.asset-workbench-footer { display: flex; justify-content: space-between; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--edge); color: var(--muted); font-size: 12px; }
 .asset-workbench-empty { flex: 1; display: grid; place-items: center; padding: 12px; }
 .assets-tab { position: sticky; inset-inline-start: 0; z-index: 1; flex: none; background: var(--panel); }
 .assets-tab [role=tab] { white-space: nowrap; }

@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "kavro"
-version = "0.1.35"
+version = "0.1.36"
 dependencies = [
  "chrono",
  "encoding_rs",

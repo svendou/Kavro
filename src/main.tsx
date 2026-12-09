@@ -207,6 +207,14 @@ function Assets({ hosts, folders, selected, connected, expandedFolders, setExpan
     group.push(host);
     groups.set(host.group, group);
   }
+  const folderCounts = new Map<string, number>();
+  for (const folder of tree.descendants().reverse()) {
+    const count = tree.children(folder.id).reduce(
+      (total, child) => total + (folderCounts.get(child.id) ?? 0),
+      groups.get(folder.id)?.length ?? 0,
+    );
+    folderCounts.set(folder.id, count);
+  }
   const ungrouped = groups.get(rootGroup) ?? [];
   const visible = new Set<string>();
   if (query) {
@@ -246,6 +254,7 @@ function Assets({ hosts, folders, selected, connected, expandedFolders, setExpan
     const { id: group, name } = folder;
     if (query && !visible.has(group)) return null;
     const children = groups.get(group) ?? [];
+    const count = folderCounts.get(group) ?? 0;
     const subfolders = tree.children(group);
     const expanded = Boolean(query) || expandedFolders[group] === true;
     return <section className="asset-group" key={group}>
@@ -263,7 +272,8 @@ function Assets({ hosts, folders, selected, connected, expandedFolders, setExpan
               setContext(undefined);
               setExpandedFolders((value) => ({ ...value, [group]: !value[group] }));
             }}>
-            {!expanded ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{name}</span><span className="group-count">{children.length}</span>
+            {!expanded ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{name}</span>
+            <span className="group-count" title={count + " 台主机（含子文件夹）"}>{count}</span>
           </button>
           <ActionMenu label={name + " 操作"} contextOnly context={context?.group === group ? context : undefined}
             restoreFocus={() => context?.opener?.focus()} onDismiss={() => setContext((current) => current?.group === group ? undefined : current)} items={[

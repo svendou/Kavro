@@ -262,7 +262,5 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
         <button type="button" className="pill" onClick={() => query ? setFilter("") : add(currentGroup)}>{query ? "清空搜索" : "添加 SSH 主机"}</button>
       </EmptyCard>}
     </div>}
-    <footer className="asset-workbench-footer"><span>{currentFolders.length ? currentFolders.length + " 个文件夹 · " : ""}{visibleHosts.length} 台服务器</span>
-      {checking && <span role="status">正在测量延迟</span>}</footer>
   </section>;
 }
