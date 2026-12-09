@@ -704,7 +704,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     const next = String(new FormData(event.currentTarget).get("name") ?? "");
     const entry = manage.entries[0];
     const changes = manage.action === "delete"
-      ? manage.entries.map((item) => ({ action: "delete", name: item.name }))
+      ? manage.entries.map((item) => ({ action: "delete", name: item.name, recursive: item.dir }))
       : [{ action: manage.action, name: entry?.name ?? next, next }];
     if (manage.action === "rename" && entry?.name === next) { setManage(undefined); return; }
     setChanging(true);
@@ -790,7 +790,8 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       <form onSubmit={finishChange}>
         <div className="dialog-content">
           {manage.action === "delete"
-            ? <p>确定要删除所选择的 {manage.entries.length} 个项目吗？</p>
+            ? <p>确定要删除所选择的 {manage.entries.length} 个项目吗？
+              {manage.entries.some((entry) => entry.dir) && " 文件夹内的文件和子文件夹也会一并删除。"}</p>
             : <label className="file-name-input">名称<input name="name" defaultValue={manage.entries[0]?.name} required autoFocus /></label>}
           {actionError && <p className="inline-error" role="alert">{actionError}</p>}
         </div>

@@ -1,4 +1,7 @@
-use russh_sftp::{client::SftpSession, protocol::OpenFlags};
+use russh_sftp::{
+    client::{error::Error as SftpError, SftpSession},
+    protocol::{OpenFlags, SftpString, StatusCode},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -249,9 +252,8 @@ fn remote_path(dir: &str, name: &str) -> Reply<String> {
     Ok(format!("{}/{name}", dir.trim_end_matches('/')))
 }
 
-fn missing(error: &russh_sftp::client::error::Error) -> bool {
-    use russh_sftp::{client::error::Error, protocol::StatusCode};
-    matches!(error, Error::Status(status) if status.status_code == StatusCode::NoSuchFile)
+fn missing(error: &SftpError) -> bool {
+    matches!(error, SftpError::Status(status) if status.status_code == StatusCode::NoSuchFile)
 }
 
 async fn remote_metadata(
@@ -265,13 +267,121 @@ async fn remote_metadata(
     }
 }
 
+fn remote_delete_error(action: &str, path: &SftpString, error: SftpError) -> String {
+    let detail = match error {
+        SftpError::Status(status) if status.status_code == StatusCode::PermissionDenied => {
+            "当前 SSH 用户权限不足".into()
+        }
+        SftpError::Status(status)
+            if status.status_code == StatusCode::Failure && status.error_message == "Failure" =>
+        {
+            "SFTP 服务器未提供具体原因".into()
+        }
+        error => error.to_string(),
+    };
+    format!("无法{action}「{path}」 · {detail}")
+}
+
+async fn delete_remote(sftp: &SftpSession, path: SftpString, recursive: bool) -> Reply<()> {
+    enum Pending {
+        Inspect(SftpString),
+        RemoveDirectory(SftpString),
+    }
+
+    let mut pending = vec![Pending::Inspect(path)];
+    while let Some(item) = pending.pop() {
+        let path = match item {
+            Pending::Inspect(path) => path,
+            Pending::RemoveDirectory(path) => {
+                if let Err(error) = sftp.remove_dir(path.clone()).await {
+                    if !missing(&error) {
+                        return Err(remote_delete_error("删除目录", &path, error));
+                    }
+                }
+                continue;
+            }
+        };
+        // LSTAT keeps a symbolic link as a leaf, even when its target is a directory.
+        let metadata = match sftp.symlink_metadata(path.clone()).await {
+            Ok(metadata) => metadata,
+            Err(error) if missing(&error) => continue,
+            Err(error) => return Err(remote_delete_error("读取属性", &path, error)),
+        };
+        if !metadata.is_dir() {
+            if let Err(error) = sftp.remove_file(path.clone()).await {
+                if !missing(&error) {
+                    return Err(remote_delete_error("删除文件", &path, error));
+                }
+            }
+            continue;
+        }
+
+        // Empty directories can be removed even when read access was not granted.
+        match sftp.remove_dir(path.clone()).await {
+            Ok(()) => continue,
+            Err(error) if missing(&error) => continue,
+            Err(SftpError::Status(status))
+                if recursive && status.status_code == StatusCode::Failure => {}
+            Err(error) => return Err(remote_delete_error("删除目录", &path, error)),
+        }
+        let entries = match sftp.read_dir(path.clone()).await {
+            Ok(entries) => entries,
+            Err(error) if missing(&error) => continue,
+            Err(error) => return Err(remote_delete_error("读取目录", &path, error)),
+        };
+        pending.push(Pending::RemoveDirectory(path.clone()));
+        for entry in entries {
+            let name = entry.file_name();
+            // Validate POSIX components without converting the server's filenames to UTF-8.
+            if matches!(name.as_bytes(), b"" | b"." | b"..")
+                || name.as_bytes().iter().any(|byte| matches!(byte, b'/' | 0))
+            {
+                return Err(format!("目录「{path}」包含无效的文件名"));
+            }
+            pending.push(Pending::Inspect(entry.path()));
+        }
+    }
+    Ok(())
+}
+
+async fn delete_local(path: PathBuf, recursive: bool) -> Reply<()> {
+    use std::io::ErrorKind;
+
+    let metadata = match tokio::fs::symlink_metadata(&path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("无法读取「{}」 · {error}", path.display())),
+    };
+    #[cfg(windows)]
+    let link_to_directory = std::os::windows::fs::FileTypeExt::is_symlink_dir(&metadata.file_type());
+    #[cfg(not(windows))]
+    let link_to_directory = false;
+
+    let result = if recursive && metadata.is_dir() {
+        tokio::fs::remove_dir_all(&path).await
+    } else if metadata.is_dir() || link_to_directory {
+        tokio::fs::remove_dir(&path).await
+    } else {
+        tokio::fs::remove_file(&path).await
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("无法删除「{}」 · {error}", path.display())),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Change {
     Create { name: String },
     CreateFile { name: String },
     Rename { name: String, next: String },
-    Delete { name: String },
+    Delete {
+        name: String,
+        #[serde(default)]
+        recursive: bool,
+    },
 }
 
 pub async fn change(sftp: Option<&SftpSession>, directory: &str, change: Change) -> Reply<()> {
@@ -297,18 +407,9 @@ pub async fn change(sftp: Option<&SftpSession>, directory: &str, change: Change)
                 )
                 .await
             }
-            Change::Delete { name } => {
+            Change::Delete { name, recursive } => {
                 let path = remote_path(directory, &name)?;
-                if sftp
-                    .symlink_metadata(path.as_str())
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .is_dir()
-                {
-                    sftp.remove_dir(path).await
-                } else {
-                    sftp.remove_file(path).await
-                }
+                return delete_remote(sftp, path.into(), recursive).await;
             }
         }
         .map_err(|error| error.to_string())
@@ -337,18 +438,7 @@ pub async fn change(sftp: Option<&SftpSession>, directory: &str, change: Change)
                 }
                 tokio::fs::rename(source, target).await
             }
-            Change::Delete { name } => {
-                let path = resolve(&name)?;
-                if tokio::fs::symlink_metadata(&path)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .is_dir()
-                {
-                    tokio::fs::remove_dir(path).await
-                } else {
-                    tokio::fs::remove_file(path).await
-                }
-            }
+            Change::Delete { name, recursive } => return delete_local(resolve(&name)?, recursive).await,
         }
         .map_err(|error| error.to_string())
     }

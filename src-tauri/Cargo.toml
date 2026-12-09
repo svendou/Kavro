@@ -1,6 +1,6 @@
 [package]
 name = "kavro"
-version = "0.1.41"
+version = "0.1.42"
 edition = "2021"
 
 [build-dependencies]
@@ -11,7 +11,7 @@ chrono = "0.4"
 portable-pty = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "form", "socks"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa", "key-encryption"] }
-russh-sftp = "4"
+russh-sftp = { version = "4", features = ["raw-string"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
