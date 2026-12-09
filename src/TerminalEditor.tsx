@@ -80,7 +80,7 @@ export function TerminalEditor({ initialText, initialType, dark, canStageMysql, 
   return <Modal title="终端编辑器" size="editor" dismiss={() => { pending.current?.abort(); dismiss(); }}>
     <div className="dialog-content terminal-editor">
       <div className="terminal-editor-tools">
-        <SelectField label="编辑器语法" value={language} options={[...scriptTypeOptions]}
+        <SelectField label="编辑器语法" fitOptions value={language} options={[...scriptTypeOptions]}
           selectedLabel={language === "auto" && text.trim() ? scriptTypeOptions.find(({ value }) => value === detected)?.label : undefined}
           change={(value) => { setLanguage(value); setMode("terminal"); clearFeedback(); }} disabled={busy} />
         <button type="button" className="pill" disabled={busy || checking || !text.trim()}
@@ -95,7 +95,10 @@ export function TerminalEditor({ initialText, initialType, dark, canStageMysql, 
     </div>
     <footer className="dialog-actions">
       {mysqlAvailable && <SelectField label="填入方式" value={mode} disabled={busy}
-        options={[{ value: "terminal", label: "直接填入" }, { value: "mysql", label: "MySQL 脚本（source）" }]}
+        options={[
+          { value: "terminal", label: "直接填入" },
+          { value: "mysql", label: "SQL 脚本", title: "用于已登录的 MySQL 终端" },
+        ]}
         change={(value) => { setMode(value); clearFeedback(); }} />}
       <button type="button" className="pill" disabled={busy || !text.trim()} onClick={() => {
         void writeText(text).then(() => setFeedback({ text: "已复制内容", error: false }),

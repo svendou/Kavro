@@ -194,11 +194,13 @@ export function DockerIcon({ size = 16 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.983 11.078h2.119a.186.186 0 00.186-.185V9.006a.186.186 0 00-.186-.186h-2.119a.185.185 0 00-.185.185v1.888c0 .102.083.185.185.185m-2.954-5.43h2.118a.186.186 0 00.186-.186V3.574a.186.186 0 00-.186-.185h-2.118a.185.185 0 00-.185.185v1.888c0 .102.082.185.185.185m0 2.716h2.118a.187.187 0 00.186-.186V6.29a.186.186 0 00-.186-.185h-2.118a.185.185 0 00-.185.185v1.887c0 .102.082.185.185.186m-2.93 0h2.12a.186.186 0 00.184-.186V6.29a.185.185 0 00-.185-.185H8.1a.185.185 0 00-.185.185v1.887c0 .102.083.185.185.186m-2.964 0h2.119a.186.186 0 00.185-.186V6.29a.185.185 0 00-.185-.185H5.136a.186.186 0 00-.186.185v1.887c0 .102.084.185.186.186m5.893 2.715h2.118a.186.186 0 00.186-.185V9.006a.186.186 0 00-.186-.186h-2.118a.185.185 0 00-.185.185v1.888c0 .102.082.185.185.185m-2.93 0h2.12a.185.185 0 00.184-.185V9.006a.185.185 0 00-.184-.186h-2.12a.185.185 0 00-.184.185v1.888c0 .102.083.185.185.185m-2.964 0h2.119a.185.185 0 00.185-.185V9.006a.185.185 0 00-.184-.186h-2.12a.186.186 0 00-.186.186v1.887c0 .102.084.185.186.185m-2.92 0h2.12a.185.185 0 00.184-.185V9.006a.185.185 0 00-.184-.186h-2.12a.185.185 0 00-.184.185v1.888c0 .102.082.185.185.185M23.763 9.89c-.065-.051-.672-.51-1.954-.51-.338.001-.676.03-1.01.087-.248-1.7-1.653-2.53-1.716-2.566l-.344-.199-.226.327c-.284.438-.49.922-.612 1.43-.23.97-.09 1.882.403 2.661-.595.332-1.55.413-1.744.42H.751a.751.751 0 00-.75.748 11.376 11.376 0 00.692 4.062c.545 1.428 1.355 2.48 2.41 3.124 1.18.723 3.1 1.137 5.275 1.137.983.003 1.963-.086 2.93-.266a12.248 12.248 0 003.823-1.389c.98-.567 1.86-1.288 2.61-2.136 1.252-1.418 1.998-2.997 2.553-4.4h.221c1.372 0 2.215-.549 2.68-1.009.309-.293.55-.65.707-1.046l.098-.288Z" /></svg>;
 }
 
+const selectViewportGutter = 6;
+
 type SelectOption<Choice extends string> = { value: Choice; label: string; group?: string; title?: string; depth?: number };
 
-export function SelectField<Choice extends string>({ label, options, value, change, modalFocus, disabled, selectedLabel }: {
+export function SelectField<Choice extends string>({ label, options, value, change, modalFocus, disabled, selectedLabel, fitOptions }: {
   label: string; options: SelectOption<Choice>[]; value: Choice; change: (value: Choice) => void;
-  modalFocus?: boolean; disabled?: boolean; selectedLabel?: string;
+  modalFocus?: boolean; disabled?: boolean; selectedLabel?: string; fitOptions?: boolean;
 }) {
   const [popup, setPopup] = useState<{ host: HTMLElement; left: number; width: number; top?: number; bottom?: number; maxHeight: number }>();
   const [active, setActive] = useState(0);
@@ -241,6 +243,8 @@ export function SelectField<Choice extends string>({ label, options, value, chan
     const item = document.getElementById(listId + "-" + active);
     if (!popup || !box || !item) return;
     const area = box.getBoundingClientRect();
+    const rightLimit = window.innerWidth - area.width - selectViewportGutter;
+    box.style.left = Math.max(selectViewportGutter, Math.min(popup.left, rightLimit)) + "px";
     const row = item.getBoundingClientRect();
     if (row.top < area.top + 4) box.scrollTop += row.top - area.top - 4;
     else if (row.bottom > area.bottom - 4) box.scrollTop += row.bottom - area.bottom + 4;
@@ -254,12 +258,12 @@ export function SelectField<Choice extends string>({ label, options, value, chan
     const roomBelow = window.innerHeight - rect.bottom - 10;
     const desiredHeight = Math.min(280, options.length * 32 + (groups.size - Number(groups.has(undefined))) * 25 + 10);
     const above = roomBelow < desiredHeight && roomAbove > roomBelow;
-    const width = Math.min(Math.max(rect.width, 140), window.innerWidth - 12);
+    const width = Math.min(Math.max(rect.width, 140), window.innerWidth - selectViewportGutter * 2);
     typing.current = { text: "", time: 0 };
     setActive(index);
     setPopup({
       host: button.closest("dialog") ?? document.body, width,
-      left: Math.max(6, Math.min(rect.left, window.innerWidth - width - 6)),
+      left: rect.left,
       ...(above ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
       maxHeight: Math.min(280, Math.max(above ? roomAbove : roomBelow, 0)),
     });
@@ -315,11 +319,11 @@ export function SelectField<Choice extends string>({ label, options, value, chan
 
   function renderOption({ option, index }: { option: SelectOption<Choice>; index: number }) {
     return <div key={option.value} id={listId + "-" + index} role="option" aria-selected={option.value === value}
-      className={active === index ? "pointed" : undefined} title={option.title}
+      className={active === index ? "pointed" : undefined} title={option.title ?? (fitOptions ? option.label : undefined)}
       style={option.depth ? { paddingInlineStart: 7 + 12 * Math.min(option.depth, 5) } : undefined}
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => choose(index)}>
-      <span>{option.label}</span>{option.value === value && <Check size={14} aria-hidden="true" />}
+      <span>{option.label}</span>{(fitOptions || option.value === value) && <Check size={14} aria-hidden="true" />}
     </div>;
   }
   return <div className="select-field">
@@ -329,8 +333,10 @@ export function SelectField<Choice extends string>({ label, options, value, chan
       title={options[selected]?.title} data-modal-focus={modalFocus || undefined} disabled={disabled || !options.length}
       onClick={() => popup ? setPopup(undefined) : openList(Math.max(0, selected))}
       onKeyDown={handleKey}><span>{selectedLabel ?? options[selected]?.label ?? "请选择"}</span><ChevronDown size={14} aria-hidden="true" /></button>
-    {popup && createPortal(<div className="select-options" ref={list} id={listId} role="listbox" aria-label={label}
-      style={{ left: popup.left, width: popup.width, top: popup.top, bottom: popup.bottom, maxHeight: popup.maxHeight }}>
+    {popup && createPortal(<div className={fitOptions ? "select-options fit-options" : "select-options"} ref={list} id={listId} role="listbox" aria-label={label}
+      style={{ left: popup.left, width: fitOptions ? undefined : popup.width,
+        maxWidth: fitOptions ? window.innerWidth - selectViewportGutter * 2 : undefined,
+        top: popup.top, bottom: popup.bottom, maxHeight: popup.maxHeight }}>
       {[...groups.entries()].map(([group, rows]) => group ? <div role="group" aria-label={group} key={group}>
         <div className="select-group-label" aria-hidden="true">{group}</div>{rows.map(renderOption)}
       </div> : rows.map(renderOption))}

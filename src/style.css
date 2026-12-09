@@ -811,8 +811,11 @@ progress::-moz-progress-bar { background: var(--brand); }
 .select-options { position: fixed; z-index: 20; padding: 4px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--edge); border-radius: 7px; background: var(--panel); color: var(--text); box-shadow: 0 6px 18px #0005; }
 .select-options [role="option"] { display: flex; justify-content: space-between; align-items: center; gap: 7px; min-height: 30px; padding: 4px 7px; border-radius: 4px; cursor: pointer; }
 .select-options [role="option"] > span { min-width: 0; overflow-wrap: anywhere; }
+.select-options.fit-options { width: max-content; scrollbar-gutter: stable; }
+.select-options.fit-options [role="option"] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-options [role="option"] > svg { flex: none; color: var(--accent); }
-.select-options [aria-selected="true"] { font-weight: 630; }
+.select-options:not(.fit-options) [aria-selected="true"] { font-weight: 630; }
+.select-options.fit-options [aria-selected="false"] > svg { visibility: hidden; }
 .select-options .pointed, .select-options [role="option"]:hover { background: var(--hover); }
 .select-group-label { padding: 6px 7px 3px; color: var(--muted); font-size: 11px; }
 .log-toolbar .select-field { min-width: 108px; }
