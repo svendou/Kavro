@@ -166,6 +166,7 @@ pub async fn open_local_terminal(
                     if events
                         .send(TerminalEvent::Output {
                             bytes: buffer[..count].to_vec(),
+                            tracked: false,
                         })
                         .is_err()
                     {

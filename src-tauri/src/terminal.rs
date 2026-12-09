@@ -1,12 +1,54 @@
 use russh::ChannelMsg;
-use std::sync::Arc;
+use std::{
+    sync::{atomic::{AtomicUsize, Ordering}, Arc},
+    time::Duration,
+};
 use tauri::ipc::Channel;
-use tokio::{io::AsyncWriteExt, sync::mpsc as async_mpsc};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{mpsc as async_mpsc, Notify},
+    time::Instant,
+};
 
 use crate::{
     ssh::{docker_id, Remote},
     Reply, Session, TerminalEvent, Workspace, EXIT_GRACE, EXIT_INTERRUPT_DELAY,
 };
+
+const OUTPUT_BATCH_INTERVAL: Duration = Duration::from_millis(12);
+const OUTPUT_BATCH_BYTES: usize = 48 * 1024;
+const OUTPUT_IN_FLIGHT_BYTES: usize = 512 * 1024;
+const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Default)]
+pub struct OutputFlow {
+    pending: AtomicUsize,
+    changed: Notify,
+}
+
+impl OutputFlow {
+    pub fn acknowledge(&self, bytes: usize) {
+        let mut pending = self.pending.load(Ordering::Relaxed);
+        while let Err(actual) = self.pending.compare_exchange_weak(
+            pending,
+            pending.saturating_sub(bytes),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            pending = actual;
+        }
+        self.changed.notify_one();
+    }
+
+    fn ready(&self) -> bool {
+        self.pending.load(Ordering::Relaxed) < OUTPUT_IN_FLIGHT_BYTES
+    }
+
+    fn send(&self, events: &Channel<TerminalEvent>, bytes: Vec<u8>) -> bool {
+        self.pending.fetch_add(bytes.len(), Ordering::Relaxed);
+        events.send(TerminalEvent::Output { bytes, tracked: true }).is_ok()
+    }
+}
 
 pub enum Input {
     Write(String),
@@ -39,6 +81,7 @@ async fn wait_for_ssh_reply(
                 events
                     .send(TerminalEvent::Output {
                         bytes: data.to_vec(),
+                        tracked: false,
                     })
                     .map_err(|error| error.to_string())?;
             }
@@ -143,7 +186,7 @@ pub async fn open_ssh(
         wait_for_ssh_reply(&mut channel, &events, "目标主机拒绝启动 SSH Shell").await?;
         Ok::<_, String>(channel)
     };
-    let mut channel = tokio::time::timeout(std::time::Duration::from_secs(15), connect)
+    let channel = tokio::time::timeout(Duration::from_secs(15), connect)
         .await
         .map_err(|_| "SSH 终端启动超时".to_owned())??;
 
@@ -161,6 +204,7 @@ pub async fn open_ssh(
         .collect();
     let (tx, mut rx) = async_mpsc::channel(128);
     let (shutdown, mut closing) = tokio::sync::watch::channel(false);
+    let output_flow = Arc::new(OutputFlow::default());
     {
         let mut sessions = state.0.lock().unwrap();
         if !sessions.accepts_terminals(window) {
@@ -176,6 +220,7 @@ pub async fn open_ssh(
                 input: tx,
                 remote,
                 shutdown,
+                output_flow: output_flow.clone(),
             },
         );
     }
@@ -199,15 +244,15 @@ pub async fn open_ssh(
                 None
             }
         };
+        let (mut reader, writer) = channel.split();
         let mut normal = false;
-        let mut receive = |message| match message {
+        let mut output = Vec::new();
+        let mut last_flush = Instant::now() - OUTPUT_BATCH_INTERVAL;
+        let mut blocked_since = None;
+        let mut slow_renderer = false;
+        let mut collect = |message, output: &mut Vec<u8>| match message {
             Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                if events
-                    .send(TerminalEvent::Output { bytes: data.to_vec() })
-                    .is_err()
-                {
-                    return false;
-                }
+                output.extend_from_slice(&data);
                 if let Some(sender) = &logger {
                     if let Err(error) = sender.try_send(data.to_vec()) {
                         if matches!(error, async_mpsc::error::TrySendError::Full(_)) {
@@ -225,44 +270,70 @@ pub async fn open_ssh(
                 true
             }
             None | Some(ChannelMsg::Close) => false,
-            _ => true,
+            _ => true
         };
-        let graceful = tokio::select! {
-            biased;
-            request = closing.changed() => request.is_ok(),
-            _ = async {
-                loop {
-                    tokio::select! {
-                        item = rx.recv() => match item {
-                            Some(Input::Write(data)) => {
-                                if channel.data_bytes(data.into_bytes()).await.is_err() { break; }
-                            }
-                            Some(Input::Resize(cols, rows)) => {
-                                if channel.window_change(cols.max(1).into(), rows.max(1).into(), 0, 0).await.is_err() { break; }
-                            }
-                            None => break,
-                        },
-                        message = channel.wait() => if !receive(message) { break; }
+        let graceful = loop {
+            if output_flow.ready() {
+                blocked_since = None;
+            } else if blocked_since.is_none() {
+                blocked_since = Some(Instant::now());
+            }
+            let deadline = last_flush + OUTPUT_BATCH_INTERVAL;
+            if !output.is_empty() && output_flow.ready()
+                && (output.len() >= OUTPUT_BATCH_BYTES || Instant::now() >= deadline)
+            {
+                if !output_flow.send(&events, std::mem::take(&mut output)) { break false; }
+                last_flush = Instant::now();
+                continue;
+            }
+            tokio::select! {
+                biased;
+                request = closing.changed() => break request.is_ok(),
+                item = rx.recv() => match item {
+                    Some(Input::Write(data)) => {
+                        if writer.data_bytes(data.into_bytes()).await.is_err() { break false; }
                     }
+                    Some(Input::Resize(cols, rows)) => {
+                        if writer.window_change(cols.max(1).into(), rows.max(1).into(), 0, 0).await.is_err() { break false; }
+                    }
+                    None => break false,
+                },
+                _ = output_flow.changed.notified(), if blocked_since.is_some() => {},
+                _ = tokio::time::sleep_until(blocked_since.unwrap_or_else(Instant::now) + OUTPUT_STALL_TIMEOUT),
+                    if blocked_since.is_some() =>
+                {
+                    slow_renderer = true;
+                    break false;
                 }
-            } => false,
+                _ = tokio::time::sleep_until(deadline), if !output.is_empty() && output_flow.ready() => {},
+                message = reader.wait(), if output_flow.ready() => {
+                    if !collect(message, &mut output) { break false; }
+                }
+            }
         };
         if graceful {
             let _ = tokio::time::timeout(EXIT_GRACE - EXIT_INTERRUPT_DELAY, async {
                 // Cancel the current line before typing exit so its text cannot be appended to a draft command.
-                if channel.data_bytes(&b"\x03"[..]).await.is_err() {
-                    return;
-                }
+                if writer.data_bytes(&b"\x03"[..]).await.is_err() { return; }
                 tokio::time::sleep(EXIT_INTERRUPT_DELAY).await;
-                if channel.data_bytes(&b"exit\r"[..]).await.is_err() {
-                    return;
+                if writer.data_bytes(&b"exit\r"[..]).await.is_err() { return; }
+                while collect(reader.wait().await, &mut output) {
+                    if !output.is_empty() && output_flow.ready()
+                        && !output_flow.send(&events, std::mem::take(&mut output)) { break; }
+                    if output.len() >= OUTPUT_IN_FLIGHT_BYTES { break; }
                 }
-                while receive(channel.wait().await) {}
-            })
-            .await;
+            }).await;
+        }
+        if !output.is_empty() {
+            let _ = output_flow.send(&events, output);
+        }
+        if slow_renderer {
+            let _ = events.send(TerminalEvent::Warning {
+                message: "终端输出处理超时，会话已断开".into(),
+            });
         }
         drop(logger);
-        let _ = tokio::time::timeout(EXIT_INTERRUPT_DELAY, channel.close()).await;
+        let _ = tokio::time::timeout(EXIT_INTERRUPT_DELAY, writer.close()).await;
         let _ = events.send(TerminalEvent::Exit { normal });
     });
     Ok(())

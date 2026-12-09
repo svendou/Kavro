@@ -189,7 +189,7 @@ export const shortcuts = [
 
 export type MouseAction = "none" | "menu" | "copy" | "paste";
 export const terminalDefaults = {
-  copyOnSelect: true, autoReconnect: false, enhanced: true, history: true, webgl: true,
+  copyOnSelect: true, autoReconnect: false, enhanced: true, history: true, webgl: false, localEcho: false,
   bell: false, ctrlV: false, smartCopy: false, plainLogs: true, cursorBlink: true, cursorStyle: "bar" as "bar" | "block" | "underline", scrollback: 5000, preserveClear: false,
   logEnabled: false, logDirectory: "",
   middleClick: (isLinux ? "paste" : "none") as MouseAction, rightClick: "paste" as MouseAction,

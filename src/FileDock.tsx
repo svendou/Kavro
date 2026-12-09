@@ -572,6 +572,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   const [moving, setMoving] = useState(false);
   const editRequest = useRef(0);
   const [changing, setChanging] = useState(false);
+  const [deleteProgress, setDeleteProgress] = useState<{ deleted: number; processed: number }>();
   const [actionError, setActionError] = useState("");
   const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entries: Entry[] }>();
   const [conflict, setConflict] = useState<{ name: string; directory: string; upload: boolean; resolve: (overwrite: boolean) => void }>();
@@ -592,9 +593,10 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     if (transferBusy.current || !targets.length) return;
     transferBusy.current = true;
     cancelled.current = false;
-    let completed = 0;
+    let attempted = false;
     let transferredFiles = 0;
     let currentFiles = 0;
+    let progressTimer: number | undefined;
     let skipped = 0;
     let total = 0;
     setResult(undefined);
@@ -621,23 +623,39 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
           const token = id();
           setJob({ token, name: target.name });
           const progress = new Channel<Progress>();
+          let latest: Progress | undefined;
           progress.onmessage = (value) => {
-            currentFiles = value.completedFiles;
-            setJob((current) => current?.token === token ? { ...current, progress: value } : current);
+            currentFiles = Math.max(currentFiles, value.completedFiles);
+            latest = value;
+            if (progressTimer !== undefined) return;
+            progressTimer = window.setTimeout(() => {
+              progressTimer = undefined;
+              setJob((current) => current?.token === token && latest ? { ...current, progress: latest } : current);
+            }, 150);
           };
           const args = { ...target, id: target.session, overwrite, progress, token };
-          if (!file) return request<number>("transfer_file", args);
-          const staged = await request<string>("start_dropped_file", { name: target.name });
           try {
-            for (let offset = 0; offset < file.size; offset += 262144) {
-              if (cancelled.current) throw new Error("传输已取消");
-              const chunk = new Uint8Array(await file.slice(offset, offset + 262144).arrayBuffer());
-              await request("append_dropped_file", { token: staged, chunk: Array.from(chunk) });
+            if (!file) {
+              attempted = true;
+              return await request<number>("transfer_file", args);
             }
-            if (cancelled.current) throw new Error("传输已取消");
-            return await request<number>("transfer_file", { ...args, staged });
+            const staged = await request<string>("start_dropped_file", { name: target.name });
+            try {
+              for (let offset = 0; offset < file.size; offset += 262144) {
+                if (cancelled.current) throw new Error("传输已取消");
+                const chunk = new Uint8Array(await file.slice(offset, offset + 262144).arrayBuffer());
+                await request("append_dropped_file", { token: staged, chunk: Array.from(chunk) });
+              }
+              if (cancelled.current) throw new Error("传输已取消");
+              attempted = true;
+              return await request<number>("transfer_file", { ...args, staged });
+            } finally {
+              await request("discard_dropped_file", { token: staged }).catch(() => undefined);
+            }
           } finally {
-            await request("discard_dropped_file", { token: staged }).catch(() => undefined);
+            progress.onmessage = () => undefined;
+            window.clearTimeout(progressTimer);
+            progressTimer = undefined;
           }
         }
         let fileCount: number;
@@ -654,7 +672,6 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
         }
         transferredFiles += fileCount;
         total += fileCount - fileCounts[index];
-        completed++;
         setBatch({ completed: transferredFiles, total });
         setJob(undefined);
       }
@@ -665,7 +682,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       const partial = transferredFiles + currentFiles;
       setResult({ text: (partial ? "已传 " + partial + " / " + Math.max(total, partial) + " 个文件 · " : "") + message(error), error: true });
     } finally {
-      if (completed || currentFiles) (upload ? remote : local).refresh();
+      if (attempted) (upload ? remote : local).refresh();
       transferBusy.current = false;
       setJob(undefined);
       setBatch(undefined);
@@ -786,47 +803,53 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     if (!manage || changing) return;
     const next = String(new FormData(event.currentTarget).get("name") ?? "");
     const entry = manage.entries[0];
-    const changes = manage.action === "delete"
-      ? manage.entries.map((item) => ({ action: "delete", name: item.name, recursive: item.dir }))
-      : [{ action: manage.action, name: entry?.name ?? next, next }];
     if (manage.action === "rename" && entry?.name === next) { setManage(undefined); return; }
     setChanging(true);
+    setDeleteProgress(undefined);
     setActionError("");
+    const target = { id: manage.session, directory: manage.directory };
+    const directory = manage.session ? remote : local;
     try {
-      const failed: Entry[] = [];
-      const errors: string[] = [];
-      for (const [index, change] of changes.entries()) {
-        try {
-          await request("change_file", { id: manage.session, directory: manage.directory, change });
-        } catch (error) {
-          if (manage.action !== "delete") throw error;
-          failed.push(manage.entries[index]);
-          errors.push(change.name + " · " + message(error));
+      if (manage.action === "delete") {
+        const progress = new Channel<{ deleted: number; processed: number }>();
+        progress.onmessage = setDeleteProgress;
+        const failures = await request<(string | null)[]>("delete_files", {
+          ...target, progress, items: manage.entries.map(({ name, dir }) => ({ name, recursive: dir })),
+        }).finally(() => { progress.onmessage = () => undefined; });
+        directory.refresh();
+        const failed = manage.entries.filter((_, index) => failures[index]);
+        if (failed.length) {
+          const details = manage.entries.flatMap(({ name }, index) => failures[index] ? [name + " · " + failures[index]] : []);
+          setManage({ ...manage, entries: failed });
+          setActionError(details.join("\n"));
+          return;
         }
-      }
-      (manage.session ? remote : local).refresh();
-      if (failed.length) {
-        setManage({ ...manage, entries: failed });
-        setActionError(errors.join("\n"));
-        return;
+        setResult({ text: "已删除 " + manage.entries.length + " 项" });
+      } else {
+        await request("change_file", { ...target, change: { action: manage.action, name: entry?.name ?? next, next } });
+        directory.refresh();
+        setResult({ text: "文件操作已完成" });
       }
       setManage(undefined);
-      setResult({ text: manage.action === "delete" ? "已删除 " + changes.length + " 项" : "文件操作已完成" });
     } catch (error) {
       setActionError(message(error));
     } finally {
       setChanging(false);
+      setDeleteProgress(undefined);
     }
   }
   const progress = job?.progress;
-  const progressValue = progress?.total ? Math.min(100, progress.copied / progress.total * 100) : 0;
+  const filesTransferred = (batch?.completed ?? 0) + (progress?.completedFiles ?? 0);
+  const batchTotal = batch ? Math.max(batch.total, filesTransferred) : 0;
+  const progressValue = batchTotal > 1
+    ? Math.floor(100 * filesTransferred / batchTotal)
+    : progress?.total ? Math.min(99, Math.floor(100 * progress.copied / progress.total)) : 0;
+  const fileCount = batch ? "已传 " + filesTransferred + " / " + batchTotal + " 个文件" : undefined;
   const operationBusy = Boolean(job || conflict || picking || moving || changing || permission);
   const remoteLocked = operationBusy || !session || !remote.data || remote.pending;
   const localLocked = remoteLocked || !local.data || local.pending || local.data.path === "此电脑";
   clipboardTarget.current = mode !== "collapsed" && !remoteLocked && session && remote.data
     ? { session, remoteDir: remote.data.path } : undefined;
-  const filesTransferred = (batch?.completed ?? 0) + (progress?.completedFiles ?? 0);
-  const fileCount = batch ? "已传 " + filesTransferred + " / " + Math.max(batch.total, filesTransferred) + " 个文件" : undefined;
   return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
     {mode === "collapsed" && <header className="panel-header">
       <button className="file-restore" title="展开文件面板" onClick={() => setMode("split")}>
@@ -882,6 +905,10 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
           {manage.action === "delete"
             ? <p>确定要删除所选择的 {manage.entries.length} 个项目吗？</p>
             : <label className="file-name-input">名称<input name="name" defaultValue={manage.entries[0]?.name} required autoFocus /></label>}
+          {changing && deleteProgress && <p role="status" className="muted">
+            已删除 {deleteProgress.deleted} / {manage.entries.length} 项
+            {deleteProgress.processed > deleteProgress.deleted && " · 失败 " + (deleteProgress.processed - deleteProgress.deleted) + " 项"}
+          </p>}
           {actionError && <p className="inline-error" role="alert">{actionError}</p>}
         </div>
         <footer className="dialog-actions">

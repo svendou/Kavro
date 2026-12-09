@@ -466,6 +466,7 @@ progress::-moz-progress-bar { background: var(--brand); }
   .disk-capacity dd { margin: 0; }
 }
 .terminal-prediction { position: absolute; z-index: 2; color: var(--terminal-fg, var(--muted)); opacity: .6; pointer-events: none; white-space: pre; overflow: hidden; }
+.terminal-local-echo { opacity: .72; }
 .inspector-tools { display: flex; flex: 1; flex-direction: column; container-type: inline-size; }
 .inspector-tools .docker-toolbar { flex: none; flex-wrap: nowrap; gap: 4px; padding-inline: 8px; }
 .inspector-tools .docker-toolbar > button { gap: 4px; padding-inline: 5px; white-space: nowrap; }

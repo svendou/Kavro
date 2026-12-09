@@ -2671,11 +2671,12 @@ dependencies = [
 
 [[package]]
 name = "kavro"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "arboard",
  "chrono",
  "encoding_rs",
+ "futures-util",
  "keyring",
  "portable-pty",
  "reqwest",
@@ -2697,6 +2698,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "tokio-util",
  "uuid",
  "zip",
 ]

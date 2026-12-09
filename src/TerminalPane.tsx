@@ -12,7 +12,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { FileCode2, LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request } from "./data";
-import type { Auth, Connection, Host, OpenResult, Pane, TerminalEvent } from "./data";
+import type { Auth, Connection, Host, OpenResult, Pane } from "./data";
 import { ActionMenu } from "./ui";
 import { isMac, terminalFonts, terminalTheme } from "./preferences";
 import type { Preferences } from "./preferences";
@@ -50,6 +50,8 @@ function onXtermUserInput(terminal: Terminal, listener: () => void) {
 
 type ScriptPicker = { query: string; items: ReturnType<typeof runnableShortcuts>; index: number };
 type ScriptPickerPosition = { left: number; top?: number; bottom?: number; maxHeight: number };
+
+type CursorOverlay = { text: string; left: number; top: number; rowHeight: number; maxWidth: number };
 
 type Props = {
   pane: Pane;
@@ -125,7 +127,8 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
   const [retryIn, setRetryIn] = useState(0);
   const retryAction = useRef(reconnect);
   retryAction.current = reconnect;
-  const [prediction, setPrediction] = useState<{ text: string; left: number; top: number; rowHeight: number; maxWidth: number }>();
+  const [prediction, setPrediction] = useState<CursorOverlay>();
+  const [localEcho, setLocalEcho] = useState<CursorOverlay>();
   const [fontsReady, setFontsReady] = useState(false);
   useEffect(() => {
     let active = true;
@@ -242,13 +245,24 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     let suggestion = "";
     let recovering = false;
     let predictionVisible = false;
+    let echoVisible = false;
+    let echoAllowed = false;
+    let echoTimer: ReturnType<typeof setTimeout>;
     const history: string[] = [];
     const historyKey = pane.host?.id;
     let favorites = shortcutSuggestions();
     const updateSuggestions = () => { favorites = shortcutSuggestions(); };
     for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.addEventListener(event, updateSuggestions);
     let inputCell: { x: number; y: number } | undefined;
-    const cursorLayout = terminal.onScroll(positionOverlays);
+    let overlayFrame = 0;
+    function scheduleOverlays() {
+      if (overlayFrame || (!suggestion && !predictionVisible && !echoVisible && !currentScriptPicker.current)) return;
+      overlayFrame = requestAnimationFrame(() => {
+        overlayFrame = 0;
+        positionOverlays();
+      });
+    }
+    const cursorLayout = terminal.onScroll(scheduleOverlays);
     function cursorPosition() {
       const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
       const frame = element?.parentElement?.getBoundingClientRect();
@@ -285,8 +299,48 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         ? { left, top: below, maxHeight }
         : { left, bottom: frame.height - above, maxHeight });
     }
+    function hideLocalEcho() {
+      if (echoVisible) setLocalEcho(undefined);
+      echoVisible = false;
+    }
+    function stopLocalEcho() {
+      echoAllowed = false;
+      clearTimeout(echoTimer);
+      hideLocalEcho();
+    }
+    function positionLocalEcho() {
+      if (!currentPreferences.current.terminal.localEcho || !echoAllowed || !inputCell || !command) {
+        hideLocalEcho();
+        return;
+      }
+      const buffer = terminal.buffer.active;
+      if (buffer.type !== "normal") { stopLocalEcho(); return; }
+      const row = buffer.baseY + buffer.cursorY;
+      if (row !== inputCell.y || buffer.cursorX < inputCell.x || inputCell.x + command.length >= terminal.cols) {
+        stopLocalEcho();
+        return;
+      }
+      const cursor = cursorPosition();
+      const line = buffer.getLine(row);
+      const confirmed = line?.translateToString(false, inputCell.x, buffer.cursorX);
+      if (confirmed === undefined || !command.startsWith(confirmed)) { stopLocalEcho(); return; }
+      const pending = command.slice(confirmed.length);
+      if (!cursor || !pending || line?.translateToString(true, buffer.cursorX).trim()) {
+        hideLocalEcho();
+        return;
+      }
+      echoVisible = true;
+      setLocalEcho({
+        text: pending,
+        left: cursor.left,
+        top: cursor.top,
+        rowHeight: cursor.rowHeight,
+        maxWidth: cursor.columnWidth * (terminal.cols - buffer.cursorX),
+      });
+    }
     function positionOverlays() {
       positionPrediction();
+      positionLocalEcho();
       positionScripts();
     }
     function positionPrediction() {
@@ -338,7 +392,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           }
         }
       }
-      positionOverlays();
+      scheduleOverlays();
     });
     function refreshPrediction() {
       suggestion = currentPreferences.current.suggest && command && command.length >= 2
@@ -355,10 +409,13 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       recovering = false;
       const buffer = terminal.buffer.active;
       inputCell = { x: buffer.cursorX, y: buffer.cursorY + buffer.baseY };
+      stopLocalEcho();
+      echoAllowed = !pane.local && !pane.container && buffer.type === "normal";
       refreshPrediction();
       return true;
     });
     terminal.attachCustomKeyEventHandler((event) => {
+      if (event.isComposing || event.key === "Process") stopLocalEcho();
       const picker = currentScriptPicker.current;
       if (picker && event.type === "keydown" && !event.isComposing
         && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
@@ -523,6 +580,8 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     };
     function dismissScripts() { if (currentScriptPicker.current) updateScriptPicker(); }
     terminal.textarea?.addEventListener("blur", dismissScripts);
+    terminal.textarea?.addEventListener("blur", hideLocalEcho);
+    terminal.textarea?.addEventListener("compositionstart", stopLocalEcho);
     const stdin = terminal.onData((data) => {
       const fromUser = userInput && !localInput;
       userInput = false;
@@ -549,6 +608,12 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         refreshPrediction();
       }
       if (data === "\r" || data === "\x03") recovering = false;
+      if (!fromUser || forwarded || !/^[ -~]$/.test(data)) stopLocalEcho();
+      else if (echoAllowed && currentPreferences.current.terminal.localEcho) {
+        clearTimeout(echoTimer);
+        echoTimer = setTimeout(stopLocalEcho, 1200);
+        positionLocalEcho();
+      }
       writeInput(data);
     });
     function scheduleFit() {
@@ -592,16 +657,36 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     observer.observe(element);
 
     function terminalEvents() {
-      const events = new Channel<TerminalEvent>();
+      const events = new Channel<ArrayBuffer>();
+      const decoder = new TextDecoder();
+      let acknowledged = 0;
+      let acknowledgeScheduled = false;
+      function acknowledge(bytes: number) {
+        if (!mounted) return;
+        acknowledged += bytes;
+        if (acknowledgeScheduled) return;
+        acknowledgeScheduled = true;
+        queueMicrotask(() => {
+          acknowledgeScheduled = false;
+          const bytes = acknowledged;
+          acknowledged = 0;
+          if (mounted) void request("acknowledge_terminal_output", { id: pane.id, bytes }).catch(() => undefined);
+        });
+      }
       events.onmessage = (event) => {
         if (!mounted) return;
-        if (event.type === "output") terminal.write(Uint8Array.from(event.bytes));
-        else if (event.type === "warning") notify(event.message);
-        else {
+        const frame = new Uint8Array(event);
+        const payload = frame.subarray(1);
+        if (frame[0] === 0) terminal.write(payload);
+        else if (frame[0] === 1) terminal.write(payload, () => acknowledge(payload.length));
+        else if (frame[0] === 3) notify(decoder.decode(payload));
+        else if (frame[0] === 2) terminal.write("", () => {
+          if (!mounted) return;
           ended = true;
+          stopLocalEcho();
           updateScriptPicker();
           onStatus(pane.id, false);
-          if (event.normal && !pane.local && !pane.container) {
+          if (payload[0] === 1 && !pane.local && !pane.container) {
             onExit(pane.id);
             return;
           }
@@ -610,7 +695,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           setPrediction(undefined);
           terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
           void request(closeCommand, { id: pane.id });
-        }
+        });
       };
       return events;
     }
@@ -696,6 +781,9 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       pasteInput.current = undefined;
       stdin.dispose();
       terminal.textarea?.removeEventListener("blur", dismissScripts);
+      terminal.textarea?.removeEventListener("blur", hideLocalEcho);
+      terminal.textarea?.removeEventListener("compositionstart", stopLocalEcho);
+      stopLocalEcho();
       dismissScripts();
       scriptSelection.current = undefined;
       inputOrigin?.dispose();
@@ -705,6 +793,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       keepClear.dispose();
       predictionLayout.dispose();
       cursorLayout.dispose();
+      cancelAnimationFrame(overlayFrame);
       selection.dispose();
       bell.dispose();
       webglAddon.current = undefined;
@@ -781,6 +870,9 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           if (preferences.terminal.rightClick === "menu") setContext({ x: event.clientX, y: event.clientY });
           else mouseAction(preferences.terminal.rightClick);
         }} />
+      {preferences.terminal.localEcho && localEcho && <code className="terminal-prediction terminal-local-echo" aria-hidden="true"
+        style={{ left: localEcho.left, top: localEcho.top, fontSize: preferences.size, fontFamily: terminalFonts[preferences.terminalFont],
+          height: localEcho.rowHeight, maxWidth: localEcho.maxWidth, lineHeight: localEcho.rowHeight + "px" }}>{localEcho.text}</code>}
       {prediction && <code className="terminal-prediction" title="按 Tab 或右方向键接受" aria-hidden="true"
         style={{ left: prediction.left, top: prediction.top, fontSize: preferences.size, fontFamily: terminalFonts[preferences.terminalFont], height: prediction.rowHeight, maxWidth: prediction.maxWidth, lineHeight: prediction.rowHeight + "px" }}>{prediction.text}</code>}
       <ActionMenu label="终端操作" contextOnly context={context} restoreFocus={() => term.current?.focus()} items={[

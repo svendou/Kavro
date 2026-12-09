@@ -25,6 +25,8 @@ use tauri::{
     WebviewWindowBuilder, WindowEvent,
 };
 
+use tokio_util::sync::CancellationToken;
+
 type Reply<T> = Result<T, String>;
 const EXIT_GRACE: Duration = Duration::from_secs(1);
 const EXIT_INTERRUPT_DELAY: Duration = Duration::from_millis(80);
@@ -33,6 +35,7 @@ struct Session {
     input: tokio::sync::mpsc::Sender<terminal::Input>,
     remote: Arc<ssh::Remote>,
     shutdown: tokio::sync::watch::Sender<bool>,
+    output_flow: Arc<terminal::OutputFlow>,
 }
 
 #[derive(Default)]
@@ -61,7 +64,7 @@ struct DirectoryReads(Mutex<HashMap<(String, bool), Arc<tokio::sync::Notify>>>);
 
 struct ActiveTransfer {
     window: String,
-    cancel: Arc<tokio::sync::Notify>,
+    cancel: CancellationToken,
 }
 
 struct DroppedFile {
@@ -139,7 +142,7 @@ fn cancel_transfer(token: String, window: WebviewWindow, transfers: State<'_, Tr
         .get(&token)
         .filter(|transfer| transfer.window == window.label())
     {
-        transfer.cancel.notify_one();
+        transfer.cancel.cancel();
     }
 }
 
@@ -155,12 +158,31 @@ impl Workspace {
     }
 }
 
-#[derive(Clone, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
 enum TerminalEvent {
-    Output { bytes: Vec<u8> },
+    Output { bytes: Vec<u8>, tracked: bool },
     Exit { normal: bool },
     Warning { message: String },
+}
+
+// One ordered IPC channel carries output, warnings and exit. The first byte is the frame type.
+impl tauri::ipc::IpcResponse for TerminalEvent {
+    fn body(self) -> tauri::Result<tauri::ipc::InvokeResponseBody> {
+        let packet = match self {
+            Self::Output { bytes, tracked } => {
+                let mut packet = Vec::with_capacity(bytes.len() + 1);
+                packet.push(u8::from(tracked));
+                packet.extend(bytes);
+                packet
+            }
+            Self::Exit { normal } => vec![2, u8::from(normal)],
+            Self::Warning { message } => {
+                let mut packet = vec![3];
+                packet.extend(message.into_bytes());
+                packet
+            }
+        };
+        Ok(tauri::ipc::InvokeResponseBody::Raw(packet))
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -686,6 +708,13 @@ async fn terminal_resize(
 }
 
 #[tauri::command]
+fn acknowledge_terminal_output(id: String, bytes: usize, window: WebviewWindow, state: State<'_, Workspace>) {
+    if let Some(session) = state.0.lock().unwrap().entries.get(&id).filter(|entry| entry.window == window.label()) {
+        session.output_flow.acknowledge(bytes);
+    }
+}
+
+#[tauri::command]
 fn close_terminal(id: String, state: State<'_, Workspace>, streams: State<'_, logs::Streams>) {
     state.0.lock().unwrap().entries.remove(&id);
     streams.close_session(&id);
@@ -768,11 +797,11 @@ async fn count_transfer_files(
     transfers: State<'_, Transfers>,
 ) -> Reply<Vec<usize>> {
     let remote = id.as_deref().map(|id| state.remote(id)).transpose()?;
-    let cancel = Arc::new(tokio::sync::Notify::new());
+    let cancel = CancellationToken::new();
     register_transfer(&transfers, &token, window.label(), &cancel)?;
     let result = tokio::select! {
         biased;
-        _ = cancel.notified() => Err("传输已取消".into()),
+        _ = cancel.cancelled() => Err("传输已取消".into()),
         result = async {
             let sftp = match &remote {
                 Some(remote) => Some(remote.sftp().await?),
@@ -785,7 +814,7 @@ async fn count_transfer_files(
     result
 }
 
-fn register_transfer(transfers: &Transfers, token: &str, window: &str, cancel: &Arc<tokio::sync::Notify>) -> Reply<()> {
+fn register_transfer(transfers: &Transfers, token: &str, window: &str, cancel: &CancellationToken) -> Reply<()> {
     let mut active = transfers.0.lock().unwrap();
     if active.contains_key(token) {
         return Err("传输已在进行".into());
@@ -830,7 +859,7 @@ async fn transfer_file(
         .map(|folder| folder.path().to_string_lossy().into_owned())
         .unwrap_or(local_dir);
     let remote = state.remote(&id)?;
-    let cancel = Arc::new(tokio::sync::Notify::new());
+    let cancel = CancellationToken::new();
     register_transfer(&transfers, &token, window.label(), &cancel)?;
     let result = async {
         files::transfer(
@@ -861,6 +890,22 @@ async fn change_file(
         Some(id) => files::change(Some(state.remote(&id)?.sftp().await?), &directory, change).await,
         None => files::change(None, &directory, change).await,
     }
+}
+
+#[tauri::command]
+async fn delete_files(
+    id: Option<String>,
+    directory: String,
+    items: Vec<files::DeleteItem>,
+    progress: Channel<files::DeleteProgress>,
+    state: State<'_, Workspace>,
+) -> Reply<Vec<Option<String>>> {
+    let remote = id.as_deref().map(|id| state.remote(id)).transpose()?;
+    let sftp = match &remote {
+        Some(remote) => Some(remote.sftp().await?),
+        None => None,
+    };
+    Ok(files::delete_files(sftp, &directory, items, progress).await)
 }
 
 #[tauri::command]
@@ -1148,7 +1193,7 @@ fn main() {
                 });
                 for transfer in window.state::<Transfers>().0.lock().unwrap().values() {
                     if transfer.window == window.label() {
-                        transfer.cancel.notify_one();
+                        transfer.cancel.cancel();
                     }
                 }
                 window
@@ -1199,6 +1244,7 @@ fn main() {
             terminal_input,
             terminal_resize,
             close_terminal,
+            acknowledge_terminal_output,
             default_terminal_log_directory,
             list_files,
             transfer_file,
@@ -1209,6 +1255,7 @@ fn main() {
             append_dropped_file,
             discard_dropped_file,
             change_file,
+            delete_files,
             move_file,
             file_mode,
             change_file_mode,

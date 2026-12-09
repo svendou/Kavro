@@ -1,3 +1,4 @@
+use futures_util::{stream, StreamExt};
 use russh_sftp::{
     client::{error::Error as SftpError, SftpSession},
     protocol::{OpenFlags, SftpString, StatusCode},
@@ -6,12 +7,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use tauri::ipc::Channel;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::Reply;
+
+const FILE_CONCURRENCY: usize = 4;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,7 +45,7 @@ pub struct Progress {
 
 struct TransferProgress {
     events: Channel<Progress>,
-    completed_files: usize,
+    completed_files: AtomicUsize,
 }
 
 impl TransferProgress {
@@ -47,12 +53,12 @@ impl TransferProgress {
         let _ = self.events.send(Progress {
             copied,
             total,
-            completed_files: self.completed_files,
+            completed_files: self.completed_files.load(Ordering::Relaxed),
         });
     }
 
-    fn complete_file(&mut self) {
-        self.completed_files += 1;
+    fn complete_file(&self) {
+        self.completed_files.fetch_add(1, Ordering::Relaxed);
         self.send(0, 0);
     }
 }
@@ -305,6 +311,14 @@ fn remote_delete_error(action: &str, path: &SftpString, error: SftpError) -> Str
     format!("无法{action}「{path}」 · {detail}")
 }
 
+async fn remove_remote_file(sftp: &SftpSession, path: SftpString) -> Reply<()> {
+    match sftp.remove_file(path.clone()).await {
+        Ok(()) => Ok(()),
+        Err(error) if missing(&error) => Ok(()),
+        Err(error) => Err(remote_delete_error("删除文件", &path, error)),
+    }
+}
+
 async fn delete_remote(sftp: &SftpSession, path: SftpString, recursive: bool) -> Reply<()> {
     enum Pending {
         Inspect(SftpString),
@@ -331,11 +345,7 @@ async fn delete_remote(sftp: &SftpSession, path: SftpString, recursive: bool) ->
             Err(error) => return Err(remote_delete_error("读取属性", &path, error)),
         };
         if !metadata.is_dir() {
-            if let Err(error) = sftp.remove_file(path.clone()).await {
-                if !missing(&error) {
-                    return Err(remote_delete_error("删除文件", &path, error));
-                }
-            }
+            remove_remote_file(sftp, path).await?;
             continue;
         }
 
@@ -353,6 +363,7 @@ async fn delete_remote(sftp: &SftpSession, path: SftpString, recursive: bool) ->
             Err(error) => return Err(remote_delete_error("读取目录", &path, error)),
         };
         pending.push(Pending::RemoveDirectory(path.clone()));
+        let mut files = Vec::new();
         for entry in entries {
             let name = entry.file_name();
             // Validate POSIX components without converting the server's filenames to UTF-8.
@@ -361,7 +372,24 @@ async fn delete_remote(sftp: &SftpSession, path: SftpString, recursive: bool) ->
             {
                 return Err(format!("目录「{path}」包含无效的文件名"));
             }
-            pending.push(Pending::Inspect(entry.path()));
+            let metadata = entry.metadata();
+            if metadata.is_regular() || metadata.is_symlink() {
+                files.push(entry.path());
+            } else {
+                pending.push(Pending::Inspect(entry.path()));
+            }
+        }
+        let mut deletions = stream::iter(files)
+            .map(|path| remove_remote_file(sftp, path))
+            .buffer_unordered(FILE_CONCURRENCY);
+        let mut failure = None;
+        while let Some(result) = deletions.next().await {
+            if let Err(error) = result {
+                failure.get_or_insert(error);
+            }
+        }
+        if let Some(error) = failure {
+            return Err(error);
         }
     }
     Ok(())
@@ -465,6 +493,51 @@ pub async fn change(sftp: Option<&SftpSession>, directory: &str, change: Change)
         }
         .map_err(|error| error.to_string())
     }
+}
+
+#[derive(Deserialize)]
+pub struct DeleteItem {
+    name: String,
+    recursive: bool,
+}
+
+#[derive(Serialize)]
+pub struct DeleteProgress {
+    processed: usize,
+    deleted: usize,
+}
+
+pub async fn delete_files(
+    sftp: Option<&SftpSession>,
+    directory: &str,
+    items: Vec<DeleteItem>,
+    events: Channel<DeleteProgress>,
+) -> Vec<Option<String>> {
+    let mut errors = vec![None; items.len()];
+    let mut deletions = stream::iter(items.into_iter().enumerate())
+        .map(|(index, item)| async move {
+            let result = change(sftp, directory, Change::Delete {
+                name: item.name,
+                recursive: item.recursive,
+            }).await;
+            (index, result)
+        })
+        .buffer_unordered(FILE_CONCURRENCY);
+    let mut processed = 0;
+    let mut deleted = 0;
+    let mut reported = Instant::now();
+    while let Some((index, result)) = deletions.next().await {
+        processed += 1;
+        match result {
+            Ok(()) => deleted += 1,
+            Err(error) => errors[index] = Some(error),
+        }
+        if processed == errors.len() || reported.elapsed() >= Duration::from_millis(150) {
+            let _ = events.send(DeleteProgress { processed, deleted });
+            reported = Instant::now();
+        }
+    }
+    errors
 }
 
 pub async fn move_file(
@@ -1032,9 +1105,9 @@ pub async fn transfer(
     upload: bool,
     overwrite: bool,
     progress: Channel<Progress>,
-    cancel: &tokio::sync::Notify,
+    cancel: &CancellationToken,
 ) -> Reply<usize> {
-    let mut progress = TransferProgress { events: progress, completed_files: 0 };
+    let progress = TransferProgress { events: progress, completed_files: AtomicUsize::new(0) };
     let remote_source = (!upload).then_some(sftp);
     let source_dir = if upload { local_dir } else { remote_dir };
     if !transfer_source_is_directory(remote_source, source_dir, name).await? {
@@ -1043,34 +1116,13 @@ pub async fn transfer(
         )
         .await?;
         progress.complete_file();
-        return Ok(progress.completed_files);
+        return Ok(progress.completed_files.load(Ordering::Relaxed));
     }
 
-    let mut queue = vec![(
-        local_dir.to_owned(),
-        remote_dir.to_owned(),
-        name.to_owned(),
-        true,
-        0,
-    )];
-    while let Some((local, remote, name, directory, depth)) = queue.pop() {
+    let mut queue = vec![(local_dir.to_owned(), remote_dir.to_owned(), name.to_owned(), 0)];
+    while let Some((local, remote, name, depth)) = queue.pop() {
         if depth > MAX_TRANSFER_DEPTH {
             return Err("文件夹层级超过 64 层".into());
-        }
-        if !directory {
-            transfer_regular(
-                sftp,
-                &local,
-                &remote,
-                &name,
-                upload,
-                false,
-                &progress,
-                cancel,
-            )
-            .await?;
-            progress.complete_file();
-            continue;
         }
         let next_local = local_path(&local)
             .join(&name)
@@ -1079,7 +1131,7 @@ pub async fn transfer(
         let next_remote = remote_path(&remote, &name)?;
         let entries = tokio::select! {
             biased;
-            _ = cancel.notified() => return Err("传输已取消".into()),
+            _ = cancel.cancelled() => return Err("传输已取消".into()),
             result = async {
                 let source = if upload { &local } else { &remote };
                 let entries = transfer_source_directory(remote_source, source, &name).await?;
@@ -1087,17 +1139,39 @@ pub async fn transfer(
                 Ok::<_, String>(entries.entries)
             } => result?
         };
-        queue.extend(entries.into_iter().rev().map(|entry| {
-            (
-                next_local.clone(),
-                next_remote.clone(),
-                entry.name,
-                entry.dir,
-                depth + 1,
-            )
+        if depth == MAX_TRANSFER_DEPTH && !entries.is_empty() {
+            return Err("文件夹层级超过 64 层".into());
+        }
+        let (directories, regular): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| entry.dir);
+        queue.extend(directories.into_iter().rev().map(|entry| {
+            (next_local.clone(), next_remote.clone(), entry.name, depth + 1)
         }));
+
+        let file_cancel = cancel.child_token();
+        let local = next_local.as_str();
+        let remote = next_remote.as_str();
+        let progress = &progress;
+        let transfer_cancel = &file_cancel;
+        let mut files = stream::iter(regular)
+            .map(|entry| async move {
+                transfer_regular(sftp, local, remote, &entry.name, upload, false, progress, transfer_cancel).await
+            })
+            .buffer_unordered(FILE_CONCURRENCY);
+        let mut failure = None;
+        while let Some(result) = files.next().await {
+            match result {
+                Ok(()) => progress.complete_file(),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    file_cancel.cancel();
+                }
+            }
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
     }
-    Ok(progress.completed_files)
+    Ok(progress.completed_files.load(Ordering::Relaxed))
 }
 
 async fn copy_cancellable(
@@ -1105,11 +1179,11 @@ async fn copy_cancellable(
     writer: &mut (impl AsyncWrite + Unpin),
     total: u64,
     progress: &TransferProgress,
-    cancel: &tokio::sync::Notify,
+    cancel: &CancellationToken,
 ) -> Reply<()> {
     tokio::select! {
         biased;
-        _ = cancel.notified() => Err("传输已取消".into()),
+        _ = cancel.cancelled() => Err("传输已取消".into()),
         result = copy(reader, writer, total, progress) => result.map_err(|error| error.to_string()),
     }
 }
@@ -1122,8 +1196,11 @@ async fn transfer_regular(
     upload: bool,
     overwrite: bool,
     progress: &TransferProgress,
-    cancel: &tokio::sync::Notify,
+    cancel: &CancellationToken,
 ) -> Reply<()> {
+    if cancel.is_cancelled() {
+        return Err("传输已取消".into());
+    }
     let remote = remote_path(remote_dir, name)?;
     let local = local_path(local_dir).join(name);
     if upload {
@@ -1153,6 +1230,9 @@ async fn transfer_regular(
         .await?;
         let result = async {
             copy_cancellable(&mut source, &mut target, metadata.len(), progress, cancel).await?;
+            if cancel.is_cancelled() {
+                return Err("传输已取消".into());
+            }
             if overwrite {
                 replace_remote(sftp, &temp, &remote).await
             } else {
@@ -1209,6 +1289,9 @@ async fn transfer_regular(
             .await
             .map_err(|error| error.to_string())?;
         copy_cancellable(&mut source, &mut target, metadata.len(), progress, cancel).await?;
+        if cancel.is_cancelled() {
+            return Err("传输已取消".into());
+        }
         drop(target);
         let persisted = if overwrite {
             temp.persist(&local)
