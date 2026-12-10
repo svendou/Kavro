@@ -3,7 +3,7 @@ use std::{
     fs,
     io::Write,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,25 @@ use crate::Reply;
 type Settings = BTreeMap<String, Value>;
 
 #[derive(Default)]
-pub struct Config(Mutex<Option<PathBuf>>);
+pub struct Config {
+    selected_path: Mutex<Option<PathBuf>>,
+    editors: Mutex<BTreeSet<String>>,
+}
+
+impl Config {
+    pub fn finish_editing(&self, window: &str) {
+        self.editors.lock().unwrap().remove(window);
+    }
+}
+
+#[tauri::command]
+pub fn config_editing(window: tauri::Window, state: tauri::State<'_, Config>, editing: bool) {
+    if editing {
+        state.editors.lock().unwrap().insert(window.label().to_owned());
+    } else {
+        state.finish_editing(window.label());
+    }
+}
 
 fn user_file(app: &AppHandle) -> Reply<PathBuf> {
     app.path()
@@ -84,36 +102,46 @@ fn writable_install_config() -> Option<PathBuf> {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigFields {
+    snapshot_keys: Vec<String>,
+    snapshot_prefixes: Vec<String>,
+    local_keys: Vec<String>,
+    local_prefixes: Vec<String>,
+}
+
+fn config_fields() -> &'static ConfigFields {
+    static FIELDS: OnceLock<ConfigFields> = OnceLock::new();
+    FIELDS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../src/configFields.json"))
+            .expect("embedded config field registry is valid")
+    })
+}
+
 fn synced_key(key: &str) -> bool {
-    matches!(
-        key,
-        "kavro-hosts" | "kavro-layout" | "kavro-docker-launch" | "kavro-preferences"
-    ) || [
-        "kavro-host:",
-        "kavro-group:",
-        "kavro-command:",
-        "kavro-command-folder:",
-    ]
-    .iter()
-    .any(|prefix| key.starts_with(prefix))
+    let fields = config_fields();
+    fields.snapshot_keys.iter().any(|name| name == key)
+        || fields.snapshot_prefixes.iter().any(|prefix| key.starts_with(prefix))
 }
 
 fn allowed_key(key: &str) -> bool {
-    synced_key(key)
-        || matches!(
-            key,
-            "kavro-sync-target"
-                | "kavro-sync-schedule"
-                | "kavro-sync-checkpoint"
-                | "kavro-window-bounds"
-                | "kavro-ssh-window-bounds"
-        )
+    let fields = config_fields();
+    synced_key(key) || fields.local_keys.iter().any(|name| name == key)
+        || fields.local_prefixes.iter().any(|prefix| key.starts_with(prefix))
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ConfigRevision {
     path: PathBuf,
     values: Settings,
+    legacy_sync_target: Option<String>,
+    sync_checkpoints: Settings,
+}
+
+fn legacy_sync_target(values: &Settings) -> Option<&str> {
+    values.get("kavro-sync-target").and_then(Value::as_str)
 }
 
 fn synced_values(values: &Settings) -> Settings {
@@ -146,30 +174,46 @@ fn profile_ids(values: &Settings) -> BTreeSet<&str> {
 
 #[tauri::command]
 pub fn read_config_revision(state: tauri::State<'_, Config>) -> Reply<ConfigRevision> {
-    let selected = state.0.lock().unwrap();
+    let selected = state.selected_path.lock().unwrap();
     let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
     let values = read(path)?.ok_or("配置文件尚未初始化")?;
     Ok(ConfigRevision {
         path: path.clone(),
         values: synced_values(&values),
+        legacy_sync_target: legacy_sync_target(&values).map(str::to_owned),
+        sync_checkpoints: values.into_iter().filter(|(key, _)| {
+            key == "kavro-sync-checkpoint" || key.starts_with("kavro-sync-checkpoint:")
+        }).collect(),
     })
 }
 
 #[tauri::command]
-pub fn restore_config(
+pub async fn restore_config(
     app: AppHandle,
     state: tauri::State<'_, Config>,
     snapshot: Settings,
     expected: ConfigRevision,
-) -> Reply<()> {
+    automatic: bool,
+    account: Option<crate::github::SavedGitHub>,
+) -> Reply<bool> {
     if snapshot.keys().any(|key| !synced_key(key)) {
         return Err("同步文件含有无效字段".into());
     }
+    let _account = match account.as_ref() {
+        Some(expected) => Some(crate::github::lock_saved_account(expected).await?),
+        None => None,
+    };
     let removed_hosts = {
-        let selected = state.0.lock().unwrap();
+        let editors = state.editors.lock().unwrap();
+        if automatic && !editors.is_empty() {
+            return Ok(false);
+        }
+        let selected = state.selected_path.lock().unwrap();
         let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
         let mut values = read(path)?.ok_or("配置文件尚未初始化")?;
-        if *path != expected.path || synced_values(&values) != expected.values {
+        if *path != expected.path || synced_values(&values) != expected.values
+            || legacy_sync_target(&values) != expected.legacy_sync_target.as_deref()
+        {
             return Err("本机配置已变化，请重新预览后恢复".into());
         }
         let removed: Vec<_> = profile_ids(&values)
@@ -185,7 +229,7 @@ pub fn restore_config(
     if !removed_hosts.is_empty() {
         let _ = app.emit("kavro-hosts-removed", removed_hosts);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn read(path: &std::path::Path) -> Reply<Option<Settings>> {
@@ -228,7 +272,7 @@ pub fn load_config(
     state: tauri::State<'_, Config>,
     mut legacy: Settings,
 ) -> Reply<Settings> {
-    let mut selected = state.0.lock().unwrap();
+    let mut selected = state.selected_path.lock().unwrap();
     let fallback = user_file(&app)?;
     let path = selected
         .clone()
@@ -257,6 +301,8 @@ pub fn patch_config(
     state: tauri::State<'_, Config>,
     changes: Settings,
     deleted: Vec<String>,
+    expected_path: Option<PathBuf>,
+    expected_values: Option<Settings>,
 ) -> Reply<()> {
     let removed_hosts: Vec<_> = changes
         .iter()
@@ -269,9 +315,17 @@ pub fn patch_config(
         })
         .collect();
     {
-        let selected = state.0.lock().unwrap();
+        let selected = state.selected_path.lock().unwrap();
         let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
+        if expected_path.as_ref().is_some_and(|expected| expected != path) {
+            return Err("本机配置目录已变化，请重试".into());
+        }
         let mut values = read(path)?.ok_or("配置文件尚未初始化")?;
+        if expected_values.as_ref().is_some_and(|expected| expected.iter().any(|(key, value)| {
+            values.get(key).unwrap_or(&Value::Null) != value
+        })) {
+            return Err("这项配置已在其他窗口更新或同步，请重新打开后再修改".into());
+        }
         values.extend(changes.into_iter().filter(|(key, _)| allowed_key(key)));
         for key in deleted {
             if allowed_key(&key) {
@@ -299,7 +353,7 @@ fn load_config_location(fallback: &std::path::Path) -> Reply<Option<PathBuf>> {
 #[tauri::command]
 pub fn config_path(state: tauri::State<'_, Config>) -> Reply<String> {
     state
-        .0
+        .selected_path
         .lock()
         .unwrap()
         .as_ref()
@@ -331,7 +385,7 @@ pub async fn choose_config_location(
             .join("config.json")
     };
     let source = state
-        .0
+        .selected_path
         .lock()
         .unwrap()
         .clone()
@@ -367,7 +421,7 @@ pub async fn choose_config_location(
             _ => return Ok(None),
         }
     }
-    let mut selected = state.0.lock().unwrap();
+    let mut selected = state.selected_path.lock().unwrap();
     if selected.as_ref() != Some(&source) || read(&target)? != existing {
         return Err("配置目录已变化，请重新选择".into());
     }
@@ -395,7 +449,7 @@ pub async fn choose_config_location(
 pub fn reveal_config(app: AppHandle, state: tauri::State<'_, Config>) -> Reply<()> {
     use tauri_plugin_opener::OpenerExt;
     let path = state
-        .0
+        .selected_path
         .lock()
         .unwrap()
         .clone()

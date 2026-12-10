@@ -9,6 +9,8 @@
         "label": "main",
         "title": "Kavro",
         "dragDropEnabled": true,
+        "browserAcceleratorKeys": false,
+        "generalAutofillEnabled": false,
         "width": 1440,
         "height": 860,
         "minWidth": 820,

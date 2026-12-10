@@ -48,6 +48,14 @@ export const message = (error: unknown) => error instanceof Error ? error.messag
 export const request = invoke;
 export const hasDesktop = "__TAURI_INTERNALS__" in window;
 
+export const isWindows = /Windows/i.test(navigator.userAgent);
+
+// Wry reports native pixels on Windows and view coordinates on GTK and AppKit.
+export function nativeDropPoint({ x, y }: { x: number; y: number }) {
+  const scale = isWindows ? window.devicePixelRatio : 1;
+  return { x: x / scale, y: y / scale };
+}
+
 export const hostPrefix = "kavro-host:";
 export const hostDragType = "application/x-kavro-profile";
 export const assetFolderDragType = "application/x-kavro-asset-folder";

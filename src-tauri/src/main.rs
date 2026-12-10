@@ -406,8 +406,6 @@ async fn open_host_window(
         .decorations(!cfg!(target_os = "windows"));
     #[cfg(target_os = "windows")]
     let builder = builder.shadow(false);
-    #[cfg(not(target_os = "windows"))]
-    let builder = builder.disable_drag_drop_handler();
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -957,6 +955,7 @@ async fn transfer_file(
     let result = async {
         files::transfer(
             remote.sftp().await?,
+            &remote.host_fingerprint,
             &local_dir,
             &remote_dir,
             &name,
@@ -1101,8 +1100,10 @@ async fn save_remote_text(
     text: String,
     state: State<'_, Workspace>,
 ) -> Reply<()> {
+    let remote = state.remote(&id)?;
     files::save_remote_text(
-        state.remote(&id)?.sftp().await?,
+        remote.sftp().await?,
+        &remote.host_fingerprint,
         &directory,
         &name,
         &previous,
@@ -1269,6 +1270,7 @@ fn main() {
                 }
             }
             if matches!(event, WindowEvent::Destroyed) {
+                window.state::<settings::Config>().finish_editing(window.label());
                 let state = window.state::<Workspace>();
                 let mut sessions = state.0.lock().unwrap();
                 sessions.windows.remove(window.label());
@@ -1309,6 +1311,7 @@ fn main() {
             settings::choose_config_location,
             settings::read_config_revision,
             settings::restore_config,
+            settings::config_editing,
             settings::local_backup,
             github::github_read,
             github::github_saved_token,

@@ -1,23 +1,25 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import { Github, HardDrive, Import, Lock } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { message, request } from "./data";
 import { PasswordVisibility } from "./PasswordInput";
-import { portableSnapshot, readConfigRevision, replaceSnapshot, updateConfig } from "./settings";
+import { portableSnapshot, readConfigRevision, replaceSnapshot } from "./settings";
 import type { ConfigRevision } from "./settings";
 import { decryptSnapshot, encryptSnapshot } from "./syncCrypto";
-import { beginCloudOperation, readSyncTarget, recordSyncedSnapshot, syncConnectionChanged, syncIntervals, syncTargetKey } from "./automaticSync";
-import type { AutomaticSync, RemoteBackup } from "./automaticSync";
+import { beginCloudOperation, readSyncTarget, recordSyncedSnapshot, syncConnectionChanged, syncIntervals } from "./automaticSync";
+import type { AutomaticSync, RemoteBackup, SavedGitHub } from "./automaticSync";
 import { SelectField } from "./ui";
 
 type SyncRepository = { login: string; repository: string };
 type DeviceCode = { device_code: string; user_code: string; interval: number; expires_in: number };
-type RequestState = {
-  direction: "upload" | "download" | "local"; before: ConfigRevision;
-  snapshot: Record<string, unknown>; remote?: Record<string, unknown>; sha?: string; branch?: string;
-};
+type BackupPreview = { before: ConfigRevision; snapshot: Record<string, unknown> };
+type RequestState = BackupPreview & ({ direction: "local"; remote?: never } | {
+  direction: "upload" | "download"; remote?: Record<string, unknown>; sha?: string; branch: string;
+  repository: string; account: SavedGitHub;
+});
 function snapshotStats(snapshot: Record<string, unknown>) {
   const legacy = snapshot["kavro-hosts"];
   const hosts = new Set(Array.isArray(legacy) ? legacy.flatMap((host) => typeof host?.id === "string" ? [host.id] : []) : []);
@@ -36,8 +38,7 @@ function snapshotCounts(snapshot: Record<string, unknown>) {
 }
 const minimumPassphraseLength = 12;
 const devicePage = "https://github.com/login/device";
-let sessionToken = "";
-let sessionLogin = "";
+
 
 function SecretField({ label, value, placeholder, disabled, change, compact, inputRef }: {
   label: string; value: string; placeholder: string; disabled: boolean; change: (value: string) => void; compact?: boolean; inputRef?: Ref<HTMLInputElement>;
@@ -67,20 +68,34 @@ function SyncCard({ title, description, icon, action, children }: {
 }
 
 export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string; openImport: () => void; automaticSync: AutomaticSync }) {
-  const [repository, setRepository] = useState(readSyncTarget);
-  const [token, setToken] = useState(sessionToken);
-  const [saved, setSaved] = useState(false);
+  const [repository, setRepository] = useState("");
+  const [token, setToken] = useState("");
+  const [tokenNeedsSetup, setTokenNeedsSetup] = useState(false);
+  const explicitRepository = useRef(false);
+  const [savedAccount, setSavedAccount] = useState<SavedGitHub | null>(null);
   const touched = useRef(false);
   useEffect(() => {
     let mounted = true;
-    void request<string | null>("github_saved_token").then((value) => {
-      if (!mounted || !value) return;
-      setSaved(true);
-      if (!touched.current && !sessionToken) { sessionToken = value; setToken(value); }
-    }).catch(() => undefined);
-    return () => { mounted = false; };
+    let revision = 0;
+    function refreshAccount() {
+      const expected = ++revision;
+      void request<SavedGitHub | null>("github_saved_token").then((value) => {
+        if (!mounted || touched.current || explicitRepository.current || expected !== revision) return;
+        setSavedAccount(value);
+        setToken(value?.token ?? "");
+        setRepository(value ? value.repository ?? readSyncTarget() : "");
+        setPrepared((preview) => preview?.direction === "local" ? preview : undefined);
+        setLoginName("");
+      }).catch(() => undefined);
+    }
+    const listener = listen(syncConnectionChanged, refreshAccount);
+    refreshAccount();
+    return () => {
+      mounted = false;
+      void listener.then((unlisten) => unlisten());
+    };
   }, []);
-  const [loginName, setLoginName] = useState(sessionLogin);
+  const [loginName, setLoginName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [recovery, setRecovery] = useState<"download" | "local">();
@@ -111,8 +126,6 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
 
   function setAccess(value: string) {
     touched.current = true;
-    sessionToken = value;
-    sessionLogin = "";
     setLoginName("");
     setToken(value);
     setPrepared(undefined);
@@ -125,25 +138,23 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
   }
   async function setupRepository(access: string, existing = repository.trim()) {
     if (inFlight.current) return;
+    const finish = beginCloudOperation();
+    if (!finish) { report("自动同步进行中，请稍后重试"); return; }
     inFlight.current = true;
     setBusy(true);
     report("正在准备私有同步仓库…");
     try {
       const target = await request<SyncRepository>("github_sync_repository", { token: access, existing: existing || null, proxy });
-      sessionLogin = target.login;
+      const account = await request<SavedGitHub>("github_saved_token", { save: access, repository: target.repository });
       setLoginName(target.login);
       setRepository(target.repository);
-      updateConfig({ [syncTargetKey]: target.repository });
-      try {
-        await request("github_saved_token", { save: access });
-        setSaved(true);
-        window.dispatchEvent(new Event(syncConnectionChanged));
-        report("私有仓库已连接。点击「上传」可在私有仓库保存加密备份。");
-      } catch (error) {
-        report("已连接 GitHub · " + message(error), true);
-      }
-    } catch (error) { setAccess(""); report(message(error), true); }
-    finally { setBusy(false); inFlight.current = false; }
+      explicitRepository.current = false;
+      touched.current = false;
+      setTokenNeedsSetup(false);
+      setSavedAccount(account);
+      report("私有仓库已连接。点击「上传」可在私有仓库保存加密备份。");
+    } catch (error) { report(message(error), true); }
+    finally { setBusy(false); inFlight.current = false; finish(); }
   }
 
   async function login() {
@@ -159,16 +170,28 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
   }
 
   async function signOut() {
+    if (inFlight.current || !savedAccount) return;
+    const finish = beginCloudOperation();
+    if (!finish) { report("自动同步进行中，请稍后重试"); return; }
+    inFlight.current = true;
+    setBusy(true);
     try {
-      await request("github_saved_token", { save: "" });
-      setSaved(false);
+      await request("github_saved_token", { save: "", expected: savedAccount });
+      setSavedAccount(null);
+      setDevice(undefined);
+      setAccess("");
+      setRepository("");
+      setTokenNeedsSetup(false);
+      explicitRepository.current = false;
+      touched.current = false;
+      report("已断开 GitHub");
     } catch (error) {
-      if (saved) { report(message(error), true); return; }
+      report(message(error), true);
+    } finally {
+      setBusy(false);
+      inFlight.current = false;
+      finish();
     }
-    setDevice(undefined);
-    setAccess("");
-    window.dispatchEvent(new Event(syncConnectionChanged));
-    report("已断开 GitHub");
   }
 
   useEffect(() => {
@@ -187,9 +210,11 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
         });
         if (!active) return;
         if (result.access_token) {
+          setTokenNeedsSetup(true);
+          if (!explicitRepository.current) setRepository("");
           setAccess(result.access_token);
           setDevice(undefined);
-          await setupRepository(result.access_token, repository.trim());
+          await setupRepository(result.access_token, explicitRepository.current ? repository.trim() : "");
           return;
         }
         if (result.error === "slow_down") seconds += 5;
@@ -208,6 +233,14 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
     return () => { active = false; clearTimeout(timer); };
   }, [device, proxy]);
 
+  async function verifySavedAccount() {
+    const saved = await request<SavedGitHub | null>("github_saved_token");
+    if (!saved || saved.token !== savedAccount?.token || saved.repository !== savedAccount.repository) {
+      throw new Error("GitHub 连接已变化，请重新打开同步设置。");
+    }
+    return saved;
+  }
+
   async function prepare(direction: "upload" | "download", unlock = false) {
     if ((!confirmed && !unlock) || inFlight.current || !repository.trim() || !token.trim()) return;
     const finish = beginCloudOperation();
@@ -218,16 +251,16 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
     setOverwriteEmpty(false);
     report("正在读取同步状态…");
     try {
-      const endpoint = { repository: repository.trim(), token: token.trim(), proxy };
+      const account = await verifySavedAccount();
+      const before = await readConfigRevision();
+      const endpoint = { repository: repository.trim(), token: account.token, proxy };
       const { branch, snapshot: remote } = await request<RemoteBackup>("github_read", endpoint);
       const remoteData = remote ? await decryptSnapshot(remote.content, password) : undefined;
       if (direction === "download" && !remoteData) throw new Error("该仓库还没有 Kavro 加密备份。请在原设备点击「上传」，或选择存有备份的仓库。");
-      updateConfig({ [syncTargetKey]: endpoint.repository });
-      const before = await readConfigRevision();
       if (unlock) await confirmPassphrase();
       setPrepared({
         direction, before, snapshot: direction === "download" ? remoteData! : portableSnapshot(before.values),
-        remote: remoteData, sha: remote?.sha, branch,
+        remote: remoteData, sha: remote?.sha, branch, account, repository: endpoint.repository,
       });
       report("");
     } catch (error) {
@@ -268,17 +301,22 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
     setBusy(true);
     try {
       if (prepared.direction !== "upload") {
-        await replaceSnapshot(prepared.snapshot, prepared.before, prepared.direction === "local");
-        if (prepared.direction === "download" && prepared.branch) {
-          await recordSyncedSnapshot(prepared.before.path, repository, prepared.branch, prepared.snapshot);
+        const options = prepared.direction === "local" ? { local: true } : { account: prepared.account };
+        await replaceSnapshot(prepared.snapshot, prepared.before, options);
+        if (prepared.direction === "download") {
+          await recordSyncedSnapshot(prepared.before, prepared.repository, prepared.branch, prepared.snapshot);
         }
         report("已恢复到本机", false, prepared.direction === "local");
       } else {
         const current = await readConfigRevision();
-        if (JSON.stringify(current) !== JSON.stringify(prepared.before)) throw new Error("本机配置已变化，请重新预览后上传");
+        if (current.path !== prepared.before.path || current.legacySyncTarget !== prepared.before.legacySyncTarget
+          || JSON.stringify(current.values) !== JSON.stringify(prepared.before.values)) {
+          throw new Error("本机配置已变化，请重新预览后上传");
+        }
         const content = await encryptSnapshot(prepared.snapshot, password);
-        await request("github_write", { repository: repository.trim(), token: token.trim(), content, sha: prepared.sha, branch: prepared.branch, proxy });
-        if (prepared.branch) await recordSyncedSnapshot(prepared.before.path, repository, prepared.branch, prepared.snapshot);
+        await request("github_write", { repository: prepared.repository, account: prepared.account,
+          content, sha: prepared.sha, branch: prepared.branch, proxy });
+        await recordSyncedSnapshot(prepared.before, prepared.repository, prepared.branch, prepared.snapshot);
         report("已上传并校验云端备份");
       }
     } catch (error) { report(message(error), true, prepared.direction === "local"); }
@@ -305,7 +343,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
     finally { setBusy(false); inFlight.current = false; }
   }
 
-  const connected = Boolean(repository.trim() && token.trim());
+  const connected = !tokenNeedsSetup && Boolean(savedAccount && repository.trim());
   const enabled = connected && confirmed;
   const replacesHostsWithEmpty = prepared?.direction === "upload" && prepared.remote
     && snapshotStats(prepared.remote).hosts > 0 && snapshotStats(prepared.snapshot).hosts === 0;
@@ -401,20 +439,27 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
         <details className="sync-advanced sync-card-body">
           <summary>使用现有仓库或令牌</summary>
           <div className="sync-form">
-            <label>私有仓库<input value={repository} onChange={(event) => { setRepository(event.target.value); setPrepared(undefined); }}
+            <label>私有仓库<input value={repository} onChange={(event) => {
+              explicitRepository.current = true;
+              setRepository(event.target.value);
+              setPrepared(undefined);
+            }}
               placeholder="owner/repository" disabled={busy} /></label>
             <button type="button" className="pill" disabled={busy} onClick={() => setMethod(method === "token" ? "device" : "token")}>
               {method === "token" ? "收起仓库令牌" : "使用仓库令牌"}
             </button>
             {method === "token" && <>
               <SecretField key="token" label="仓库令牌" value={token} disabled={busy}
-                placeholder="需要 Contents 读写权限" change={setAccess} />
+                placeholder="需要 Contents 读写权限" change={(value) => {
+                  if (!tokenNeedsSetup && !explicitRepository.current) setRepository("");
+                  setTokenNeedsSetup(true);
+                  setAccess(value);
+                }} />
               <div className="sync-method">
                 <button type="button" className="pill" disabled={busy || !token.trim()} onClick={() => {
-                  void request("github_saved_token", { save: token.trim() }).then(() => { setSaved(true); report("令牌已存入系统凭据库"); })
-                    .catch((error) => report(message(error), true));
+                  void setupRepository(token.trim());
                 }}>记住令牌</button>
-                {saved && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>清除令牌</button>}
+                {savedAccount && <button type="button" className="pill" disabled={busy} onClick={() => void signOut()}>清除令牌</button>}
               </div>
             </>}
           </div>

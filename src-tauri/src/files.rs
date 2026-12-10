@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex, Weak, atomic::{AtomicUsize, Ordering}},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use tauri::ipc::Channel;
@@ -728,6 +729,32 @@ pub async fn change_file_mode(
 
 const MAX_EDIT_BYTES: usize = 1024 * 1024;
 const COLLISION: &str = "KAVRO_TARGET_EXISTS";
+const DIRECTORY_COLLISION: &str = "KAVRO_DIRECTORY_EXISTS";
+type RemoteCommitLocks = HashMap<(String, String), Weak<tokio::sync::Mutex<()>>>;
+static REMOTE_COMMITS: LazyLock<Mutex<RemoteCommitLocks>> = LazyLock::new(Mutex::default);
+
+async fn lock_remote_commit(
+    sftp: &SftpSession,
+    fingerprint: &str,
+    dir: &str,
+    name: &str,
+) -> Reply<tokio::sync::OwnedMutexGuard<()>> {
+    let canonical_dir = sftp.canonicalize(dir).await.map_err(|error| error.to_string())?;
+    let path = remote_path(&canonical_dir.to_string(), name)?;
+    let key = (fingerprint.to_owned(), path);
+    let gate = {
+        let mut pending = REMOTE_COMMITS.lock().unwrap();
+        pending.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(gate) = pending.get(&key).and_then(Weak::upgrade) {
+            gate
+        } else {
+            let gate = Arc::new(tokio::sync::Mutex::new(()));
+            pending.insert(key, Arc::downgrade(&gate));
+            gate
+        }
+    };
+    Ok(gate.lock_owned().await)
+}
 
 async fn read_text(sftp: &SftpSession, path: &str) -> Reply<String> {
     let metadata = remote_metadata(sftp, path).await?.ok_or("远端文件已移除")?;
@@ -988,6 +1015,7 @@ async fn replace_remote(sftp: &SftpSession, staged: &str, destination: &str) -> 
 
 pub async fn save_remote_text(
     sftp: &SftpSession,
+    fingerprint: &str,
     directory: &str,
     name: &str,
     previous: &str,
@@ -1006,6 +1034,8 @@ pub async fn save_remote_text(
             .await
             .map_err(|error| error.to_string())?;
         file.shutdown().await.map_err(|error| error.to_string())?;
+        // Shared with uploads to the same file across app windows and SSH sessions.
+        let _commit = lock_remote_commit(sftp, fingerprint, directory, name).await?;
         if read_text(sftp, &path).await? != previous {
             return Err("远端文件已修改，请重新打开后再保存。".into());
         }
@@ -1097,8 +1127,37 @@ pub async fn count_transfer_files(
     Ok(counts)
 }
 
+async fn prepare_transfer_directory(
+    sftp: Option<&SftpSession>,
+    directory: &str,
+    name: &str,
+    merge: bool,
+) -> Reply<()> {
+    // Try creation first so a concurrent transfer also gets a conflict.
+    let Err(create_error) = change(sftp, directory, Change::Create { name: name.to_owned() }).await
+    else {
+        return Ok(());
+    };
+    let existing = if let Some(sftp) = sftp {
+        remote_metadata(sftp, &remote_path(directory, name)?).await?.map(|metadata| metadata.is_dir())
+    } else {
+        match tokio::fs::symlink_metadata(local_path(directory).join(name)).await {
+            Ok(metadata) => Some(metadata.is_dir()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    match existing {
+        Some(true) if merge => Ok(()),
+        Some(true) => Err(DIRECTORY_COLLISION.into()),
+        Some(false) => Err(format!("目标「{name}」不是普通文件夹")),
+        None => Err(create_error),
+    }
+}
+
 pub async fn transfer(
     sftp: &SftpSession,
+    fingerprint: &str,
     local_dir: &str,
     remote_dir: &str,
     name: &str,
@@ -1112,7 +1171,7 @@ pub async fn transfer(
     let source_dir = if upload { local_dir } else { remote_dir };
     if !transfer_source_is_directory(remote_source, source_dir, name).await? {
         transfer_regular(
-            sftp, local_dir, remote_dir, name, upload, overwrite, &progress, cancel,
+            sftp, fingerprint, local_dir, remote_dir, name, upload, overwrite, &progress, cancel,
         )
         .await?;
         progress.complete_file();
@@ -1135,7 +1194,8 @@ pub async fn transfer(
             result = async {
                 let source = if upload { &local } else { &remote };
                 let entries = transfer_source_directory(remote_source, source, &name).await?;
-                change(upload.then_some(sftp), if upload { &remote } else { &local }, Change::Create { name }).await?;
+                let target = if upload { &remote } else { &local };
+                prepare_transfer_directory(upload.then_some(sftp), target, &name, overwrite).await?;
                 Ok::<_, String>(entries.entries)
             } => result?
         };
@@ -1154,7 +1214,7 @@ pub async fn transfer(
         let transfer_cancel = &file_cancel;
         let mut files = stream::iter(regular)
             .map(|entry| async move {
-                transfer_regular(sftp, local, remote, &entry.name, upload, false, progress, transfer_cancel).await
+                transfer_regular(sftp, fingerprint, local, remote, &entry.name, upload, overwrite, progress, transfer_cancel).await
             })
             .buffer_unordered(FILE_CONCURRENCY);
         let mut failure = None;
@@ -1190,6 +1250,7 @@ async fn copy_cancellable(
 
 async fn transfer_regular(
     sftp: &SftpSession,
+    fingerprint: &str,
     local_dir: &str,
     remote_dir: &str,
     name: &str,
@@ -1230,10 +1291,15 @@ async fn transfer_regular(
         .await?;
         let result = async {
             copy_cancellable(&mut source, &mut target, metadata.len(), progress, cancel).await?;
-            if cancel.is_cancelled() {
-                return Err("传输已取消".into());
-            }
+            let _commit = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err("传输已取消".into()),
+                lock = lock_remote_commit(sftp, fingerprint, remote_dir, name) => lock?,
+            };
             if overwrite {
+                if remote_metadata(sftp, &remote).await?.is_some_and(|entry| !entry.is_regular()) {
+                    return Err("远端目标不是普通文件".into());
+                }
                 replace_remote(sftp, &temp, &remote).await
             } else {
                 match sftp.rename(temp.as_str(), remote.as_str()).await {
@@ -1310,6 +1376,57 @@ async fn transfer_regular(
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn transfer_retry_requires_explicit_directory_merge() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().to_str().unwrap();
+        let name = "partial";
+        super::prepare_transfer_directory(None, directory, name, false).await.unwrap();
+        let kept = root.path().join(name).join("keep.txt");
+        tokio::fs::write(&kept, "keep").await.unwrap();
+        assert_eq!(
+            super::prepare_transfer_directory(None, directory, name, false).await.unwrap_err(),
+            super::DIRECTORY_COLLISION
+        );
+        super::prepare_transfer_directory(None, directory, name, true).await.unwrap();
+        assert_eq!(tokio::fs::read_to_string(kept).await.unwrap(), "keep");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires an installed OpenSSH sftp-server fixture"]
+    async fn concurrent_remote_editors_reject_a_stale_baseline() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        use std::process::{Command, Stdio};
+
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().to_str().unwrap();
+        let path = root.path().join("edit.txt");
+        std::fs::write(&path, "before").unwrap();
+        let (client, server) = UnixStream::pair().unwrap();
+        let mut process = Command::new("/usr/lib/openssh/sftp-server")
+            .stdin(Stdio::from(OwnedFd::from(server.try_clone().unwrap())))
+            .stdout(Stdio::from(OwnedFd::from(server)))
+            .spawn()
+            .unwrap();
+        client.set_nonblocking(true).unwrap();
+        let sftp = super::SftpSession::new(tokio::net::UnixStream::from_std(client).unwrap()).await.unwrap();
+        let (a, b) = tokio::join!(
+            super::save_remote_text(&sftp, "fixture", directory, "edit.txt", "before", "first"),
+            super::save_remote_text(&sftp, "fixture", directory, "edit.txt", "before", "second"),
+        );
+        sftp.close().await.unwrap();
+        drop(sftp);
+        let _ = process.kill();
+        let _ = process.wait();
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?}, {b:?}");
+        let saved = std::fs::read_to_string(path).unwrap();
+        assert_eq!(saved, if a.is_ok() { "first" } else { "second" });
+        assert!([a, b].iter().any(|result| result.as_ref().is_err_and(|error| error.contains("远端文件已修改"))));
+    }
+
     #[tokio::test]
     async fn create_and_move_without_replacing_local_files() {
         let folder = tempfile::tempdir().unwrap();

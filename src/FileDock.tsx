@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronUp, File, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2 } from "lucide-react";
-import { bytes, hasDesktop, id, message, request } from "./data";
+import { bytes, hasDesktop, nativeDropPoint, isWindows, id, message, request } from "./data";
 import type { Directory, Entry, Progress } from "./data";
 import { isMac } from "./preferences";
 import type { Preferences } from "./preferences";
@@ -14,7 +14,7 @@ import { FilePermissions } from "./FilePermissions";
 
 const loadEditor = () => import("./FileEditor");
 const FileEditor = lazy(() => loadEditor().then(({ FileEditor }) => ({ default: FileEditor })));
-const windowsDrop = hasDesktop && /Windows/i.test(navigator.userAgent);
+
 type LocalFile = { name: string; localDir: string };
 type DroppedEntry = { name: string; file: File } | LocalFile;
 type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean; file?: File };
@@ -107,7 +107,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
   columns: string[];
   hiddenFiles: boolean;
   openFile: "edit" | "download";
-  dropFiles?: (files: DroppedEntry[]) => void;
+  dropFiles?: (files: DroppedEntry[], destination: string) => void;
   pasteFiles?: () => void;
   browse?: () => void;
 }) {
@@ -127,8 +127,16 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
   const dropList = useRef<HTMLDivElement>(null);
   const dropHandler = useRef(dropFiles);
   dropHandler.current = dropFiles;
+
+  function dropDirectory(x: number, y: number) {
+    const list = dropList.current;
+    const item = document.elementFromPoint(x, y);
+    if (!list || !item || !list.contains(item) || document.querySelector("dialog[open]")) return;
+    const folder = item.closest<HTMLElement>(".file-row[data-file-directory]");
+    return folder?.dataset.fileDirectory || list.dataset.fileDirectory;
+  }
   useEffect(() => {
-    if (!windowsDrop || !remote) return;
+    if (!hasDesktop || !remote) return;
     let current = true;
     const listener = getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (!current) return;
@@ -136,18 +144,16 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
         setDropHover(false);
         return;
       }
-      const bounds = dropList.current?.getBoundingClientRect();
-      const { x, y } = payload.position.toLogical(window.devicePixelRatio);
-      const over = Boolean(bounds && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom
-        && dropHandler.current && !document.querySelector("dialog[open]"));
-      setDropHover(over && payload.type !== "drop");
-      if (payload.type !== "drop" || !over) return;
+      const { x, y } = nativeDropPoint(payload.position);
+      const destination = dropHandler.current && dropDirectory(x, y);
+      setDropHover(Boolean(destination) && payload.type !== "drop");
+      if (payload.type !== "drop" || !destination) return;
       const entries = payload.paths.flatMap((path) => {
-        const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+        const index = isWindows ? Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) : path.lastIndexOf("/");
         return index >= 0 && index < path.length - 1
           ? [{ name: path.slice(index + 1), localDir: path.slice(0, index + 1) }] : [];
       });
-      dropHandler.current?.(entries);
+      dropHandler.current?.(entries, destination);
     });
     return () => {
       current = false;
@@ -482,7 +488,10 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       if (!event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
       setDropHover(false);
-      if (!windowsDrop && dropFiles) dropFiles(Array.from(event.dataTransfer.files, (file) => ({ name: file.name, file })));
+      if (!hasDesktop && dropFiles) {
+        const destination = dropDirectory(event.clientX, event.clientY);
+        if (destination) dropFiles(Array.from(event.dataTransfer.files, (file) => ({ name: file.name, file })), destination);
+      }
     }} onContextMenu={(event) => {
       event.preventDefault();
       if (dir.data && !dir.pending) setContext({ name: "", x: event.clientX, y: event.clientY });
@@ -542,7 +551,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
           ...(remote && !entry.dir ? [{ label: "在线编辑", action: () => manage("edit", [entry]) }] : []),
           { label: remote ? "下载" : "上传", disabled: busy, action: () => transfer(groupFor(entry)) },
           { label: "重命名", action: () => manage("rename", [entry]) },
-          ...(remote || !windowsDrop ? [{ label: "权限", action: () => manage("permissions", [entry]) }] : []),
+          ...(remote || !isWindows ? [{ label: "权限", action: () => manage("permissions", [entry]) }] : []),
           { label: "删除", danger: true, action: () => manage("delete", groupFor(entry)) },
         ]} />
       </div>)}
@@ -575,7 +584,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   const [deleteProgress, setDeleteProgress] = useState<{ deleted: number; processed: number }>();
   const [actionError, setActionError] = useState("");
   const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entries: Entry[] }>();
-  const [conflict, setConflict] = useState<{ name: string; directory: string; upload: boolean; resolve: (overwrite: boolean) => void }>();
+  const [conflict, setConflict] = useState<{ name: string; directory: string; upload: boolean; folder: boolean; resolve: (overwrite: boolean) => void }>();
   const [job, setJob] = useState<{ token: string; name: string; progress?: Progress }>();
   const [batch, setBatch] = useState<{ completed: number; total: number }>();
   const readingClipboard = useRef(false);
@@ -662,10 +671,12 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
         try {
           fileCount = await send(false);
         } catch (error) {
-          if (message(error) !== "KAVRO_TARGET_EXISTS") throw error;
+          const failure = message(error);
+          const folder = failure === "KAVRO_DIRECTORY_EXISTS";
+          if (!folder && failure !== "KAVRO_TARGET_EXISTS") throw error;
           setJob(undefined);
           const overwrite = await new Promise<boolean>((resolve) => setConflict({
-            name: target.name, directory: target.upload ? target.remoteDir : target.localDir, upload: target.upload, resolve,
+            name: target.name, directory: target.upload ? target.remoteDir : target.localDir, upload: target.upload, folder, resolve,
           }));
           if (!overwrite) { skipped += fileCounts[index]; continue; }
           fileCount = await send(true);
@@ -692,9 +703,8 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     conflict?.resolve(overwrite);
     setConflict(undefined);
   }
-  function uploadDropped(items: DroppedEntry[]) {
-    const remoteDir = remote.data?.path;
-    if (!session || !remoteDir || remote.pending) return;
+  function uploadDropped(items: DroppedEntry[], remoteDir: string) {
+    if (!session || !remote.data || remote.pending) return;
     void operate(items.map((item) => ({
       ...item, session, remoteDir, localDir: "localDir" in item ? item.localDir : "", upload: true,
     })));
@@ -883,14 +893,14 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
           <button type="button" className="pill" onClick={() => { cancelled.current = true; void request("cancel_transfer", { token: job.token }); }}>取消传输</button></>}
       </footer>
     </>}
-    {conflict && <Modal title="确认替换" dismiss={() => finishConflict(false)}>
+    {conflict && <Modal title={conflict.folder ? "确认合并文件夹" : "确认替换"} dismiss={() => finishConflict(false)}>
       <div className="dialog-content file-conflict">
-        <p>{conflict.upload ? "远端" : "本地"}目录中已存在「{conflict.name}」。要替换现有项目吗？</p>
+        <p>{conflict.upload ? "远端" : "本地"}目录中已存在「{conflict.name}」。{conflict.folder ? "合并将覆盖目标中的同名文件，并保留其他文件。" : "要替换现有项目吗？"}</p>
         <code>{conflict.directory}</code>
       </div>
       <footer className="dialog-actions">
         <button type="button" className="pill" onClick={() => finishConflict(false)}>跳过</button>
-        <button type="button" className="pill danger" onClick={() => finishConflict(true)}>替换</button>
+        <button type="button" className="pill danger" onClick={() => finishConflict(true)}>{conflict.folder ? "合并并继续" : "替换"}</button>
       </footer>
     </Modal>}
     {permission && <FilePermissions target={permission} close={() => setPermission(undefined)} saved={() => {

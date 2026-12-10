@@ -164,7 +164,7 @@ jobs:
           mv macos/Kavro.app.tar.gz.sig "macos/Kavro_${{ matrix.mac_arch }}.app.tar.gz.sig"
       - name: Run Rust tests
         if: matrix.name == 'linux-x64'
-        run: cargo test --locked --release --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --release --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml -- --include-ignored
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}

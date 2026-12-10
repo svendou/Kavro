@@ -57,6 +57,13 @@ function orderedPanes(tab: WorkspaceTab, panes = splitLayout(tab.tree).panes) {
     panes[first.id].top - panes[second.id].top || panes[first.id].left - panes[second.id].left);
 }
 
+function sameSshHost(current: Host | undefined, saved: Host) {
+  return current?.id === saved.id && current.hostname === saved.hostname
+    && current.port === saved.port && current.username === saved.username
+    && current.fingerprint === saved.fingerprint && current.keyFile === saved.keyFile
+    && Boolean(current.agent) === Boolean(saved.agent);
+}
+
 function sshTab(host: Connection): WorkspaceTab {
   const { secret: _secret, remember: _remember, previousFingerprint: _previous, ...profile } = host;
   const key = id();
@@ -493,8 +500,17 @@ function App() {
   const [removingHost, setRemovingHost] = useState(false);
   const [removalError, setRemovalError] = useState("");
   const [moveDialog, setMoveDialog] = useState<{ host: Host; group: string }>();
-  const automaticSync = useAutomaticSync(desktopWindow?.label === "main", preferences.networkProxy,
-    hostDialog !== undefined || Boolean(folderDialog || folderRemoval || removal || moveDialog || importOpen));
+  const [shortcutEditors, setShortcutEditors] = useState(0);
+  const editingShortcutConfig = useCallback((editing: boolean) => {
+    setShortcutEditors((count) => count + (editing ? 1 : -1));
+  }, []);
+  const editingConfig = shortcutEditors > 0 || hostDialog !== undefined
+    || Boolean(folderDialog || folderRemoval || removal || moveDialog || importOpen);
+  useLayoutEffect(() => {
+    if (!desktopWindow) return;
+    void request("config_editing", { editing: editingConfig }).catch(() => undefined);
+  }, [editingConfig]);
+  const automaticSync = useAutomaticSync(desktopWindow?.label === "main", preferences.networkProxy, editingConfig);
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [help, setHelp] = useState(false);
@@ -636,17 +652,18 @@ function App() {
     enqueue({ kind: "credential", host, reason, paneId, finish });
   }), [enqueue]);
 
-  const saveTrust = useCallback((before: Host, fingerprint?: string) => {
+  const saveTrust = useCallback((before: Host, fingerprint?: string, paneId?: string) => {
     if (!fingerprint || before.fingerprint === fingerprint) return;
     const current = readHosts().find((host) => host.id === before.id);
-    if (current && current.hostname === before.hostname && current.port === before.port && current.fingerprint === before.fingerprint) {
+    if (current && sameSshHost(current, before)) {
       writeHost(current.id, { ...current, fingerprint });
       setHosts(readHosts());
     }
+    if (!paneId) return;
     setTabs((tabs) => tabs.map((tab) => {
       const host = tab.host;
-      return host?.id === before.id && host.hostname === before.hostname && host.port === before.port
-        && host.fingerprint === before.fingerprint ? { ...tab, host: { ...host, fingerprint } } : tab;
+      return tab.panes.some((pane) => pane.id === paneId) && sameSshHost(host, before) && host
+        ? { ...tab, host: { ...host, fingerprint } } : tab;
     }));
   }, []);
 
@@ -886,12 +903,12 @@ function App() {
   function reconnect(entry: WorkspaceTab, host = hosts.find((item) => item.id === entry.host?.id) ?? entry.host,
     paneId = entry.focusedPaneId, automatic = false) {
     if (!host || entry.container || restoringSession.current.has(entry.id)) return;
-    const source = entry.panes.find((pane) => online[pane.id] && pane.id !== paneId);
+    const sameEndpoint = sameSshHost(entry.host, host);
+    const source = sameEndpoint ? entry.panes.find((pane) => online[pane.id] && pane.id !== paneId) : undefined;
     const targeted = entry.panes.find((pane) => pane.id === paneId);
     if (!targeted) return;
     const reopening = source ? [targeted] : entry.panes;
     const replacements = new Map(reopening.map((pane) => [pane.id, id()]));
-    const sameEndpoint = entry.host?.hostname === host.hostname && entry.host.port === host.port && entry.host.username === host.username;
     setBroadcastIds((current) => {
       if (!current.some((key) => replacements.has(key))) return current;
       const next = sameEndpoint
@@ -905,7 +922,7 @@ function App() {
     const panes = entry.panes.map((pane): Pane => {
       const next = replacements.get(pane.id);
       if (!next) return pane;
-      if (source) return { id: next, source: source.id };
+      // Open through the credential-aware entry point even if a sibling is online.
       if (pane.id === paneId) return { id: next, host };
       return { id: next, source: fresh, waitingForSource: true };
     });
@@ -921,9 +938,8 @@ function App() {
 
   function pickHost(host: Host) {
     const candidates = tabs.filter((entry) => entry.host?.id === host.id && !entry.container);
-    const existing = candidates.find((entry) =>
-      entry.host?.hostname === host.hostname && entry.host.port === host.port && entry.host.username === host.username &&
-      entry.host.keyFile === host.keyFile && entry.host.agent === host.agent && entry.panes.some((pane) => online[pane.id] !== false));
+    const existing = candidates.find((entry) => sameSshHost(entry.host, host)
+      && entry.panes.some((pane) => online[pane.id] !== false));
     if (existing) {
       pickTab(existing.id);
       const pane = existing.panes.find((pane) => online[pane.id]);
@@ -1250,7 +1266,7 @@ function App() {
       </nav>
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
-        {workspaceView === "commands" && <QuickCommands clickAction={preferences.shortcutClick} connected={Boolean(session)}
+        {workspaceView === "commands" && <QuickCommands editingConfig={editingShortcutConfig} clickAction={preferences.shortcutClick} connected={Boolean(session)}
           insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} collapse={() => setLeftPane("assets")}
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
@@ -1390,7 +1406,7 @@ function App() {
             <Docker session={session} host={tab?.host} compact openContainer={openContainer} showOutput={showOutput} showLogs={showLogs} notify={notify}
               compactHeader={inspectorTabs} />
           </div>}
-          {inspector !== "containers" && <QuickCommands key={inspector} collection={inspector} clickAction={preferences.shortcutClick}
+          {inspector !== "containers" && <QuickCommands editingConfig={editingShortcutConfig} key={inspector} collection={inspector} clickAction={preferences.shortcutClick}
             connected={Boolean(session)} insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} openLibrary={showCommands} header={inspectorTabs} />}
         </section>
       </Telemetry>}

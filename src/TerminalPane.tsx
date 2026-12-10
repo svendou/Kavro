@@ -87,7 +87,7 @@ type Props = {
   onExit: (id: string) => void;
   onScriptPick: (id: string, paneId: string) => void;
   trust: (host: Host, fingerprint: string, paneId: string, changed?: boolean) => Promise<boolean>;
-  saveTrust: (host: Host, fingerprint?: string) => void;
+  saveTrust: (host: Host, fingerprint?: string, paneId?: string) => void;
   askCredential: (host: Host, reason: string | null, paneId: string) => Promise<Auth | undefined>;
   onFocus: (id: string) => void;
   notify: (text: string) => void;
@@ -549,7 +549,10 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     const closeCommand = pane.local ? "close_local_terminal" : "close_terminal";
     let transmitting = false;
     let queuedInput = "";
-    let queuedEditorInput: { text: string; signal: AbortSignal; resolve: () => void; reject: (error: unknown) => void } | undefined;
+    let inputRevision = 0;
+    let mysqlPromptRevision = -1;
+    let pendingTerminalWrites = 0;
+    let queuedEditorInput: { text: string; mysqlRevision?: number; signal: AbortSignal; resolve: () => void; reject: (error: unknown) => void } | undefined;
     async function flushInput() {
       transmitting = true;
       try {
@@ -564,7 +567,8 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
           queuedEditorInput = undefined;
           if (!editorWrite.signal.aborted) {
             try {
-              const { text } = editorWrite;
+              const { text, mysqlRevision } = editorWrite;
+              if (mysqlRevision !== undefined) requireMysqlPrompt(mysqlRevision);
               const bracketed = terminal.modes.bracketedPasteMode;
               if (!bracketed && /[\n\t]/.test(text)) {
                 throw new Error("当前程序不支持整块粘贴。MySQL 可选择「SQL 脚本」，或先在远端打开 Vi 再填入。");
@@ -577,6 +581,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
               terminal.clearSelection();
               command = undefined;
               refreshPrediction();
+              inputRevision++;
               await request(inputCommand, { id: pane.id, data });
             } catch (error) {
               editorWrite.reject(error);
@@ -600,6 +605,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     }
     function writeInput(data: string) {
       if (!mounted || !opened || ended) return;
+      inputRevision++;
       queuedInput += data;
       if (!transmitting) void flushInput();
     }
@@ -621,6 +627,18 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       if (broadcast && inputOrigin && sshTerminal) forwardTerminalInput(pane.id, { kind: "paste", text });
     }
     pasteInput.current = applyPaste;
+    function hasMysqlPrompt() {
+      const buffer = terminal.buffer.active;
+      const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+      const before = line?.translateToString(false, 0, buffer.cursorX);
+      return buffer.type === "normal" && line && !line.isWrapped && before
+        && /^(?:mysql|MariaDB \[[^\]]+\])> $/i.test(before) && !line.translateToString(true, buffer.cursorX);
+    }
+    function requireMysqlPrompt(revision: number) {
+      if (pendingTerminalWrites || revision !== inputRevision || mysqlPromptRevision !== revision || !hasMysqlPrompt()) {
+        throw new Error("请先进入 MySQL 或 MariaDB，在空白提示符处使用「SQL 脚本」。");
+      }
+    }
     fillFromEditor.current = async (text, mysql, signal) => {
       function checkSession() {
         if (!mounted || !opened || ended) throw new Error("终端已断开，请重新连接后再填入。");
@@ -630,8 +648,10 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(input)) {
         throw new Error("文本中有终端控制字符，请移除后再填入。");
       }
-      if (mysql) {
+      const mysqlRevision = mysql ? inputRevision : undefined;
+      if (mysqlRevision !== undefined) {
         if (!sshTerminal) throw new Error("请在 SSH 主机的 mysql> 提示符中使用此方式。");
+        requireMysqlPrompt(mysqlRevision);
         const path = await request<string>("stage_shortcut_script", { id: pane.id, name: "statement.sql", text });
         if (signal.aborted) return;
         checkSession();
@@ -646,7 +666,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       dismissScripts();
       stopLocalEcho();
       await new Promise<void>((resolve, reject) => {
-        queuedEditorInput = { text: input, signal, resolve, reject };
+        queuedEditorInput = { text: input, mysqlRevision, signal, resolve, reject };
         if (!transmitting) void flushInput();
       });
     };
@@ -815,8 +835,15 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
             recordStartup("firstOutput", startupStarted);
           }
           const output = pasteEcho.filter(payload);
-          if (frame[0] === 0) terminal.write(output);
-          else terminal.write(output, () => acknowledge(payload.length));
+          const revision = inputRevision;
+          pendingTerminalWrites++;
+          terminal.write(output, () => {
+            pendingTerminalWrites--;
+            if (output.length && revision === inputRevision) {
+              mysqlPromptRevision = hasMysqlPrompt() ? revision : -1;
+            }
+            if (frame[0] === 1) acknowledge(payload.length);
+          });
         } else if (frame[0] === 3) notify(decoder.decode(payload));
         else if (frame[0] === 4) {
           const stage = sshStartupStages[payload[0]];
@@ -882,7 +909,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
             response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
             if (response.type === "connected") {
               if (mounted) {
-                saveTrust(pane.host, host.fingerprint);
+                saveTrust(pane.host, host.fingerprint, pane.id);
                 if (response.credentialWarning) notify(response.credentialWarning);
               }
               break;

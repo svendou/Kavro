@@ -1,10 +1,10 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, FormEvent, MouseEvent, ReactNode, SetStateAction } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ChevronDown, ChevronRight, FileCode2, FilePlus2, FolderPlus, ListPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
-import { hasDesktop, id, message, moveItem, request } from "./data";
-import { updateConfig } from "./settings";
+import { hasDesktop, nativeDropPoint, id, message, moveItem, request } from "./data";
+import { commitConfig, updateConfig } from "./settings";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
 import { commandParameters, renderCommand } from "./commandParameters";
 import { folderTree } from "./folders";
@@ -29,7 +29,8 @@ const folderPrefix = "kavro-command-folder:";
 const folderDragType = "application/x-kavro-command-folder";
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, insert, editInTerminal, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion, dark, scriptConnected, prepareScript }: {
+export function QuickCommands({ connected, editingConfig, insert, editInTerminal, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion, dark, scriptConnected, prepareScript }: {
+  editingConfig: (editing: boolean) => void;
   connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; collection?: "commands" | "scripts"; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
   create?: ShortcutCreation; onCreateHandled?: () => void;
   dark: boolean; scriptConnected: boolean; prepareScript: PrepareScript;
@@ -41,6 +42,9 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
   const [folders, setFolders] = useState(() => readItems<Folder>(folderPrefix));
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState<ShortcutDraft>();
+  const originalCommand = useRef<Command | undefined>(undefined);
+  const originalFolder = useRef<Folder | undefined>(undefined);
+  const savingConfig = useRef(false);
   const [scriptName, setScriptName] = useState("");
   const [scriptText, setScriptText] = useState("");
   const [copiedSql, setCopiedSql] = useState("");
@@ -56,6 +60,12 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
   const [editingFolder, setEditingFolder] = useState("");
   const [folderEdit, setFolderEdit] = useState<Folder>();
   const [remove, setRemove] = useState<{ command?: Command; folder?: Folder }>();
+  const modifyingConfig = Boolean(editing || folderEdit || remove);
+  useLayoutEffect(() => {
+    if (!modifyingConfig) return;
+    editingConfig(true);
+    return () => editingConfig(false);
+  }, [editingConfig, modifyingConfig]);
   const [parameters, setParameters] = useState<Command>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -80,11 +90,13 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
     setImportedName("");
     setScriptName(command?.name ?? "");
     setScriptText(normalizeScript(command?.text ?? ""));
+    originalCommand.current = command;
     setEditing(command ? { ...command, scriptType: command.autoScriptType ? "auto" : command.scriptType }
       : { id: id(), name: "", text: "", folder, scriptType, favorite: favorites });
   }
   function editFolder(folder?: Folder, parent?: string) {
     setError("");
+    originalFolder.current = folder;
     setFolderEdit(folder ?? { id: id(), name: "", parent });
   }
   useEffect(() => {
@@ -130,13 +142,13 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
   }
   const scriptEditing = Boolean(editing?.scriptType);
   useEffect(() => {
-    if (!scriptEditing || !hasDesktop || !/Windows/i.test(navigator.userAgent)) return;
+    if (!scriptEditing || !hasDesktop) return;
     let current = true;
     const listener = getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (!current) return;
       if (payload.type === "leave") { setDropHover(false); return; }
       const bounds = dropZone.current?.getBoundingClientRect();
-      const { x, y } = payload.position.toLogical(window.devicePixelRatio);
+      const { x, y } = nativeDropPoint(payload.position);
       const inside = bounds && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
       setDropHover(Boolean(inside) && payload.type !== "drop");
       if (inside && payload.type === "drop") {
@@ -181,7 +193,22 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
     announce();
   }
 
-  function saveCommand(event: FormEvent<HTMLFormElement>) {
+  async function commitDraft(changes: Record<string, unknown>, deleted: string[], expectedValues: Record<string, unknown>) {
+    if (savingConfig.current) return false;
+    savingConfig.current = true;
+    try {
+      await commitConfig(changes, deleted, { expectedValues });
+      announce();
+      return true;
+    } catch (failure) {
+      setError(message(failure));
+      return false;
+    } finally {
+      savingConfig.current = false;
+    }
+  }
+
+  async function saveCommand(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editing || importing) return;
     const data = new FormData(event.currentTarget);
@@ -199,12 +226,15 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
       setError("请使用有效的文件名和不超过 1 MiB 的脚本文本");
       return;
     }
-    store({ ...editing, name: filename, text, folder, scriptType, autoScriptType: editing.scriptType === "auto" || undefined,
-      favorite: data.has("favorite") });
+    const key = commandPrefix + editing.id;
+    const saved = await commitDraft({ [key]: { ...editing, name: filename, text, folder, scriptType,
+      autoScriptType: editing.scriptType === "auto" || undefined, favorite: data.has("favorite") } },
+    [], { [key]: originalCommand.current ?? null });
+    if (!saved) return;
     if (folder) folderExpansion?.setExpanded((value) => ({ ...value, [folder]: true }));
     setEditing(undefined);
   }
-  function saveFolder(event: FormEvent<HTMLFormElement>) {
+  async function saveFolder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!folderEdit) return;
     const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
@@ -218,8 +248,8 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
       setError("当前层级已有同名文件夹");
       return;
     }
-    updateConfig({ [folderPrefix + folderEdit.id]: { ...folderEdit, name } });
-    announce();
+    const key = folderPrefix + folderEdit.id;
+    if (!await commitDraft({ [key]: { ...folderEdit, name } }, [], { [key]: originalFolder.current ?? null })) return;
     const parent = folderEdit.parent;
     if (parent) folderExpansion?.setExpanded((current) => ({ ...current, [parent]: true }));
     setFolderEdit(undefined);
@@ -230,8 +260,11 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
     updateConfig(Object.fromEntries(changes.map((folder) => [folderPrefix + folder.id, folder])));
     announce();
   };
-  function confirmDelete() {
-    if (remove?.command) updateConfig({}, [commandPrefix + remove.command.id]);
+  async function confirmDelete() {
+    if (remove?.command) {
+      const key = commandPrefix + remove.command.id;
+      if (!await commitDraft({}, [key], { [key]: remove.command })) return;
+    }
     if (remove?.folder) {
       const removed = remove.folder;
       const tree = folderTree(readItems<Folder>(folderPrefix));
@@ -244,12 +277,17 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
         names.add(name);
         return [folderPrefix + folder.id, { ...folder, parent, name, order: undefined }];
       });
-      updateConfig({
+      const key = folderPrefix + removed.id;
+      const expected = {
+        [key]: removed,
+        ...Object.fromEntries(orphaned.map((command) => [commandPrefix + command.id, command])),
+        ...Object.fromEntries(tree.children(removed.id).map((folder) => [folderPrefix + folder.id, folder])),
+      };
+      if (!await commitDraft({
         ...Object.fromEntries(orphaned.map((command) => [commandPrefix + command.id, { ...command, folder: parent }])),
         ...Object.fromEntries(promoted),
-      }, [folderPrefix + removed.id]);
+      }, [key], expected)) return;
     }
-    announce();
     setRemove(undefined);
   }
   function open(command: Command, execute = clickAction === "execute") {
@@ -286,7 +324,7 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
         onDismiss={() => setContext((current) => current?.kind === "command" && current.id === command.id ? undefined : current)} items={[
         { label: "编辑", action: () => edit(command) },
         { label: "预览", action: () => setParameters(command) },
-        { label: "删除", danger: true, action: () => setRemove({ command }) },
+        { label: "删除", danger: true, action: () => { setError(""); setRemove({ command }); } },
       ]} />
     </div>;
   }
@@ -337,7 +375,7 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
               { label: "新建脚本", action: () => edit(undefined, folder.id, "auto") },
               { label: "新建子文件夹", action: () => editFolder(undefined, folder.id) },
               { label: "重命名文件夹", action: () => editFolder(folder) },
-              { label: "删除文件夹", danger: true, action: () => setRemove({ folder }) },
+              { label: "删除文件夹", danger: true, action: () => { setError(""); setRemove({ folder }); } },
             ]} />
           </div>
           {expanded && (children.length > 0 || subfolders.length > 0) && <div className="folder-children">
@@ -446,6 +484,7 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
                   event.preventDefault();
                   event.stopPropagation();
                   setDropHover(false);
+                  if (hasDesktop) return;
                   if (event.dataTransfer.files.length === 1) importLocalFile(event.dataTransfer.files[0]);
                   else setError("每次导入一个脚本文件");
                 }}>
@@ -475,6 +514,7 @@ export function QuickCommands({ connected, insert, editInTerminal, collection, c
       </form>
     </Modal>}
     {remove && <Modal title={remove.command ? "删除快捷指令" : "删除文件夹"} dismiss={() => setRemove(undefined)}>
+      {error && <p className="inline-error" role="alert">{error}</p>}
       <div className="dialog-content"><p>删除「{remove.command?.name ?? remove.folder?.name}」？</p>
         {remove.folder && <p className="muted">此文件夹的快捷指令和子文件夹会移到上一级。</p>}</div>
       <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setRemove(undefined)}>取消</button>

@@ -1,13 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export const syncable = (key: string) => ["kavro-hosts", "kavro-layout", "kavro-docker-launch", "kavro-preferences"].includes(key)
-  || ["kavro-host:", "kavro-group:", "kavro-command:", "kavro-command-folder:"].some((prefix) => key.startsWith(prefix));
-const allowed = (key: string) => syncable(key) || ["kavro-sync-target", "kavro-sync-schedule", "kavro-sync-checkpoint", "kavro-window-bounds", "kavro-ssh-window-bounds"].includes(key);
+import type { SavedGitHub } from "./automaticSync";
+import configFields from "./configFields.json";
+
+export const syncable = (key: string) => configFields.snapshotKeys.includes(key)
+  || configFields.snapshotPrefixes.some((prefix) => key.startsWith(prefix));
+const allowed = (key: string) => syncable(key) || configFields.localKeys.includes(key)
+  || configFields.localPrefixes.some((prefix) => key.startsWith(prefix));
 let persistent = false;
 let pending = Promise.resolve();
 let restorePatches: { changes: Record<string, unknown>; deleted: string[] }[] | undefined;
 
-export type ConfigRevision = { path: string; values: Record<string, unknown> };
+export type ConfigRevision = {
+  path: string; values: Record<string, unknown>; legacySyncTarget: string | null; syncCheckpoints: Record<string, unknown>;
+};
 
 export async function readConfigRevision(): Promise<ConfigRevision> {
   await finishConfigWrites();
@@ -45,10 +51,11 @@ export function updateConfig(changes: Record<string, unknown>, deleted: string[]
   }
 }
 
-export async function commitConfig(changes: Record<string, unknown>, deleted: string[]) {
+export async function commitConfig(changes: Record<string, unknown>, deleted: string[],
+  { expectedPath, expectedValues }: { expectedPath?: string; expectedValues?: Record<string, unknown> } = {}) {
   if ("__TAURI_INTERNALS__" in window) {
     if (!persistent) throw new Error("配置文件尚未初始化");
-    const write = pending.then(() => invoke<void>("patch_config", { changes, deleted }));
+    const write = pending.then(() => invoke<void>("patch_config", { changes, deleted, expectedPath, expectedValues }));
     pending = write.catch(() => undefined);
     await write;
   }
@@ -69,75 +76,65 @@ export function portableSnapshot(snapshot: Record<string, unknown>) {
   const portable = { ...snapshot };
   delete portable["kavro-layout"];
   const preferences = portable["kavro-preferences"];
-  if (preferences && typeof preferences === "object") {
-    const value = JSON.parse(JSON.stringify(preferences));
-    delete value.hotkeys;
-    delete value.hotkeyPlatform;
-    delete value.windowMode;
-    delete value.windowPreset;
-    delete value.windowCustomSize;
-    delete value.rememberOnResize;
-    delete value.networkProxy;
-    if (value.terminal) {
-      delete value.terminal.logDirectory;
-      delete value.terminal.logEnabled;
-      delete value.terminal.middleClick;
+  if (preferenceRecord(preferences)) {
+    const value = structuredClone(preferences);
+    for (const [section, fields] of Object.entries(configFields.devicePreferences)) {
+      const record = section ? value[section] : value;
+      if (preferenceRecord(record)) {
+        for (const field of fields) delete record[field];
+      }
     }
-    if (value.sftp) delete value.sftp.localPath;
     portable["kavro-preferences"] = value;
   }
   return portable;
 }
 
-export async function replaceSnapshot(snapshot: Record<string, unknown>, expected: ConfigRevision, local = false) {
+export async function replaceSnapshot(snapshot: Record<string, unknown>, expected: ConfigRevision,
+  { local = false, automatic = false, account }: { local?: boolean; automatic?: boolean; account?: SavedGitHub } = {}) {
   if (restorePatches) throw new Error("正在恢复配置");
   const patches: { changes: Record<string, unknown>; deleted: string[] }[] = [];
   restorePatches = patches;
   const write = pending.then(async () => {
     const portable = local ? snapshot : withDevicePreferences(snapshot, expected.values);
-    await invoke("restore_config", { snapshot: portable, expected });
+    const restored = await invoke<boolean>("restore_config", { snapshot: portable, expected, automatic, account });
+    if (!restored) return false;
     const deleted = Object.keys(localStorage).filter((key) => syncable(key) && !Object.hasOwn(portable, key));
     applyConfig(portable, deleted);
     for (const patch of patches) applyConfig(patch.changes, patch.deleted);
+    return true;
   });
-  pending = write.catch(() => undefined);
+  pending = write.then(() => undefined, () => undefined);
+  let restored: boolean;
   try {
-    await write;
+    restored = await write;
   } finally {
     restorePatches = undefined;
   }
-  window.dispatchEvent(new Event("kavro-config-restored"));
+  if (restored) window.dispatchEvent(new Event("kavro-config-restored"));
+  return restored;
+}
+
+function preferenceRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 export function withDevicePreferences(snapshot: Record<string, unknown>, previous: Record<string, unknown>) {
   const portable = portableSnapshot(snapshot);
-  type LocalPreferences = {
-    hotkeys?: unknown;
-    windowMode?: unknown;
-    windowPreset?: unknown;
-    windowCustomSize?: unknown;
-    rememberOnResize?: unknown;
-    networkProxy?: unknown;
-    hotkeyPlatform?: unknown;
-    terminal?: { logDirectory?: string; logEnabled?: boolean; middleClick?: string };
-    sftp?: { localPath?: string };
-  };
-  const active = previous["kavro-preferences"] as LocalPreferences | undefined;
-  const incoming = portable["kavro-preferences"] as LocalPreferences | undefined;
-  if (active) {
-    portable["kavro-preferences"] = {
-      ...incoming,
-      hotkeys: active.hotkeys,
-      windowMode: active.windowMode,
-      windowPreset: active.windowPreset,
-      windowCustomSize: active.windowCustomSize,
-      rememberOnResize: active.rememberOnResize,
-      networkProxy: active.networkProxy,
-      hotkeyPlatform: active.hotkeyPlatform,
-      terminal: { ...incoming?.terminal, logDirectory: active.terminal?.logDirectory,
-        logEnabled: active.terminal?.logEnabled, middleClick: active.terminal?.middleClick },
-      sftp: { ...incoming?.sftp, localPath: active.sftp?.localPath },
-    };
+  const active = previous["kavro-preferences"];
+  const incoming = portable["kavro-preferences"];
+  if (preferenceRecord(active)) {
+    const next = preferenceRecord(incoming) ? incoming : {};
+    for (const [section, fields] of Object.entries(configFields.devicePreferences)) {
+      const source = section ? active[section] : active;
+      if (!preferenceRecord(source)) continue;
+      const existing = section ? next[section] : next;
+      const target = preferenceRecord(existing) ? existing : {};
+      for (const field of fields) {
+        if (Object.hasOwn(source, field)) target[field] = source[field];
+      }
+      if (section) next[section] = target;
+    }
+    portable["kavro-preferences"] = next;
   }
   if (previous["kavro-layout"]) portable["kavro-layout"] = previous["kavro-layout"];
   return portable;

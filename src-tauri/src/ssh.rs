@@ -167,6 +167,7 @@ impl Drop for OpeningChannel {
 
 pub struct Remote {
     pub hostname: String,
+    pub host_fingerprint: String,
     pub handle: Arc<client::Handle<CheckKey>>,
     reuse: Option<(ConnectionIdentity, u64)>,
     terminal_open: Arc<tokio::sync::Semaphore>,
@@ -290,9 +291,10 @@ async fn connect_tcp(hostname: &str, port: u16) -> std::io::Result<TcpStream> {
 }
 
 impl Remote {
-    fn authenticated(hostname: &str, handle: client::Handle<CheckKey>) -> Self {
+    fn authenticated(hostname: &str, host_fingerprint: String, handle: client::Handle<CheckKey>) -> Self {
         Self {
             hostname: hostname.to_owned(),
+            host_fingerprint,
             handle: Arc::new(handle),
             reuse: None,
             terminal_open: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -365,11 +367,12 @@ impl Remote {
             }
         };
         report(StartupStage::Authenticating);
+        let host_fingerprint = host.fingerprint.ok_or("缺少经过验证的主机指纹")?;
         let identity = credentials::Identity {
             hostname: hostname.to_owned(),
             port: host.port,
             username: username.to_owned(),
-            fingerprint: Some(host.fingerprint.ok_or("缺少经过验证的主机指纹")?),
+            fingerprint: Some(host_fingerprint.clone()),
             key_file: host.key_file.filter(|path| !path.trim().is_empty()),
         };
         let supplied = host.secret.is_some();
@@ -380,7 +383,7 @@ impl Remote {
             )
             .await
             .map_err(|_| "SSH Agent 认证超时".to_owned())??;
-            return Ok(Ok((Self::authenticated(hostname, handle), None)));
+            return Ok(Ok((Self::authenticated(hostname, host_fingerprint, handle), None)));
         }
         let mut read_error = None;
         let mut migrate_credential = false;
@@ -459,7 +462,7 @@ impl Remote {
         } else {
             None
         };
-        Ok(Ok((Self::authenticated(hostname, handle), warning)))
+        Ok(Ok((Self::authenticated(hostname, host_fingerprint, handle), warning)))
     }
 
     pub async fn open_terminal_channel(

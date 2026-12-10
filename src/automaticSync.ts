@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { message, request } from "./data";
 import { commitConfig, portableSnapshot, readConfigRevision, replaceSnapshot } from "./settings";
+import type { ConfigRevision } from "./settings";
 import { decryptSnapshot, encryptSnapshot } from "./syncCrypto";
 import { applySyncKeys, fingerprintSnapshot, normalizeSnapshot, planSync } from "./syncPlan";
 import type { Fingerprints, Snapshot } from "./syncPlan";
@@ -11,6 +13,7 @@ export type AutoSyncSchedule = { pull: SyncInterval; push: SyncInterval };
 type Checkpoint = { scope: string; values: Fingerprints };
 type SyncStatus = { text: string; error?: boolean; time: number };
 type SyncTimers = { repository: string; interval: SyncInterval; uploadDue: number };
+export type SavedGitHub = { token: string; repository: string | null };
 export type RemoteBackup = { branch: string; snapshot: { sha: string; content: string } | null };
 
 export const syncTargetKey = "kavro-sync-target";
@@ -47,9 +50,14 @@ export function syncSnapshot(snapshot: Snapshot) {
   return normalizeSnapshot(portableSnapshot(snapshot));
 }
 
-export async function recordSyncedSnapshot(path: string, repository: string, branch: string, snapshot: Snapshot) {
+async function saveCheckpoint(before: ConfigRevision, key: string, values: Fingerprints, expected: unknown) {
+  await commitConfig({ [key]: values }, [], { expectedPath: before.path, expectedValues: { [key]: expected ?? null } });
+}
+
+export async function recordSyncedSnapshot(before: ConfigRevision, repository: string, branch: string, snapshot: Snapshot) {
   const values = await fingerprintSnapshot(syncSnapshot(snapshot));
-  await commitConfig({ [checkpointKey]: { scope: syncScope(path, repository, branch), values } }, []);
+  const key = checkpointKey + ":" + syncScope(before.path, repository, branch);
+  await saveCheckpoint(before, key, values, before.syncCheckpoints[key]);
 }
 
 let cloudBusy = false;
@@ -59,54 +67,56 @@ export function beginCloudOperation() {
   return () => { cloudBusy = false; };
 }
 
-async function synchronize(pull: boolean, push: boolean, proxy: string, stillEnabled: () => boolean) {
-  const repository = readSyncTarget().trim();
-  if (!repository) return;
-  const [token, password] = await Promise.all([
-    request<string | null>("github_saved_token"),
-    request<string | null>("sync_saved_passphrase"),
-  ]);
-  if (!token) return;
+async function synchronize(pull: boolean, push: boolean, proxy: string, saved: SavedGitHub,
+  repository: string, stillEnabled: () => boolean) {
+  const before = await readConfigRevision();
+  if (!saved.repository && before.legacySyncTarget?.trim() !== repository) return undefined;
+  const password = await request<string | null>("sync_saved_passphrase");
+  if (!stillEnabled()) return undefined;
   if (!password) throw new Error("自动同步需要在本机记住加密口令");
-  const endpoint = { repository, token, proxy };
+  const endpoint = { repository, token: saved.token, proxy };
   const { branch, snapshot } = await request<RemoteBackup>("github_read", endpoint);
   const remote = snapshot ? syncSnapshot(await decryptSnapshot(snapshot.content, password)) : {};
-  const before = await readConfigRevision();
+  if (!stillEnabled()) return undefined;
   const scope = syncScope(before.path, repository, branch);
-  const checkpoint = readLocal<Checkpoint>(checkpointKey);
-  const matching = checkpoint?.scope === scope ? checkpoint : undefined;
-  if (!snapshot && matching) throw new Error("云端备份文件已找不到，请检查同步仓库");
+  const scopedKey = checkpointKey + ":" + scope;
+  const legacy = before.syncCheckpoints[checkpointKey] as Checkpoint | undefined;
+  let checkpoint = before.syncCheckpoints[scopedKey] as Fingerprints | undefined;
+  const baseline = checkpoint ?? (legacy?.scope === scope ? legacy.values : undefined);
+  if (!snapshot && baseline) throw new Error("云端备份文件已找不到，请检查同步仓库");
   if (!snapshot && !push) return "仓库还没有加密备份";
   const local = syncSnapshot(before.values);
   const [localPrints, remotePrints] = await Promise.all([fingerprintSnapshot(local), fingerprintSnapshot(remote)]);
-  const { pullKeys, pushKeys, conflicts, nextBase } = planSync(localPrints, remotePrints, matching?.values ?? {}, pull, push);
-  const sameTarget = () => stillEnabled() && readSyncTarget().trim() === repository;
-  if (!sameTarget()) return;
+  const { pullKeys, pushKeys, conflicts, nextBase } = planSync(localPrints, remotePrints, baseline ?? {}, pull, push);
+  if (!stillEnabled()) return undefined;
   if (pullKeys.length) {
-    await replaceSnapshot(applySyncKeys(local, remote, pullKeys), before);
+    const restored = await replaceSnapshot(applySyncKeys(local, remote, pullKeys), before, { automatic: true, account: saved });
+    if (!restored) return undefined;
     if (pushKeys.length) {
       const pulledBase = { ...nextBase };
       for (const key of pushKeys) {
-        const agreed = matching?.values[key];
+        const agreed = baseline?.[key];
         if (agreed === undefined) delete pulledBase[key];
         else pulledBase[key] = agreed;
       }
-      await commitConfig({ [checkpointKey]: { scope, values: pulledBase } }, []);
+      await saveCheckpoint(before, scopedKey, pulledBase, checkpoint);
+      checkpoint = pulledBase;
     }
   }
   if (push && (pushKeys.length || !snapshot)) {
-    if (!sameTarget()) return;
+    if (!stillEnabled()) return undefined;
     const content = await encryptSnapshot(applySyncKeys(remote, local, pushKeys), password);
     const latest = await readConfigRevision();
     const latestPrints = await fingerprintSnapshot(syncSnapshot(latest.values));
-    if (latest.path !== before.path || pushKeys.some((key) => latestPrints[key] !== localPrints[key])) {
+    if (latest.path !== before.path || latest.legacySyncTarget !== before.legacySyncTarget
+      || pushKeys.some((key) => latestPrints[key] !== localPrints[key])) {
       throw new Error("本机配置刚刚更新，将在下次自动同步时上传");
     }
-    if (!sameTarget()) return;
-    await request("github_write", { ...endpoint, branch, sha: snapshot?.sha, content });
+    if (!stillEnabled()) return undefined;
+    await request("github_write", { repository, proxy, branch, sha: snapshot?.sha, content, account: saved });
   }
-  if (!sameTarget()) return;
-  await commitConfig({ [checkpointKey]: { scope, values: nextBase } }, []);
+  if (!stillEnabled()) return undefined;
+  await saveCheckpoint(before, scopedKey, nextBase, checkpoint);
   const counts = [pullKeys.length ? "拉取 " + pullKeys.length + " 项" : "",
     pushKeys.length ? "上传 " + pushKeys.length + " 项" : ""].filter(Boolean).join("，");
   return (counts || "已检查同步状态") + (conflicts.length ? " · " + conflicts.length + " 项冲突保留两端版本" : "");
@@ -139,10 +149,29 @@ export function useAutomaticSync(active: boolean, proxy: string, editing: boolea
   const previous = useRef<AutoSyncSchedule | undefined>(undefined);
   const running = useRef(false);
 
+  const connectionVersion = useRef(0);
+
   async function run() {
     const options = current.current;
-    const repository = readSyncTarget();
-    if (!options.active || !repository || running.current || options.editing) return;
+    if (!options.active || running.current || options.editing || !(options.schedule.push || options.schedule.pull)) return;
+    running.current = true;
+    const version = connectionVersion.current;
+    const stillEnabled = () => current.current.active && current.current.schedule === options.schedule
+      && !current.current.editing && connectionVersion.current === version;
+    try {
+      const saved = await request<SavedGitHub | null>("github_saved_token");
+      if (!saved || !stillEnabled()) return;
+      const repository = saved.repository ?? readSyncTarget().trim();
+      if (repository) await runForAccount(saved, repository, options, stillEnabled);
+    } catch (error) {
+      if (stillEnabled()) setStatus({ text: message(error), error: true, time: Date.now() });
+    } finally {
+      running.current = false;
+    }
+  }
+
+  async function runForAccount(saved: SavedGitHub, repository: string, options: typeof current.current,
+    stillEnabled: () => boolean) {
     const now = Date.now();
     if (repository !== target.current) {
       target.current = repository;
@@ -169,27 +198,27 @@ export function useAutomaticSync(active: boolean, proxy: string, editing: boolea
     if (!pull && !push) return;
     const finish = beginCloudOperation();
     if (!finish) return;
-    running.current = true;
     setBusy(true);
     let result: SyncStatus | undefined;
+    let advanceTimers = true;
     try {
-      const text = await synchronize(pull, push, options.proxy, () => current.current.active
-        && current.current.schedule === options.schedule && !current.current.editing);
+      const text = await synchronize(pull, push, options.proxy, saved, repository, stillEnabled);
+      advanceTimers = text !== undefined;
       if (text) result = { text, time: Date.now() };
     } catch (error) {
       result = { text: message(error), error: true, time: Date.now() };
     } finally {
       const completed = Date.now();
-      if (pull) deadlines.current.pull = options.schedule.pull ? completed + options.schedule.pull * hour : Infinity;
-      if (push) {
+      advanceTimers &&= stillEnabled();
+      if (advanceTimers && pull) deadlines.current.pull = options.schedule.pull ? completed + options.schedule.pull * hour : Infinity;
+      if (advanceTimers && push) {
         deadlines.current.push = options.schedule.push ? completed + options.schedule.push * hour : Infinity;
         saveUploadTimer();
       }
-      if (result) {
+      if (result && advanceTimers) {
         try { localStorage.setItem(statusKey, JSON.stringify(result)); } catch { /* Status can remain in memory. */ }
         setStatus(result);
       }
-      running.current = false;
       setBusy(false);
       finish();
     }
@@ -201,15 +230,18 @@ export function useAutomaticSync(active: boolean, proxy: string, editing: boolea
     const interval = window.setInterval(() => void run(), 30_000);
     const focus = () => { void run(); };
     const refreshConnection = () => {
+      connectionVersion.current += 1;
       if (current.current.schedule.pull) deadlines.current.pull = 0;
       void run();
     };
+    const listener = listen(syncConnectionChanged, refreshConnection);
     window.addEventListener("focus", focus);
     window.addEventListener(syncConnectionChanged, refreshConnection);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener("focus", focus);
       window.removeEventListener(syncConnectionChanged, refreshConnection);
+      void listener.then((unlisten) => unlisten());
     };
   }, [active, editing, schedule, proxy]);
 
