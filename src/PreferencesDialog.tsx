@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { AppWindow, Check, Copy, SlidersHorizontal, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal, Monitor, Moon, Sun } from "lucide-react";
+import { AppWindow, Check, Copy, SlidersHorizontal, CircleHelp, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal, Monitor, Moon, Sun } from "lucide-react";
 import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalBoldWeight, terminalFonts, terminalFontWeight, terminalLineHeight, terminalSizeLimits, terminalTheme, terminalShortcut, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
@@ -44,9 +44,9 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, initialPage = "theme" }: {
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, openHelp, initialPage = "theme" }: {
   value: Preferences; dark: boolean; update: (next: Preferences) => void; close: () => void;
-  windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; initialPage?: "theme" | "sync";
+  windowSizing: WindowSizing; openImport: () => void; openHelp: () => void; automaticSync: AutomaticSync; initialPage?: "theme" | "sync";
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const viewport = useRef<HTMLDivElement>(null);
@@ -367,7 +367,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         </>}
         </div>
         <footer className="settings-footer">
-          {page === "theme" && <span>更改自动保存</span>}
+          <button type="button" className="text-action settings-about" onClick={openHelp}><CircleHelp size={15} />关于 Kavro</button>
           <button type="button" className="pill" onClick={close}>完成</button>
         </footer>
       </section>

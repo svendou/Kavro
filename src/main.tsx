@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Activity, Brush, CheckCircle2, FolderPlus, ChevronRight, ChevronUp, CircleHelp, FileCode2, FilePenLine, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, Brush, CheckCircle2, FolderPlus, ChevronRight, ChevronUp, Command as CommandIcon, FileCode2, FilePenLine, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -204,11 +204,11 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
 }
 
 function Assets({ hosts, folders, selected, connected, expandedFolders, setExpandedFolders, onPick, actions,
-  add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync }: {
+  add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync, openSettings }: {
   hosts: Host[]; folders: Folder[]; selected?: string; connected: Set<string>;
   expandedFolders: Record<string, boolean>; setExpandedFolders: Dispatch<SetStateAction<Record<string, boolean>>>;
   onPick: (host: Host) => void; actions: (host: Host) => MenuItem[];
-  add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void;
+  add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void; openSettings: () => void;
   renameFolder: (group: string) => void; deleteFolder: (group: string) => void;
   moveFolder: MoveFolder; moveHost: (profile: string, group: string, target?: { id: string; side: InsertSide }) => void;
 }) {
@@ -333,6 +333,9 @@ function Assets({ hosts, folders, selected, connected, expandedFolders, setExpan
         <button type="button" className="pill" onClick={openSync}>从 GitHub 恢复</button>
       </EmptyCard>)}
     </div>
+    <footer className="asset-settings">
+      <button type="button" className="text-action" onClick={openSettings}><Settings size={15} />设置</button>
+    </footer>
   </aside>;
 }
 
@@ -558,7 +561,7 @@ function App() {
   }, [broadcastIds, availableBroadcastIds, broadcastMembers, broadcasting, broadcastOpen, page, dock]);
   const tabGroup = hosts.find((host) => host.id === tab?.host?.id)?.group;
   const session = tab?.host && online[tab.focusedPaneId] ? tab.focusedPaneId : null;
-  const monitorSummaryAvailable = page === "terminal" && dock === "collapsed" && Boolean(session);
+  const monitorSummaryAvailable = page === "terminal" && Boolean(session);
   const monitorSummaryVisible = monitorSummaryAvailable && !layout.showMetrics && layout.showMonitorSummary;
   const scriptSession = useRef(session);
   scriptSession.current = session;
@@ -1388,7 +1391,7 @@ function App() {
       {sessionTabs}
       <div className="title-drag" data-tauri-drag-region />
       <div className="panel-toggles" aria-label="工作区面板">
-        <IconButton label="命令面板" onClick={() => setPaletteOpen(true)}><Search size={16} /></IconButton>
+        <IconButton label="命令面板" onClick={() => setPaletteOpen(true)}><CommandIcon size={16} /></IconButton>
         <IconButton label="快捷指令库" active={workspaceView === "commands"} onClick={() => {
           if (workspaceView === "commands") setLeftPane("assets"); else showCommands();
         }} onContextMenu={(event) => {
@@ -1400,14 +1403,16 @@ function App() {
           { label: "新建脚本", action: () => { showCommands(); setCreateCommandItem("script"); } },
           { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
         ]} />
-        <IconButton label="SFTP 文件传输" active={dock !== "collapsed"} onClick={toggleFiles}><Files size={17} /></IconButton>
-        {!home && (page !== "terminal" || !tab || dock === "full") &&
-          <IconButton label="主机监控" active={layout.showMetrics} onClick={toggleMetrics}><Activity size={16} /></IconButton>}
       </div>
+      {(!showAssets || workspaceView === "commands") && <IconButton label="设置" active={Boolean(settingsOpen)}
+        onClick={() => setSettingsOpen("theme")}><Settings size={17} /></IconButton>}
+      {!home && (page !== "terminal" || !tab || dock === "full") && <IconButton label="主机监控"
+        active={monitorSummaryVisible || layout.showMetrics} onClick={monitorSummaryAvailable && !layout.showMetrics
+          ? () => setLayout((current) => ({ ...current, showMonitorSummary: !current.showMonitorSummary })) : toggleMetrics}>
+        <Activity size={16} />
+      </IconButton>}
       <div className="app-actions">
         {updates.available && <button type="button" className="pill update-badge" onClick={() => setHelp(true)}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
-        <IconButton label="设置" active={Boolean(settingsOpen)} onClick={() => setSettingsOpen("theme")}><Settings size={18} /></IconButton>
-        <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={17} /></IconButton>
         {customTitleBar && desktopWindow && <div className="window-buttons">
           <IconButton label="最小化" onClick={() => windowAction(() => desktopWindow.minimize())}><Minus size={15} /></IconButton>
           <IconButton label="最大化或还原" onClick={() => windowAction(() => desktopWindow.toggleMaximize())}><Maximize2 size={13} /></IconButton>
@@ -1426,7 +1431,8 @@ function App() {
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
           expandedFolders={expandedAssetFolders} setExpandedFolders={setExpandedAssetFolders} onPick={pickHost} actions={hostActions}
           add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder}
-          moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")} />}
+          moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")}
+          openSettings={() => setSettingsOpen("theme")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
           <div className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
@@ -1523,7 +1529,8 @@ function App() {
         </main>
       </div>
       {!home && <Telemetry session={page === "docker" ? dockerSession : session} expanded={layout.showMetrics}
-        compact={monitorSummaryVisible} toggle={toggleMetrics}>
+        compact={monitorSummaryVisible} sessionCount={dockerHosts.filter((entry) => entry.host?.id === tab?.host?.id)
+          .reduce((count, entry) => count + entry.panes.filter((pane) => online[pane.id]).length, 0)} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
           {inspector === "containers" && <div className="inspector-content">
@@ -1543,7 +1550,7 @@ function App() {
       </div>
       <div className="workspace-file-actions">
         <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
-          disabled={!session && !localSession && dock === "collapsed"} onClick={toggleFiles}>
+          disabled={!hasDesktop} onClick={toggleFiles}>
           <Files size={14} />Xftp 文件传输<ChevronUp size={12} />
         </button>
         <div className="workspace-transfer" ref={setTransferStatusHost} />
@@ -1627,7 +1634,8 @@ function App() {
       </footer>
     </Modal>}
     {settingsOpen && <PreferencesDialog initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
-      windowSizing={windowSizing} automaticSync={automaticSync} dark={dark} close={() => setSettingsOpen(false)} />}
+      windowSizing={windowSizing} automaticSync={automaticSync} dark={dark} close={() => setSettingsOpen(false)}
+      openHelp={() => { setSettingsOpen(false); setHelp(true); }} />}
     {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
       close={() => setImportOpen(undefined)} save={(rows) => {
         const createdAt = new Date().toISOString();

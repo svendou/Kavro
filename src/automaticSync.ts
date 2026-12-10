@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { message, request } from "./data";
 import { commitConfig, portableSnapshot, readConfigRevision, replaceSnapshot } from "./settings";
 import type { ConfigRevision } from "./settings";
-import { decryptSnapshot, encryptSnapshot } from "./syncCrypto";
+import { decryptSnapshot, encryptSnapshot, passwordBackupKey, splitPasswordBackup } from "./syncCrypto";
 import { applySyncKeys, fingerprintSnapshot, normalizeSnapshot, planSync } from "./syncPlan";
 import type { Fingerprints, Snapshot } from "./syncPlan";
 
@@ -71,12 +71,13 @@ async function synchronize(pull: boolean, push: boolean, proxy: string, saved: S
   repository: string, stillEnabled: () => boolean) {
   const before = await readConfigRevision();
   if (!saved.repository && before.legacySyncTarget?.trim() !== repository) return undefined;
-  const password = await request<string | null>("sync_saved_passphrase");
+  const password = await request<string | null>("sync_saved_passphrase", { background: true });
   if (!stillEnabled()) return undefined;
   if (!password) throw new Error("自动同步需要在本机记住加密口令");
   const endpoint = { repository, token: saved.token, proxy };
   const { branch, snapshot } = await request<RemoteBackup>("github_read", endpoint);
-  const remote = snapshot ? syncSnapshot(await decryptSnapshot(snapshot.content, password)) : {};
+  const decrypted = snapshot ? splitPasswordBackup(await decryptSnapshot(snapshot.content, password)) : undefined;
+  const remote = decrypted ? syncSnapshot(decrypted.config) : {};
   if (!stillEnabled()) return undefined;
   const scope = syncScope(before.path, repository, branch);
   const scopedKey = checkpointKey + ":" + scope;
@@ -105,7 +106,11 @@ async function synchronize(pull: boolean, push: boolean, proxy: string, saved: S
   }
   if (push && (pushKeys.length || !snapshot)) {
     if (!stillEnabled()) return undefined;
-    const content = await encryptSnapshot(applySyncKeys(remote, local, pushKeys), password);
+    const next = applySyncKeys(remote, local, pushKeys);
+    const passwords = decrypted?.passwords
+      ? await request<Record<string, unknown>>("match_sync_passwords", { snapshot: next, passwords: decrypted.passwords }) : undefined;
+    const content = await encryptSnapshot(passwords && Object.keys(passwords).length
+      ? { ...next, [passwordBackupKey]: passwords } : next, password);
     const latest = await readConfigRevision();
     const latestPrints = await fingerprintSnapshot(syncSnapshot(latest.values));
     if (latest.path !== before.path || latest.legacySyncTarget !== before.legacySyncTarget
@@ -159,7 +164,7 @@ export function useAutomaticSync(active: boolean, proxy: string, editing: boolea
     const stillEnabled = () => current.current.active && current.current.schedule === options.schedule
       && !current.current.editing && connectionVersion.current === version;
     try {
-      const saved = await request<SavedGitHub | null>("github_saved_token");
+      const saved = await request<SavedGitHub | null>("github_saved_token", { background: true });
       if (!saved || !stillEnabled()) return;
       const repository = saved.repository ?? readSyncTarget().trim();
       if (repository) await runForAccount(saved, repository, options, stillEnabled);

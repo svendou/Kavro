@@ -396,7 +396,7 @@ pub async fn github_device_poll(device_code: String, proxy: Option<String>) -> R
     json_response(response).await
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedGitHub {
     token: String,
     repository: Option<String>,
@@ -404,7 +404,7 @@ pub struct SavedGitHub {
 
 pub async fn lock_saved_account(expected: &SavedGitHub) -> Reply<tokio::sync::MutexGuard<'static, ()>> {
     let guard = ACCOUNT_LOCK.lock().await;
-    if saved_account(None, None).await?.as_ref() != Some(expected) {
+    if saved_account(None, None, true).await?.as_ref() != Some(expected) {
         return Err("GitHub 连接已变化，请重新打开同步设置。".into());
     }
     Ok(guard)
@@ -416,27 +416,36 @@ pub async fn github_saved_token(
     save: Option<String>,
     repository: Option<String>,
     expected: Option<SavedGitHub>,
+    background: Option<bool>,
 ) -> Reply<Option<SavedGitHub>> {
     let _guard = match expected.as_ref() {
         Some(account) => lock_saved_account(account).await?,
         None => ACCOUNT_LOCK.lock().await,
     };
     let changed = save.is_some();
-    let result = saved_account(save, repository).await?;
+    let result = saved_account(save, repository, background.unwrap_or(false) && !changed).await?;
     if changed {
         let _ = app.emit("kavro-sync-connection-changed", ());
     }
     Ok(result)
 }
 
-async fn saved_account(save: Option<String>, repository: Option<String>) -> Reply<Option<SavedGitHub>> {
-    tokio::task::spawn_blocking(move || {
+async fn saved_account(save: Option<String>, repository: Option<String>, background: bool) -> Reply<Option<SavedGitHub>> {
+    crate::credentials::with_keychain(background, move || {
+        static CACHE: std::sync::Mutex<Option<SavedGitHub>> = std::sync::Mutex::new(None);
+        let mut cache = CACHE.lock().unwrap();
+        if save.is_none() && cache.is_some() {
+            return Ok(cache.clone());
+        }
         let entry = keyring::Entry::new("com.svendou.kavro.sync", "github")
             .map_err(|_| "无法访问系统凭据库")?;
         if let Some(value) = save {
             if value.is_empty() {
                 match entry.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => return Ok(None),
+                    Ok(()) | Err(keyring::Error::NoEntry) => {
+                        *cache = None;
+                        return Ok(None);
+                    }
                     Err(_) => return Err("无法清除 GitHub 令牌".into()),
                 }
             }
@@ -445,43 +454,57 @@ async fn saved_account(save: Option<String>, repository: Option<String>) -> Repl
             let saved = SavedGitHub { token: value, repository: Some(repository) };
             let encoded = serde_json::to_string(&saved).map_err(|error| error.to_string())?;
             entry.set_password(&encoded).map_err(|_| "无法保存 GitHub 令牌")?;
+            *cache = Some(saved.clone());
             return Ok(Some(saved));
         }
-        match entry.get_password() {
+        let result = match entry.get_password() {
             Ok(value) if value.starts_with('{') => serde_json::from_str(&value)
                 .map(Some).map_err(|_| "已保存的 GitHub 账户信息无效".into()),
             Ok(value) => Ok(Some(SavedGitHub { token: value, repository: None })),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err("无法读取已保存的 GitHub 令牌".into()),
-        }
+            Err(_) => Err("无法读取已保存的 GitHub 令牌，请在同步设置中重新读取系统凭据".to_owned()),
+        }?;
+        *cache = result.clone();
+        Ok(result)
     })
     .await
-    .map_err(|_| "系统凭据库操作失败".to_owned())?
 }
 
 #[tauri::command]
-pub async fn sync_saved_passphrase(save: Option<String>) -> Reply<Option<String>> {
-    tokio::task::spawn_blocking(move || {
+pub async fn sync_saved_passphrase(save: Option<String>, background: Option<bool>) -> Reply<Option<String>> {
+    let background = background.unwrap_or(false) && save.is_none();
+    crate::credentials::with_keychain(background, move || {
+        static CACHE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let mut cache = CACHE.lock().unwrap();
+        if save.is_none() && cache.is_some() {
+            return Ok(cache.clone());
+        }
         let entry = keyring::Entry::new("com.svendou.kavro.sync", "passphrase")
             .map_err(|_| "无法访问系统凭据库")?;
         match save {
             Some(value) if value.is_empty() => match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(None),
+                Ok(()) | Err(keyring::Error::NoEntry) => {
+                    *cache = None;
+                    Ok(None)
+                }
                 Err(_) => Err("无法从系统凭据库清除加密口令".into()),
             },
             Some(value) => {
                 entry
                     .set_password(&value)
                     .map_err(|_| "无法将加密口令保存到系统凭据库")?;
+                *cache = Some(value);
                 Ok(None)
             }
             None => match entry.get_password() {
-                Ok(value) => Ok(Some(value)),
+                Ok(value) => {
+                    *cache = Some(value.clone());
+                    Ok(Some(value))
+                }
                 Err(keyring::Error::NoEntry) => Ok(None),
-                Err(_) => Err("无法读取已保存的加密口令".into()),
+                Err(_) => Err("无法读取已保存的加密口令，请在同步设置中重新读取系统凭据".into()),
             },
         }
     })
     .await
-    .map_err(|_| "系统凭据库操作失败".to_owned())?
 }

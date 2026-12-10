@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { Activity, ArrowDownToLine, ArrowUpToLine, Cpu, MemoryStick, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowUpToLine, MemoryStick, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
 import { bytes, message, request } from "./data";
 import type { Host } from "./data";
 import { dockerListKey, invalidateDockerLists, readDockerLists, refreshDockerList, subscribeDockerLists } from "./dockerLists";
@@ -63,16 +63,17 @@ function NetworkChart({ points }: { points: NetworkPoint[] }) {
 }
 
 const metricIcons = {
-  cores: Cpu, upload: ArrowUpToLine, download: ArrowDownToLine, cpu: Activity, memory: MemoryStick, storage: HardDrive,
+  sessions: Server, upload: ArrowUpToLine, download: ArrowDownToLine, cpu: Activity, memory: MemoryStick, storage: HardDrive,
 };
 
-function MetricChip({ label, value, detail, tone, level }: {
-  label: string; value: string; detail?: string; tone: keyof typeof metricIcons; level?: number | null;
+function MetricChip({ label, value, detail, tone, level, open }: {
+  label: string; value: string; detail?: string; tone: keyof typeof metricIcons; level?: number | null; open: () => void;
 }) {
   const tooltip = useId();
   const Icon = metricIcons[tone];
   const fill = Math.min(100, Math.max(0, level ?? 0));
-  return <div className={`metric-chip ${tone}`} tabIndex={0} aria-label={label + " " + value} aria-describedby={tooltip}>
+  return <button type="button" className={"metric-chip " + tone} onClick={open}
+    aria-label={label + " " + value + "，查看详细监控"} aria-describedby={tooltip}>
     <span className="metric-indicator" aria-hidden="true">
       <Icon size={13} />
       {level != null && <svg className="metric-mini-ring" viewBox="0 0 24 24">
@@ -82,11 +83,11 @@ function MetricChip({ label, value, detail, tone, level }: {
     </span>
     <strong className="mono">{value}</strong>
     <span id={tooltip} className="metric-tooltip" role="tooltip">{detail ?? label + " · 暂无监控数据"}</span>
-  </div>;
+  </button>;
 }
 
-export function Telemetry({ session, expanded, compact, toggle, children }: {
-  session: string | null; expanded: boolean; compact: boolean; toggle: () => void; children: ReactNode;
+export function Telemetry({ session, expanded, compact, sessionCount, toggle, children }: {
+  session: string | null; expanded: boolean; compact: boolean; sessionCount: number; toggle: () => void; children: ReactNode;
 }) {
   const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; unsupported?: boolean; error?: string }>();
   useEffect(() => {
@@ -144,20 +145,16 @@ export function Telemetry({ session, expanded, compact, toggle, children }: {
   if (!expanded && !compact) return null;
   return <div className={"monitor-dock" + (expanded ? " expanded" : "")}>
     {compact && <div className="monitor-strip" aria-label="主机监控摘要">
-      <button type="button" className="icon" aria-expanded={false}
-        aria-label="展开主机监控" title="展开主机监控" onClick={toggle}>
-        <Activity size={17} />
-      </button>
       {session && !unsupported ? <>
-      <MetricChip label="核心" value={metrics?.cpuCores ? String(metrics.cpuCores) : "—"} tone="cores"
-        detail={metrics?.cpuCores ? `CPU 逻辑核心 ${metrics.cpuCores} 核` : undefined} />
-      <MetricChip label="上传" value={compactRate(upload)} tone="upload" detail={upload == null ? undefined : `上传 ${bytes(upload)}/s`} />
-      <MetricChip label="下载" value={compactRate(download)} tone="download" detail={download == null ? undefined : `下载 ${bytes(download)}/s`} />
-      <MetricChip label="CPU" value={percent(metrics?.cpu)} tone="cpu" level={metrics?.cpu}
+      <MetricChip open={toggle} label="会话" value={String(sessionCount)} tone="sessions"
+        detail={sessionCount + " 个在线 SSH 会话"} />
+      <MetricChip open={toggle} label="上传" value={compactRate(upload)} tone="upload" detail={upload == null ? undefined : `上传 ${bytes(upload)}/s`} />
+      <MetricChip open={toggle} label="下载" value={compactRate(download)} tone="download" detail={download == null ? undefined : `下载 ${bytes(download)}/s`} />
+      <MetricChip open={toggle} label="CPU" value={percent(metrics?.cpu)} tone="cpu" level={metrics?.cpu}
         detail={metrics?.cpu == null ? undefined : `CPU 使用率 ${metrics.cpu.toFixed(1)}%`} />
-      <MetricChip label="内存" value={percent(ram)} tone="memory" level={ram} detail={ramDetail && `内存用量 ${ramDetail}`} />
-      <MetricChip label="磁盘" value={percent(disk)} tone="storage" level={disk} detail={diskDetail} />
-      </> : <span className="monitor-offline">{session ? "无遥测数据" : "未连接"}</span>}
+      <MetricChip open={toggle} label="内存" value={percent(ram)} tone="memory" level={ram} detail={ramDetail && `内存用量 ${ramDetail}`} />
+      <MetricChip open={toggle} label="磁盘" value={percent(disk)} tone="storage" level={disk} detail={diskDetail} />
+      </> : <button type="button" className="monitor-offline text-action" onClick={toggle}>无遥测数据</button>}
     </div>}
     {expanded && <aside className="inspector monitor-panel" id="host-monitor" aria-label="主机监控和工具">
       <section className="island telemetry">

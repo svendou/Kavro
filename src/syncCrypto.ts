@@ -1,5 +1,14 @@
 import { syncable } from "./settings";
 
+export const passwordBackupKey = "kavro-encrypted-ssh-passwords";
+export type PasswordBackup = Record<string, unknown>;
+
+export function splitPasswordBackup(snapshot: Record<string, unknown>) {
+  const { [passwordBackupKey]: payload, ...config } = snapshot;
+  const passwords = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as PasswordBackup : undefined;
+  return { config, passwords };
+}
+
 type Envelope = { version: 1; salt: string; iv: string; data: string };
 const context = new TextEncoder().encode("Kavro configuration v1");
 export const base64 = (bytes: Uint8Array) => {
@@ -37,7 +46,7 @@ export async function decryptSnapshot(content: string, password: string) {
     throw new Error("加密口令错误，或同步文件已损坏");
   });
   const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Object.keys(parsed).every(syncable)) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Object.keys(parsed).every((key) => syncable(key) || key === passwordBackupKey)) {
     throw new Error("同步文件内容无效");
   }
   return parsed as Record<string, unknown>;

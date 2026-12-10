@@ -172,6 +172,22 @@ fn profile_ids(values: &Settings) -> BTreeSet<&str> {
     ids
 }
 
+pub(crate) fn current_values(state: &Config) -> Reply<Settings> {
+    let selected = state.selected_path.lock().unwrap();
+    let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
+    read(path)?.ok_or_else(|| "配置文件尚未初始化".into())
+}
+
+pub(crate) fn values_for_revision(state: &Config, expected: &ConfigRevision) -> Reply<Settings> {
+    let selected = state.selected_path.lock().unwrap();
+    let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
+    let values = read(path)?.ok_or("配置文件尚未初始化")?;
+    if *path != expected.path || synced_values(&values) != expected.values {
+        return Err("本机配置已变化，请重新预览后同步".into());
+    }
+    Ok(values)
+}
+
 #[tauri::command]
 pub fn read_config_revision(state: tauri::State<'_, Config>) -> Reply<ConfigRevision> {
     let selected = state.selected_path.lock().unwrap();

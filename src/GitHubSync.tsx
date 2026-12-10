@@ -8,7 +8,8 @@ import { message, request } from "./data";
 import { PasswordVisibility } from "./PasswordInput";
 import { portableSnapshot, readConfigRevision, replaceSnapshot } from "./settings";
 import type { ConfigRevision } from "./settings";
-import { decryptSnapshot, encryptSnapshot } from "./syncCrypto";
+import { decryptSnapshot, encryptSnapshot, passwordBackupKey, splitPasswordBackup } from "./syncCrypto";
+import type { PasswordBackup } from "./syncCrypto";
 import { beginCloudOperation, readSyncTarget, recordSyncedSnapshot, syncConnectionChanged, syncIntervals } from "./automaticSync";
 import type { AutomaticSync, RemoteBackup, SavedGitHub } from "./automaticSync";
 import { SelectField } from "./ui";
@@ -18,7 +19,7 @@ type DeviceCode = { device_code: string; user_code: string; interval: number; ex
 type BackupPreview = { before: ConfigRevision; snapshot: Record<string, unknown> };
 type RequestState = BackupPreview & ({ direction: "local"; remote?: never } | {
   direction: "upload" | "download"; remote?: Record<string, unknown>; sha?: string; branch: string;
-  repository: string; account: SavedGitHub;
+  repository: string; account: SavedGitHub; passwords?: PasswordBackup;
 });
 function snapshotStats(snapshot: Record<string, unknown>) {
   const legacy = snapshot["kavro-hosts"];
@@ -74,27 +75,30 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
   const explicitRepository = useRef(false);
   const [savedAccount, setSavedAccount] = useState<SavedGitHub | null>(null);
   const touched = useRef(false);
+  const [credentialError, setCredentialError] = useState("");
+  const [credentialRetry, setCredentialRetry] = useState(0);
   useEffect(() => {
     let mounted = true;
     let revision = 0;
-    function refreshAccount() {
+    function refreshAccount(interactive = false) {
       const expected = ++revision;
-      void request<SavedGitHub | null>("github_saved_token").then((value) => {
+      void request<SavedGitHub | null>("github_saved_token", { background: !interactive }).then((value) => {
         if (!mounted || touched.current || explicitRepository.current || expected !== revision) return;
+        setCredentialError("");
         setSavedAccount(value);
         setToken(value?.token ?? "");
         setRepository(value ? value.repository ?? readSyncTarget() : "");
         setPrepared((preview) => preview?.direction === "local" ? preview : undefined);
         setLoginName("");
-      }).catch(() => undefined);
+      }).catch((error) => { if (mounted && expected === revision) setCredentialError(message(error)); });
     }
-    const listener = listen(syncConnectionChanged, refreshAccount);
-    refreshAccount();
+    const listener = listen(syncConnectionChanged, () => refreshAccount());
+    refreshAccount(credentialRetry > 0);
     return () => {
       mounted = false;
       void listener.then((unlisten) => unlisten());
     };
-  }, []);
+  }, [credentialRetry]);
   const [loginName, setLoginName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -105,14 +109,16 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
   const [overwriteEmpty, setOverwriteEmpty] = useState(false);
   useEffect(() => {
     let active = true;
-    void request<string | null>("sync_saved_passphrase").then((value) => {
-      if (!active || passphraseEdited.current || !value || value.length < minimumPassphraseLength) return;
+    void request<string | null>("sync_saved_passphrase", { background: credentialRetry === 0 }).then((value) => {
+      if (!active) return;
+      setPassphraseError("");
+      if (passphraseEdited.current || !value || value.length < minimumPassphraseLength) return;
       setPassword(value);
       setConfirmed(true);
       setRecovery(undefined);
     }).catch((error) => { if (active) setPassphraseError(message(error)); });
     return () => { active = false; };
-  }, []);
+  }, [credentialRetry]);
   const passphraseInput = useRef<HTMLInputElement>(null);
   const [method, setMethod] = useState<"token" | "device">("device");
   const [busy, setBusy] = useState(false);
@@ -234,7 +240,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
   }, [device, proxy]);
 
   async function verifySavedAccount() {
-    const saved = await request<SavedGitHub | null>("github_saved_token");
+    const saved = await request<SavedGitHub | null>("github_saved_token", { background: true });
     if (!saved || saved.token !== savedAccount?.token || saved.repository !== savedAccount.repository) {
       throw new Error("GitHub 连接已变化，请重新打开同步设置。");
     }
@@ -255,13 +261,19 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
       const before = await readConfigRevision();
       const endpoint = { repository: repository.trim(), token: account.token, proxy };
       const { branch, snapshot: remote } = await request<RemoteBackup>("github_read", endpoint);
-      const remoteData = remote ? await decryptSnapshot(remote.content, password) : undefined;
+      const remoteData = remote ? splitPasswordBackup(await decryptSnapshot(remote.content, password)) : undefined;
       if (direction === "download" && !remoteData) throw new Error("该仓库还没有 Kavro 加密备份。请在原设备点击「上传」，或选择存有备份的仓库。");
       if (unlock) await confirmPassphrase();
-      setPrepared({
-        direction, before, snapshot: direction === "download" ? remoteData! : portableSnapshot(before.values),
-        remote: remoteData, sha: remote?.sha, branch, account, repository: endpoint.repository,
-      });
+      const snapshot = direction === "download" ? remoteData!.config : portableSnapshot(before.values);
+      let passwords = remoteData?.passwords;
+      if (direction === "upload") {
+        const saved = await request<PasswordBackup>("collect_sync_passwords", { expected: before });
+        passwords = { ...passwords, ...saved };
+      }
+      if (passwords) passwords = await request<PasswordBackup>("match_sync_passwords", { snapshot, passwords });
+      setPrepared({ direction, before, snapshot, passwords,
+        remote: remoteData?.config, sha: remote?.sha, branch, account, repository: endpoint.repository });
+
       report("");
     } catch (error) {
       report(message(error), true);
@@ -303,17 +315,23 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
       if (prepared.direction !== "upload") {
         const options = prepared.direction === "local" ? { local: true } : { account: prepared.account };
         await replaceSnapshot(prepared.snapshot, prepared.before, options);
+        let count = 0;
         if (prepared.direction === "download") {
+          if (prepared.passwords && Object.keys(prepared.passwords).length) {
+            count = await request<number>("restore_sync_passwords", { passwords: prepared.passwords });
+          }
           await recordSyncedSnapshot(prepared.before, prepared.repository, prepared.branch, prepared.snapshot);
         }
-        report("已恢复到本机", false, prepared.direction === "local");
+        report(count ? "已恢复配置和 " + count + " 个 SSH 密码" : "已恢复到本机", false, prepared.direction === "local");
       } else {
         const current = await readConfigRevision();
         if (current.path !== prepared.before.path || current.legacySyncTarget !== prepared.before.legacySyncTarget
           || JSON.stringify(current.values) !== JSON.stringify(prepared.before.values)) {
           throw new Error("本机配置已变化，请重新预览后上传");
         }
-        const content = await encryptSnapshot(prepared.snapshot, password);
+        const passwords = prepared.passwords;
+        const content = await encryptSnapshot(passwords && Object.keys(passwords).length
+          ? { ...prepared.snapshot, [passwordBackupKey]: passwords } : prepared.snapshot, password);
         await request("github_write", { repository: prepared.repository, account: prepared.account,
           content, sha: prepared.sha, branch: prepared.branch, proxy });
         await recordSyncedSnapshot(prepared.before, prepared.repository, prepared.branch, prepared.snapshot);
@@ -356,12 +374,18 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
       prepared.sha ? "上传会替换仓库中的加密配置。" : "在仓库中创建加密配置文件。"}</p>
     {replacesHostsWithEmpty && <label className="checkbox"><input type="checkbox" checked={overwriteEmpty} disabled={busy}
       onChange={(event) => setOverwriteEmpty(event.target.checked)} />确认用空主机列表覆盖云端备份</label>}
+    {prepared.direction !== "local" && <p>已保存的 SSH 密码 · {Object.keys(prepared.passwords ?? {}).length} 个</p>}
     <div className="sync-method"><button type="button" className="pill" disabled={busy} onClick={() => setPrepared(undefined)}>取消</button>
       <button type="button" className="pill primary" disabled={busy || Boolean(replacesHostsWithEmpty && !overwriteEmpty)} onClick={() => void apply()}>
         {prepared.direction === "upload" ? "确认上传" : "确认恢复"}</button></div>
   </div>;
 
   return <div className="sync-settings">
+    {(credentialError || passphraseError) && <div className="sync-method">
+      {credentialError && <p className="inline-error" role="alert">{credentialError}</p>}
+      <button type="button" className="pill" disabled={busy}
+        onClick={() => setCredentialRetry((attempt) => attempt + 1)}>重新读取系统凭据</button>
+    </div>}
     <SyncCard title="加密口令" icon={<LockKeyhole size={16} />} action={
       <span className={"sync-badge" + (confirmed ? " confirmed" : "")}>{confirmed ? "已确认" : "未确认"}</span>
     }>
@@ -430,7 +454,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
                   if (interval !== undefined) automaticSync.update(direction, interval);
                 }} />
             </div>)}
-          <p className="sync-card-note">开启拉取后，Kavro 启动时也会检查。自动同步使用本机保存的 GitHub 凭据和加密口令。</p>
+          <p className="sync-card-note">开启拉取后，Kavro 启动时也会检查。迁移已保存的 SSH 密码时，请在旧设备手动上传，再在新设备手动同步。</p>
           {automaticSync.busy ? <p className="sync-card-note" role="status">正在自动同步…</p>
             : automaticSync.status && <p className={automaticSync.status.error ? "inline-error" : "sync-card-note"} role="status">
               {new Date(automaticSync.status.time).toLocaleString()} · {automaticSync.status.text}</p>}
