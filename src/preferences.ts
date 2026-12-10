@@ -69,7 +69,7 @@ export const palettes = {
   monokai: {
     name: "Monokai",
     terminal: {
-      background: "#272822", foreground: "#f8f8f2", cursor: "#f8f8f0", selectionBackground: "#49483e",
+      background: "#16181d", foreground: "#f8f8f2", cursor: "#f8f8f0", selectionBackground: "#49483e",
       black: "#242424", red: "#f92672", green: "#a6e22e", yellow: "#e6db74", blue: "#66d9ef",
       magenta: "#ae81ff", cyan: "#a1efe4", white: "#f8f8f2", brightBlack: "#75715e",
       brightRed: "#ff6188", brightGreen: "#b7ed59", brightYellow: "#fcf394", brightBlue: "#78dce8",

@@ -85,12 +85,12 @@ function MetricChip({ label, value, detail, tone, level }: {
   </div>;
 }
 
-export function Telemetry({ session, expanded, toggle, children }: {
-  session: string | null; expanded: boolean; toggle: () => void; children: ReactNode;
+export function Telemetry({ session, expanded, compact, toggle, children }: {
+  session: string | null; expanded: boolean; compact: boolean; toggle: () => void; children: ReactNode;
 }) {
   const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; unsupported?: boolean; error?: string }>();
   useEffect(() => {
-    if (!session) return;
+    if (!session || (!expanded && !compact)) return;
     const id = session;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -121,7 +121,7 @@ export function Telemetry({ session, expanded, toggle, children }: {
     }
     timer = setTimeout(sample, 500);
     return () => { active = false; clearTimeout(timer); };
-  }, [session, expanded]);
+  }, [session, expanded, compact]);
   const { metrics, error, unsupported, points = [] } = result && result.session === session ? result : {};
   const ram = metrics?.memoryTotal ? metrics.memoryUsed / metrics.memoryTotal * 100 : null;
   const gib = (value: number) => Number((value / 1024 ** 3).toFixed(1));
@@ -141,10 +141,11 @@ export function Telemetry({ session, expanded, toggle, children }: {
     { label: "总计", value: bytes(metrics.diskTotal) },
   ] : [];
   const diskDetail = capacities.length ? ["根分区", ...capacities.map(({ label, value }) => label + " " + value)].join("\n") : undefined;
+  if (!expanded && !compact) return null;
   return <div className={"monitor-dock" + (expanded ? " expanded" : "")}>
-    {!expanded && <div className="monitor-strip" aria-label="主机监控摘要">
+    {compact && <div className="monitor-strip" aria-label="主机监控摘要">
       <button type="button" className="icon" aria-expanded={false}
-        aria-label="主机监控" title="展开主机监控" onClick={toggle}>
+        aria-label="展开主机监控" title="展开主机监控" onClick={toggle}>
         <Activity size={17} />
       </button>
       {session && !unsupported ? <>

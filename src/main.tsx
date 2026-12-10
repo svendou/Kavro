@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileCode2, FilePenLine, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, Brush, CheckCircle2, FolderPlus, ChevronRight, ChevronUp, CircleHelp, FileCode2, FilePenLine, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -290,7 +290,7 @@ function Assets({ hosts, folders, selected, connected, expandedFolders, setExpan
               setContext(undefined);
               setExpandedFolders((value) => ({ ...value, [group]: !value[group] }));
             }}>
-            {!expanded ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<FolderIcon /><span className="group-name">{name}</span>
+            <ChevronRight className="group-caret" size={14} /><FolderIcon /><span className="group-name">{name}</span>
             <span className="group-count" title={count + " 台主机（含子文件夹）"}>{count}</span>
           </button>
           <ActionMenu label={name + " 操作"} contextOnly context={context?.group === group ? context : undefined}
@@ -402,13 +402,14 @@ function BroadcastDialog({ panes, dismiss, apply }: {
 }
 
 function readLayout() {
-  const defaults = { left: 235, right: 290, dock: 315, showMetrics: false };
+  const defaults = { left: 235, right: 290, dock: 315, showMetrics: false, showMonitorSummary: true };
   try {
     const stored = JSON.parse(localStorage.getItem("kavro-layout") ?? "{}");
     return {
       left: Number.isFinite(stored.left) ? Math.min(380, Math.max(175, stored.left)) : defaults.left,
       right: Number.isFinite(stored.right) ? Math.min(420, Math.max(220, stored.right)) : defaults.right,
       showMetrics: stored.showMetrics === true,
+      showMonitorSummary: stored.showMonitorSummary !== false,
       dock: Number.isFinite(stored.dock) ? Math.min(600, Math.max(160, stored.dock)) : defaults.dock,
     };
   } catch {
@@ -557,6 +558,8 @@ function App() {
   }, [broadcastIds, availableBroadcastIds, broadcastMembers, broadcasting, broadcastOpen, page, dock]);
   const tabGroup = hosts.find((host) => host.id === tab?.host?.id)?.group;
   const session = tab?.host && online[tab.focusedPaneId] ? tab.focusedPaneId : null;
+  const monitorSummaryAvailable = page === "terminal" && dock === "collapsed" && Boolean(session);
+  const monitorSummaryVisible = monitorSummaryAvailable && !layout.showMetrics && layout.showMonitorSummary;
   const scriptSession = useRef(session);
   scriptSession.current = session;
   useEffect(() => {
@@ -1284,9 +1287,28 @@ function App() {
       onClick={() => setInspector("scripts")}><FileCode2 size={15} />脚本</button>
   </>;
 
+  const tabList = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const list = tabList.current;
+    if (!list) return;
+    const selected = list.querySelector<HTMLElement>(".tab.active");
+    list.toggleAttribute("data-active-tab", Boolean(selected));
+    if (!selected) return;
+    function updateIndicator() {
+      if (!list || !selected) return;
+      list.style.setProperty("--active-tab-x", selected.offsetLeft + "px");
+      list.style.setProperty("--active-tab-width", selected.offsetWidth + "px");
+    }
+    updateIndicator();
+    const observer = new ResizeObserver(updateIndicator);
+    observer.observe(list);
+    observer.observe(selected);
+    return () => observer.disconnect();
+  }, [active, activeView, tabs]);
+
   const sessionTabs = tabs.length > 0 && (
     <div className="title-tabs">
-      <div role="tablist" aria-label="工作区标签" className="tab-list" onKeyDown={(event) => {
+      <div ref={tabList} role="tablist" aria-label="工作区标签" className="tab-list" onKeyDown={(event) => {
         if (!(event.target instanceof HTMLButtonElement) || event.target.getAttribute("role") !== "tab"
           || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
         const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
@@ -1379,6 +1401,8 @@ function App() {
           { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
         ]} />
         <IconButton label="SFTP 文件传输" active={dock !== "collapsed"} onClick={toggleFiles}><Files size={17} /></IconButton>
+        {!home && (page !== "terminal" || !tab || dock === "full") &&
+          <IconButton label="主机监控" active={layout.showMetrics} onClick={toggleMetrics}><Activity size={16} /></IconButton>}
       </div>
       <div className="app-actions">
         {updates.available && <button type="button" className="pill update-badge" onClick={() => setHelp(true)}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
@@ -1391,7 +1415,8 @@ function App() {
         </div>}
       </div>
     </header>
-    <div className="app-body" style={{ "--right-width": layout.right + "px" } as CSSProperties}>
+    <div className={monitorSummaryVisible ? "app-body with-monitor-summary" : "app-body"}
+      style={{ "--right-width": layout.right + "px" } as CSSProperties}>
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
         {workspaceView === "commands" && <QuickCommands editingConfig={editingShortcutConfig} clickAction={preferences.shortcutClick} connected={Boolean(session)}
@@ -1406,7 +1431,12 @@ function App() {
         <main className="workbench">
           <div className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
             inert={dock === "full"} aria-hidden={dock === "full"}>
-            <section className="island terminal-island" aria-label="终端工作区">
+            <section className="island terminal-island" aria-label="终端工作区" data-terminal={page === "terminal" && Boolean(tab)}
+              style={{
+                "--terminal-bg": palettes[terminalPalette].terminal.background,
+                "--terminal-fg": palettes[terminalPalette].terminal.foreground,
+                "--terminal-accent": palettes[terminalPalette].terminal.cursor,
+              } as CSSProperties}>
               <AssetsOverview shown={home} hosts={hosts} folders={folders} connected={connected} connect={pickHost} actions={hostActions}
                 latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder} moveHost={moveHost}
                 openSync={() => setSettingsOpen("sync")} openCommands={showCommands} openImport={() => setImportOpen("openSsh")} />
@@ -1434,13 +1464,16 @@ function App() {
                     onClick={() => editTerminalText()}><FilePenLine size={16} /></IconButton>
                   <IconButton label="左右分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("row")}><SplitSquareHorizontal size={16} /></IconButton>
                   <IconButton label="上下分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("column")}><SplitSquareVertical size={16} /></IconButton>
+                  <span className="monitor-control">
+                    {monitorSummaryAvailable && !layout.showMetrics
+                      ? <IconButton label={monitorSummaryVisible ? "隐藏监控摘要" : "显示监控摘要"} active={monitorSummaryVisible}
+                          onClick={() => setLayout((current) => ({ ...current, showMonitorSummary: !current.showMonitorSummary }))}><Activity size={16} /></IconButton>
+                      : <IconButton label="主机监控" active={layout.showMetrics} onClick={toggleMetrics}><Activity size={16} /></IconButton>}
+                  </span>
                 </div>
               </div>
               <div className={page === "terminal" ? "terminals" : "terminals terminal-suspended"}
-                inert={page !== "terminal"} aria-hidden={page !== "terminal"} style={{
-                "--terminal-bg": palettes[terminalPalette].terminal.background,
-                "--terminal-fg": palettes[terminalPalette].terminal.foreground,
-              } as CSSProperties}>
+                inert={page !== "terminal"} aria-hidden={page !== "terminal"}>
                 {tabs.map((entry) => {
                   const { panes, dividers } = splitLayout(entry.tree);
                   const sortedPanes = orderedPanes(entry, panes);
@@ -1489,7 +1522,8 @@ function App() {
           <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={session} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} transferStatusHost={transferStatusHost} cwd={session ? paths[session] : undefined} /></div>
         </main>
       </div>
-      {!home && <Telemetry session={session} expanded={layout.showMetrics} toggle={toggleMetrics}>
+      {!home && <Telemetry session={page === "docker" ? dockerSession : session} expanded={layout.showMetrics}
+        compact={monitorSummaryVisible} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
           {inspector === "containers" && <div className="inspector-content">
@@ -1508,7 +1542,7 @@ function App() {
           : <span>{hosts.length} 台主机</span>}
       </div>
       <div className="workspace-file-actions">
-        <button type="button" className="status-xftp glass-control" aria-pressed={dock !== "collapsed"}
+        <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
           disabled={!session && !localSession && dock === "collapsed"} onClick={toggleFiles}>
           <Files size={14} />Xftp 文件传输<ChevronUp size={12} />
         </button>
