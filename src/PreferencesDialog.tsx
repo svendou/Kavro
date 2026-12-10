@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { AppWindow, Check, Copy, FileCog, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal } from "lucide-react";
-import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, terminalSizeLimits, terminalTheme, windowLimits, windowPresetGroups } from "./preferences";
+import { AppWindow, Check, Copy, SlidersHorizontal, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal, Monitor, Moon, Sun } from "lucide-react";
+import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, terminalSizeLimits, terminalTheme, uiFonts, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
@@ -29,7 +29,7 @@ const settingsCategories = [
   ] },
   { label: "数据", pages: [
     { id: "sync", label: "同步与备份", icon: ShieldCheck },
-    { id: "config", label: "配置与更新", icon: FileCog },
+    { id: "config", label: "配置与更新", icon: SlidersHorizontal },
   ] },
 ] as const;
 const settingsPages = settingsCategories.flatMap((group) => [...group.pages]);
@@ -125,17 +125,29 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         </header>
         <div className="settings-content" ref={viewport}>
         {page === "theme" && <>
-          <SettingSection title="配色">
-            <div className="settings-field"><span>应用主题</span>
-              <SelectField label="应用主题" value={value.appTheme}
-                change={(appTheme) => update({ ...value, appTheme })}
-                options={(Object.keys(appThemes) as (keyof typeof appThemes)[]).map((key) => ({ value: key, label: appThemes[key].name }))} />
+          <SettingSection title="应用主题">
+            <div className="theme-options" role="group" aria-label="应用主题">
+              {([{ id: "system", icon: Monitor }, { id: "light", icon: Sun }, { id: "dark", icon: Moon }] as const)
+                .map(({ id, icon: Icon }) => <button type="button" key={id} aria-pressed={value.appTheme === id}
+                  onClick={() => update({ ...value, appTheme: id })}>
+                  <Icon size={16} aria-hidden="true" />{appThemes[id].name}
+                </button>)}
             </div>
-            <div className="settings-field"><span>终端配色</span>
+          </SettingSection>
+          <SettingSection title="终端">
+            <div className="settings-field"><span>配色方案</span>
               <SelectField label="终端配色" value={value.terminalPalette}
                 change={(terminalPalette) => update({ ...value, terminalPalette })}
                 options={(Object.keys(palettes) as (keyof typeof palettes)[]).map((key) => ({ value: key, label: palettes[key].name }))} />
             </div>
+            <div className="settings-field"><span>字体</span><SelectField label="终端字体" value={value.terminalFont}
+              change={(terminalFont) => update({ ...value, terminalFont })}
+              options={[{ value: "jetbrains", label: "JetBrains Mono" }, { value: "fira", label: "Fira Code" },
+                { value: "plex", label: "IBM Plex Mono" }, { value: "cascadia", label: "Cascadia Mono" },
+                { value: "system", label: "系统等宽字体" }]} /></div>
+            <div className="settings-field"><span>字号</span><SelectField label="终端字号" value={String(value.size)}
+              change={(size) => update({ ...value, size: Number(size) })}
+              options={terminalSizeOptions} /></div>
             <div className="terminal-theme-preview" aria-label="终端配色预览"
               style={{ background: palette.background, color: palette.foreground, fontFamily: terminalFonts[value.terminalFont], fontSize: value.size }}>
               <span><b style={{ color: palette.green }}>$</b> ls --color=auto
@@ -152,18 +164,10 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
               </div>
             </div>
           </SettingSection>
-          <SettingSection title="字体">
-          <div className="settings-field"><span>界面字体</span><SelectField label="界面字体" value={value.uiFont}
-            change={(uiFont) => update({ ...value, uiFont: uiFont as Preferences["uiFont"] })}
-            options={[{ value: "jetbrains", label: "JetBrains Mono" }, { value: "system", label: "系统字体" }]} /></div>
-          <div className="settings-field"><span>终端字体</span><SelectField label="终端字体" value={value.terminalFont}
-            change={(terminalFont) => update({ ...value, terminalFont: terminalFont as keyof typeof terminalFonts })}
-            options={[{ value: "jetbrains", label: "JetBrains Mono" }, { value: "fira", label: "Fira Code" },
-              { value: "plex", label: "IBM Plex Mono" }, { value: "cascadia", label: "Cascadia Mono / Consolas" },
-              { value: "system", label: "系统等宽字体" }]} /></div>
-          <div className="settings-field"><span>终端字号</span><SelectField label="终端字号" value={String(value.size)}
-            change={(size) => update({ ...value, size: Number(size) })}
-            options={terminalSizeOptions} /></div>
+          <SettingSection title="界面字体">
+            <div className="settings-field"><span>字体</span><SelectField label="界面字体" value={value.uiFont}
+              change={(uiFont) => update({ ...value, uiFont })}
+              options={(Object.keys(uiFonts) as (keyof typeof uiFonts)[]).map((key) => ({ value: key, label: uiFonts[key] }))} /></div>
           </SettingSection>
         </>}
         {page === "ssh" && <>
@@ -342,6 +346,10 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
           </SettingSection>
         </>}
         </div>
+        <footer className="settings-footer">
+          {page === "theme" && <span>更改自动保存</span>}
+          <button type="button" className="pill" onClick={close}>完成</button>
+        </footer>
       </section>
     </div>
   </Modal>;

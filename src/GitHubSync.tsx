@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
-import { Github, HardDrive, Import, Lock } from "lucide-react";
+import { Github, HardDrive, Import, LockKeyhole } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -362,7 +362,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
   </div>;
 
   return <div className="sync-settings">
-    <SyncCard title="加密口令" icon={<Lock size={15} />} action={
+    <SyncCard title="加密口令" icon={<LockKeyhole size={16} />} action={
       <span className={"sync-badge" + (confirmed ? " confirmed" : "")}>{confirmed ? "已确认" : "未确认"}</span>
     }>
       <form className="sync-passphrase" onSubmit={(event) => {

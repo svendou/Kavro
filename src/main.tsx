@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FileCode2, FolderOpen, List, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FileCode2, FilePenLine, Files, FolderOpen, List, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -41,6 +41,7 @@ import type { ExpiryRenewal } from "./expiry";
 import { useAutomaticSync } from "./automaticSync";
 import { useWindowSizing } from "./windowSizing";
 import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/fira-code";
 import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-600.css";
@@ -492,6 +493,9 @@ function App() {
   const showLeftPane = workspaceView === "commands" || showAssets;
   const home = assetPage && dock !== "full";
   const [preferences, setPreferences] = useState(readPreferences);
+  const [osTheme, setOsTheme] = useState(() => matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  const appTheme = preferences.appTheme === "system" ? osTheme : preferences.appTheme;
+  const dark = appTheme === "dark";
   const [settingsOpen, setSettingsOpen] = useState<false | "theme" | "sync">(false);
   const [logs, setLogs] = useState<LogTarget>();
   const [output, setOutput] = useState<{ title: string; content: string }>();
@@ -550,6 +554,8 @@ function App() {
     ?? dockerHosts.find((entry) => entry.host?.id === tab?.host?.id) ?? dockerHosts[0];
   const dockerSession = dockerHost?.panes.find((pane) => pane.id === dockerHost.focusedPaneId && online[pane.id])?.id
     ?? dockerHost?.panes.find((pane) => online[pane.id])?.id ?? null;
+  const statusTab = page === "docker" ? dockerHost : tab;
+  const statusOnline = page === "docker" ? Boolean(dockerSession) : Boolean(tab && online[tab.focusedPaneId]);
   useEffect(() => {
     if (desktopWindow) void desktopWindow.setTitle(tab ? tab.name + " — Kavro" : "Kavro").catch(() => undefined);
   }, [tab?.name]);
@@ -1084,9 +1090,15 @@ function App() {
     setLeftPane("commands");
   }
   useEffect(() => {
-    document.documentElement.dataset.appTheme = preferences.appTheme;
+    const scheme = matchMedia("(prefers-color-scheme: light)");
+    const update = () => setOsTheme(scheme.matches ? "light" : "dark");
+    scheme.addEventListener("change", update);
+    return () => scheme.removeEventListener("change", update);
+  }, []);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = appTheme;
     document.documentElement.dataset.uiFont = preferences.uiFont;
-  }, [preferences.appTheme, preferences.uiFont]);
+  }, [appTheme, preferences.uiFont]);
   useEffect(() => {
     function hotkey(event: KeyboardEvent) {
       if (event.isComposing || document.querySelector("dialog[open]")) return;
@@ -1226,48 +1238,52 @@ function App() {
   }} onContextMenu={(event) => {
     if (!(event.target instanceof HTMLElement && event.target.closest("input, textarea"))) event.preventDefault();
   }}>
-    {!systemTitleBar && <header className={customTitleBar ? "app-header custom-title" : macTitleBar ? "app-header mac-title" : "app-header"} data-fullscreen={fullscreen}>
-      <div className="brand" data-tauri-drag-region><img className="brand-mark" src="/kavro.png" alt="" draggable={false} data-tauri-drag-region /><h1 data-tauri-drag-region>Kavro</h1>{(customTitleBar || macTitleBar) && tab && <span className="window-host muted" data-tauri-drag-region title={tab.name}>{tab.name}</span>}</div>
+    <header className={customTitleBar ? "app-header custom-title" : macTitleBar ? "app-header mac-title" : "app-header"}
+      data-fullscreen={fullscreen}>
+      {!systemTitleBar && <div className="brand" data-tauri-drag-region>
+        <img className="brand-mark" src="/kavro.png" alt="" draggable={false} data-tauri-drag-region />
+        <h1 data-tauri-drag-region>Kavro</h1>
+      </div>}
+      <nav className="workspace-nav" aria-label="快捷导航">
+        <IconButton label="服务器 · 切换资产侧栏" caption="服务器" active={showAssets && workspaceView !== "commands"} onClick={() => {
+          setShowAssets(leftPane === "commands" || !showAssets);
+          setLeftPane("assets");
+        }}><PanelLeft size={17} /></IconButton>
+        <IconButton label="终端工作台" caption="终端" active={workspaceView === "terminal" || workspaceView === "assets"}
+          onClick={() => navigate("terminal")}><SquareTerminal size={18} /></IconButton>
+        <IconButton label="SFTP 文件传输" caption="SFTP" active={workspaceView === "files"}
+          onClick={() => navigate("files")}><Files size={18} /></IconButton>
+        <IconButton label="Docker" caption="Docker" active={workspaceView === "docker"}
+          onClick={() => navigate("docker")}><DockerIcon size={19} /></IconButton>
+        <IconButton label="快捷指令库" caption="快捷指令" active={workspaceView === "commands"} onClick={() => {
+          if (workspaceView === "commands") setLeftPane("assets"); else showCommands();
+        }} onContextMenu={(event) => {
+          event.preventDefault();
+          setCommandRailMenu({ x: event.clientX, y: event.clientY });
+        }}><Zap size={17} /></IconButton>
+        <ActionMenu label="快捷指令库操作" contextOnly context={commandRailMenu} items={[
+          { label: "新建快捷指令", action: () => { showCommands(); setCreateCommandItem("command"); } },
+          { label: "新建脚本", action: () => { showCommands(); setCreateCommandItem("script"); } },
+          { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
+        ]} />
+      </nav>
       {(customTitleBar || macTitleBar) && <div className="title-drag" data-tauri-drag-region />}
       <div className="app-actions">
         {updates.available && <button type="button" className="pill update-badge" onClick={() => setHelp(true)}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
+        <IconButton label="设置" active={Boolean(settingsOpen)} onClick={() => setSettingsOpen("theme")}><Settings size={18} /></IconButton>
+        <IconButton label="关于 Kavro" onClick={() => setHelp(true)}><CircleHelp size={17} /></IconButton>
         {customTitleBar && desktopWindow && <div className="window-buttons">
           <IconButton label="最小化" onClick={() => windowAction(() => desktopWindow.minimize())}><Minus size={15} /></IconButton>
           <IconButton label="最大化或还原" onClick={() => windowAction(() => desktopWindow.toggleMaximize())}><Maximize2 size={13} /></IconButton>
           <IconButton label="关闭窗口" onClick={() => windowAction(() => desktopWindow.close())}><X size={17} /></IconButton>
         </div>}
       </div>
-    </header>}
+    </header>
     <div className="app-body" style={{ "--right-width": layout.right + "px" } as CSSProperties}>
-      <nav className="rail" aria-label="快捷导航">
-        <div className="rail-main"><IconButton label="资产列表" active={showAssets && workspaceView !== "commands"} onClick={() => {
-          setShowAssets(leftPane === "commands" || !showAssets); setLeftPane("assets");
-        }}><PanelLeft size={18} /></IconButton>
-          <IconButton label="快捷指令库" variant="sidebar" active={workspaceView === "commands"} onClick={() => {
-            if (workspaceView === "commands") setLeftPane("assets"); else showCommands();
-          }} onContextMenu={(event) => {
-            event.preventDefault();
-            setCommandRailMenu({ x: event.clientX, y: event.clientY });
-          }}><Zap size={19} /></IconButton>
-          <ActionMenu label="快捷指令库操作" contextOnly context={commandRailMenu} items={[
-            { label: "新建快捷指令", action: () => { showCommands(); setCreateCommandItem("command"); } },
-            { label: "新建脚本", action: () => { showCommands(); setCreateCommandItem("script"); } },
-            { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
-          ]} />
-          <div className="rail-divider" aria-hidden="true" />
-          <IconButton label="终端工作台" active={workspaceView === "terminal" || workspaceView === "assets"} onClick={() => navigate("terminal")}><SquareTerminal size={20} /></IconButton>
-          <IconButton label="Xftp 文件传输" active={workspaceView === "files"} onClick={() => navigate("files")}><FolderOpen size={20} /></IconButton>
-          <IconButton label="Docker" active={workspaceView === "docker"} onClick={() => navigate("docker")}><DockerIcon size={21} /></IconButton>
-        </div>
-        <div><IconButton label="设置" onClick={() => setSettingsOpen("theme")}><Settings size={19} /></IconButton>
-          <IconButton label={systemTitleBar && updates.available ? "关于 Kavro · 有可用更新" : "关于 Kavro"} onClick={() => setHelp(true)}>
-            <CircleHelp size={20} />{systemTitleBar && updates.available && <span className="rail-update-dot" aria-hidden="true" />}
-          </IconButton></div>
-      </nav>
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
         {workspaceView === "commands" && <QuickCommands editingConfig={editingShortcutConfig} clickAction={preferences.shortcutClick} connected={Boolean(session)}
-          insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} collapse={() => setLeftPane("assets")}
+          insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark} collapse={() => setLeftPane("assets")}
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
@@ -1352,7 +1368,7 @@ function App() {
                     }}><Radio size={16} /></IconButton>
                   <IconButton label="清空终端显示" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "clear", sequence: id() }); }}><Brush size={15} /></IconButton>
                   <IconButton label="编辑器" disabled={!tab || !online[tab.focusedPaneId]}
-                    onClick={() => editTerminalText()}><FileCode2 size={15} /></IconButton>
+                    onClick={() => editTerminalText()}><FilePenLine size={16} /></IconButton>
                   <IconButton label="左右分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("row")}><SplitSquareHorizontal size={16} /></IconButton>
                   <IconButton label="上下分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("column")}><SplitSquareVertical size={16} /></IconButton>
                 </div>
@@ -1370,7 +1386,7 @@ function App() {
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
                     {pane.waitingForSource ? <div className="terminal-pane"><p className="terminal-status" role="status">
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
-                    </p></div> : <TerminalPane pane={pane} autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={preferences} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
+                    </p></div> : <TerminalPane pane={pane} autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={preferences} dark={dark} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined} onScriptPick={openScript}
                       registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
@@ -1396,7 +1412,7 @@ function App() {
             </section>
           </div>
           {dock === "split" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={170} max={600} reverse onChange={(dock) => setLayout((current) => ({ ...current, dock }))} />}
-          <div className={`dock-space ${dock}`} hidden={home}><FileDock mode={dock} setMode={setFileDock} session={session} dark={preferences.appTheme !== "light"} options={preferences.sftp} refreshFiles={refreshFiles} cwd={session ? paths[session] : undefined} /></div>
+          <div className={`dock-space ${dock}`} hidden={home}><FileDock mode={dock} setMode={setFileDock} session={session} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} cwd={session ? paths[session] : undefined} /></div>
         </main>
       </div>
       {!home && <Telemetry session={session} expanded={layout.showMetrics} toggle={toggleMetrics}>
@@ -1407,10 +1423,16 @@ function App() {
               compactHeader={inspectorTabs} />
           </div>}
           {inspector !== "containers" && <QuickCommands editingConfig={editingShortcutConfig} key={inspector} collection={inspector} clickAction={preferences.shortcutClick}
-            connected={Boolean(session)} insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={preferences.appTheme !== "light"} openLibrary={showCommands} header={inspectorTabs} />}
+            connected={Boolean(session)} insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark} openLibrary={showCommands} header={inspectorTabs} />}
         </section>
       </Telemetry>}
     </div>
+    {statusTab && !home && <footer className="workspace-status">
+      <span><i className={statusOnline ? "status-dot connected" : "status-dot"} aria-hidden="true" />
+        {statusOnline ? "已连接" : "未连接"}</span>
+      <span className="filename" title={statusTab.name}>{statusTab.name}</span>
+      {statusTab.host && <span className="filename mono" title={statusTab.host.hostname}>{statusTab.host.hostname}</span>}
+    </footer>}
     {terminalScript && <ShortcutDialog command={terminalScript.command}
       connected={session === terminalScript.pane} scriptConnected={session === terminalScript.pane && !tab?.container}
       prepareScript={(...args) => stageScript(terminalScript.pane, ...args)}

@@ -1,14 +1,22 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEventHandler, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react";
+import { Check, ChevronDown, Folder, MoreHorizontal, X } from "lucide-react";
 import type { FolderPlacement, MoveFolder, folderTree } from "./folders";
 
-export function IconButton({ label, children, onClick, onContextMenu, disabled, active, variant }: {
-  label: string; children: ReactNode; onClick: () => void; onContextMenu?: MouseEventHandler<HTMLButtonElement>; disabled?: boolean; active?: boolean; variant?: "sidebar";
+export function IconButton({ label, caption, children, onClick, onContextMenu, disabled, active }: {
+  label: string; caption?: string; children: ReactNode; onClick: () => void; onContextMenu?: MouseEventHandler<HTMLButtonElement>; disabled?: boolean; active?: boolean;
 }) {
-  return <button className={"icon" + (variant === "sidebar" ? " sidebar-toggle" : "") + (active ? " selected" : "")} type="button" title={label}
-    aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick} onContextMenu={onContextMenu}>{children}</button>;
+  return <button className={"icon" + (active ? " selected" : "")} type="button" title={label}
+    aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick} onContextMenu={onContextMenu}>
+    {children}{caption && <span className="icon-caption" aria-hidden="true">{caption}</span>}
+  </button>;
+}
+
+function finishDialogEntrance(dialog: HTMLDialogElement | null) {
+  for (const animation of dialog?.getAnimations?.() ?? []) {
+    if ("animationName" in animation && animation.animationName === "dialog-enter") animation.finish();
+  }
 }
 
 export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop, movable }: {
@@ -17,7 +25,16 @@ export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop,
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
-    ref.current?.showModal();
+    const dialog = ref.current;
+    const opener = document.activeElement?.getBoundingClientRect();
+    dialog?.showModal();
+    if (dialog && opener?.width && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const bounds = dialog.getBoundingClientRect();
+      const originX = Math.max(0, Math.min(bounds.width, opener.left + opener.width / 2 - bounds.left));
+      const originY = Math.max(0, Math.min(bounds.height, opener.top + opener.height / 2 - bounds.top));
+      dialog.style.transformOrigin = originX + "px " + originY + "px";
+    }
+    dialog?.classList.add("modal-enter");
     Array.from(ref.current?.querySelectorAll<HTMLElement>("[data-modal-focus]") ?? [])
       .find((element) => element.getClientRects().length > 0)?.focus();
   }, []);
@@ -44,6 +61,7 @@ export function Modal({ title, children, dismiss, wide, size, dismissOnBackdrop,
   }, [movable]);
   return <dialog ref={ref} className={`modal ${wide ? "wide" : size ?? ""}`} aria-labelledby={titleId}
     onCancel={(event) => { event.preventDefault(); dismiss(); }}
+    onPointerDownCapture={() => finishDialogEntrance(ref.current)}
     onPointerDown={(event) => { onBackdrop.current = event.target === event.currentTarget; }}
     onClick={(event) => {
       if (dismissOnBackdrop && onBackdrop.current && event.target === event.currentTarget) dismiss();
@@ -253,6 +271,8 @@ export function SelectField<Choice extends string>({ label, options, value, chan
   function openList(index: number) {
     const button = trigger.current;
     if (!button || !options.length) return;
+    const dialog = button.closest("dialog");
+    finishDialogEntrance(dialog);
     const rect = button.getBoundingClientRect();
     const roomAbove = rect.top - 10;
     const roomBelow = window.innerHeight - rect.bottom - 10;
@@ -262,7 +282,7 @@ export function SelectField<Choice extends string>({ label, options, value, chan
     typing.current = { text: "", time: 0 };
     setActive(index);
     setPopup({
-      host: button.closest("dialog") ?? document.body, width,
+      host: dialog ?? document.body, width,
       left: rect.left,
       ...(above ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
       maxHeight: Math.min(280, Math.max(above ? roomAbove : roomBelow, 0)),
@@ -345,7 +365,7 @@ export function SelectField<Choice extends string>({ label, options, value, chan
 }
 
 export function FolderIcon() {
-  return <span className="folder-icon" aria-hidden="true" />;
+  return <Folder className="folder-icon" size={16} aria-hidden="true" />;
 }
 
 export type MenuItem = { label: string; action: () => void; danger?: boolean; disabled?: boolean };

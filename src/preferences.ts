@@ -36,6 +36,7 @@ export function normalizeProxy(value: string) {
 }
 
 export const appThemes = {
+  system: { name: "系统" },
   dark: { name: "深色" },
   light: { name: "浅色" },
 } as const;
@@ -44,7 +45,7 @@ export const palettes = {
   monokai: {
     name: "Monokai",
     terminal: {
-      background: "#19191c", foreground: "#f8f8f2", cursor: "#f8f8f0", selectionBackground: "#49483e",
+      background: "#272822", foreground: "#f8f8f2", cursor: "#f8f8f0", selectionBackground: "#49483e",
       black: "#242424", red: "#f92672", green: "#a6e22e", yellow: "#e6db74", blue: "#66d9ef",
       magenta: "#ae81ff", cyan: "#a1efe4", white: "#f8f8f2", brightBlack: "#75715e",
       brightRed: "#ff6188", brightGreen: "#b7ed59", brightYellow: "#fcf394", brightBlue: "#78dce8",
@@ -155,12 +156,18 @@ export function terminalTheme(name: keyof typeof palettes) {
   return { ...colors, cursorAccent: colors.background };
 }
 
+export const uiFonts = {
+  noto: "思源黑体",
+  jetbrains: "JetBrains Mono",
+  system: "系统字体",
+} as const;
+
 export const terminalFonts = {
-  jetbrains: '"JetBrains Mono Variable", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace',
-  fira: '"Fira Code Variable", "Microsoft YaHei UI", "PingFang SC", monospace',
-  plex: '"IBM Plex Mono", "Microsoft YaHei UI", "PingFang SC", monospace',
-  cascadia: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace',
-  system: 'ui-monospace, "SFMono-Regular", Consolas, "Microsoft YaHei UI", monospace',
+  jetbrains: '"JetBrains Mono Variable", "Noto Sans SC Variable", monospace',
+  fira: '"Fira Code Variable", "Noto Sans SC Variable", monospace',
+  plex: '"IBM Plex Mono", "Noto Sans SC Variable", monospace',
+  cascadia: '"Cascadia Mono", "Noto Sans SC Variable", monospace',
+  system: 'ui-monospace, "Noto Sans SC Variable", monospace',
 } as const;
 export const shortcuts = [
   { group: "基础", key: "newHost", name: "新建 SSH 连接", default: "Ctrl+Shift+N" },
@@ -224,7 +231,7 @@ export type Preferences = {
   appTheme: keyof typeof appThemes;
   terminalPalette: keyof typeof palettes;
   terminalFont: keyof typeof terminalFonts;
-  uiFont: "jetbrains" | "system";
+  uiFont: keyof typeof uiFonts;
   size: number;
   windowMode: WindowMode;
   windowPreset: WindowPreset;
@@ -242,7 +249,7 @@ export type Preferences = {
   ssh: typeof sshDefaults;
 };
 export const defaults: Preferences = {
-  appTheme: "dark", terminalPalette: "monokai", terminalFont: "jetbrains", uiFont: "system", size: 13,
+  appTheme: "dark", terminalPalette: "monokai", terminalFont: "jetbrains", uiFont: "noto", size: 13,
   shortcutClick: "paste", windowMode: "fit", windowPreset: "1920x1080", networkProxy: "",
   windowCustomSize: { width: 1440, height: 900 }, rememberOnResize: true,
   hotkeyPlatform: isMac ? "macos" : "other",
@@ -276,7 +283,7 @@ export function readPreferences(): Preferences {
       appTheme: value.appTheme && Object.hasOwn(appThemes, value.appTheme) ? value.appTheme : defaults.appTheme,
       terminalPalette: terminalPalette && Object.hasOwn(palettes, terminalPalette) ? terminalPalette : defaults.terminalPalette,
       terminalFont: value.terminalFont && Object.hasOwn(terminalFonts, value.terminalFont) ? value.terminalFont : defaults.terminalFont,
-      uiFont: value.uiFont === "jetbrains" ? "jetbrains" : defaults.uiFont,
+      uiFont: value.uiFont && Object.hasOwn(uiFonts, value.uiFont) ? value.uiFont : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
       shortcutClick: value.shortcutClick === "execute" ? "execute" : defaults.shortcutClick,
       windowMode: value.windowMode === "remember" || value.windowMode === "fixed" || value.windowMode === "fit"

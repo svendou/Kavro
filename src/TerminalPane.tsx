@@ -81,6 +81,7 @@ type Props = {
   pane: Pane;
   autoFocus: boolean;
   preferences: Preferences;
+  dark: boolean;
   zoom: (delta: number) => void;
   onPath: (id: string, path: string) => void;
   onStatus: (id: string, connected: boolean) => void;
@@ -99,7 +100,7 @@ type Props = {
   tool?: TerminalTool;
 };
 
-export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
+export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef(autoFocus);
   focusOnOpen.current = autoFocus;
@@ -1113,7 +1114,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
         <button type="button" className="icon" aria-label="关闭查找" onClick={hideSearch}>×</button>
       </form>}
       {editor && <Suspense fallback={<Modal title="终端编辑器" dismiss={closeEditor}><div className="dialog-content">正在打开编辑器…</div></Modal>}>
-        <TerminalEditor initialText={editor.text} initialType={editor.language} dark={preferences.appTheme !== "light"}
+        <TerminalEditor initialText={editor.text} initialType={editor.language} dark={dark}
           canStageMysql={!pane.local && !pane.container} dismiss={closeEditor}
           fill={(text, mysql, signal) => {
             if (!fillFromEditor.current) return Promise.reject(new Error("终端已断开，请重新连接后再填入。"));
