@@ -3,7 +3,7 @@ import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } fr
 import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronUp, File, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2 } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, File, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2, X } from "lucide-react";
 import { bytes, hasDesktop, nativeDropPoint, isWindows, id, message, request } from "./data";
 import type { Directory, Entry, Progress } from "./data";
 import { isMac } from "./preferences";
@@ -569,9 +569,9 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
   </section>;
 }
 
-export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, dark }: {
+export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, dark, transferStatusHost }: {
   mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; cwd?: string;
-  options: Preferences["sftp"]; refreshFiles: number; dark: boolean;
+  options: Preferences["sftp"]; refreshFiles: number; dark: boolean; transferStatusHost: HTMLElement | null;
 }) {
   const [follow, setFollow] = useState(options.follow);
   useEffect(() => setFollow(options.follow), [options.follow]);
@@ -861,15 +861,22 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   clipboardTarget.current = mode !== "collapsed" && !remoteLocked && session && remote.data
     ? { session, remoteDir: remote.data.path } : undefined;
   return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
-    {mode === "collapsed" && <header className="panel-header">
-      <button className="file-restore" title="展开文件面板" onClick={() => setMode("split")}>
-        <FolderOpen size={16} /><strong>Xftp 文件传输</strong><span className="filename mono">{remote.data?.path ?? "未连接"}</span>
-        {fileCount && <span className="mono file-transfer-count">{fileCount}</span>}
-        {job && <><progress aria-label="传输进度" max={100} value={progressValue} /><span className="mono">{Math.round(progressValue)}%</span></>}
-        <ChevronUp size={16} />
-      </button>
-      <button className="icon" type="button" title="全屏文件管理" aria-label="全屏文件管理" onClick={() => setMode("full")}><Maximize2 size={16} /></button>
-    </header>}
+    {transferStatusHost && (job || (mode !== "collapsed" && result)) && createPortal(
+      <div className="status-transfer">
+        <span role="status" className={"filename" + (result?.error ? " inline-error" : "")}
+          title={[job?.name ?? result?.text, result?.path].filter(Boolean).join(" · ")}>
+          {job?.name ?? result?.text}
+        </span>
+        {job && <>
+          {fileCount && <span className="mono file-transfer-count">{fileCount}</span>}
+          <progress aria-label="传输进度" max={100} value={progressValue} />
+          <span className="mono">{Math.round(progressValue)}%</span>
+          <button type="button" className="icon" title="取消传输" aria-label="取消传输" onClick={() => {
+            cancelled.current = true;
+            void request("cancel_transfer", { token: job.token });
+          }}><X size={13} /></button>
+        </>}
+      </div>, transferStatusHost)}
     {mode !== "collapsed" && <>
       <div className={"file-sides " + options.layout}>
         {options.layout !== "remote" && <FileBrowser remote={false} session={session} enabled dir={local} busy={localLocked} operationBusy={operationBusy}
@@ -885,13 +892,6 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
           </button>
         </div>} />
       </div>
-      <footer className="transfer-status" role="status">
-        <ArrowUpFromLine size={14} />
-        <span className={result?.error ? "inline-error" : ""} title={result?.path}>{job?.name ?? result?.text ?? "传输队列为空"}</span>
-        {fileCount && <span className="mono file-transfer-count">{fileCount}</span>}
-        {job && <><progress aria-label="传输进度" max={100} value={progressValue} /><span className="mono">{Math.round(progressValue)}%</span>
-          <button type="button" className="pill" onClick={() => { cancelled.current = true; void request("cancel_transfer", { token: job.token }); }}>取消传输</button></>}
-      </footer>
     </>}
     {conflict && <Modal title={conflict.folder ? "确认合并文件夹" : "确认替换"} dismiss={() => finishConflict(false)}>
       <div className="dialog-content file-conflict">

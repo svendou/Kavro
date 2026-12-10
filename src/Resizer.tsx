@@ -9,7 +9,7 @@ export function Resizer({ label, axis, value, min, max, onChange, reverse = fals
   const direction = reverse ? -1 : 1;
   const update = (next: number) => onChange(Math.max(min, Math.min(max, Math.round(next))));
   return <div className={"resizer " + axis} tabIndex={0} role="separator" aria-label={label}
-    aria-orientation={axis === "x" ? "vertical" : "horizontal"} aria-valuenow={snap?.collapsed ? 34 : value} aria-valuemin={snap ? 34 : min} aria-valuemax={max}
+    aria-orientation={axis === "x" ? "vertical" : "horizontal"} aria-valuenow={snap?.collapsed ? 0 : value} aria-valuemin={snap ? 0 : min} aria-valuemax={max}
     onPointerDown={(event) => {
       if (event.button !== 0 || !event.isPrimary) return;
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -35,9 +35,11 @@ export function Resizer({ label, axis, value, min, max, onChange, reverse = fals
       drag.current = null;
       const position = axis === "x" ? event.clientX : event.clientY;
       const next = start.initial + direction * start.scale * (position - start.coordinate);
-      if (snap && start.changed && next < snap.below) {
-        snap.collapse(start.initial);
-      }
+      if (!start.changed) return;
+      if (snap && next < snap.below) snap.collapse(start.initial);
+      else update(next);
+      const scope = relative ? event.currentTarget.closest(".pane-set") : null;
+      requestAnimationFrame(() => window.dispatchEvent(new CustomEvent("kavro-resize-end", { detail: scope })));
     }}
     onPointerCancel={() => { drag.current = null; }}
     onKeyDown={(event) => {

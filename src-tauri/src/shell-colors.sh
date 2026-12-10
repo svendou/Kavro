@@ -1,26 +1,23 @@
 # Applied after the user's Bash startup scripts.
-if [[ -z $NO_COLOR ]]; then
+if [[ -z ${NO_COLOR:-} ]]; then
   for kavro_tool in ls grep diff; do
     if [[ $(type -t "$kavro_tool") == file ]] && command "$kavro_tool" --color=auto --version >/dev/null 2>&1; then
       alias "$kavro_tool=$kavro_tool --color=auto"
-      if [[ $kavro_tool == ls ]]; then
-        # Replace the GNU defaults without changing a custom palette.
-        kavro_ls_colors=":${LS_COLORS:-ow=34;42:tw=30;42:st=37;44}:"
-        kavro_ls_colors=${kavro_ls_colors//:ow=34;42:/:ow=01;04;34:}
-        kavro_ls_colors=${kavro_ls_colors//:tw=30;42:/:tw=01;04;34:}
-        kavro_ls_colors=${kavro_ls_colors//:st=37;44:/:st=01;04;34:}
-        kavro_ls_colors=${kavro_ls_colors#:}
-        export LS_COLORS="${kavro_ls_colors%:}"
-        unset kavro_ls_colors
-      fi
     fi
   done
   unset kavro_tool
+  if [[ ${BASH_ALIASES[ls]-} == 'ls --color=auto' ]]; then
+    # Debian-style startup often sets the stock GNU palette. Preserve custom palettes.
+    if [[ ! ${LS_COLORS+x} ]] || { [[ -n $LS_COLORS ]] &&
+      [[ $(command dircolors -b 2>/dev/null) == "LS_COLORS='$LS_COLORS';"$'\nexport LS_COLORS' ]]; }; then
+      export LS_COLORS='di=34:ln=36:ex=32:ow=38;5;114;48;5;22:tw=38;5;114;48;5;22:pi=33:so=35:bd=33:cd=33:or=01;31'
+    fi
+  fi
 fi
 
-if [[ $(type -t docker) == file && -z $NO_COLOR ]]; then
+if [[ $(type -t docker) == file && -z ${NO_COLOR:-} ]]; then
   docker() {
-    if [[ -t 1 && -t 2 && -z $NO_COLOR ]]; then
+    if [[ -t 1 && -t 2 && -z ${NO_COLOR:-} ]]; then
       case "$*" in
         "ps"|"ps -a"|"ps --all"|"images"|"images -a"|"images --all"|"image ls"|"image ls -a"|"image ls --all")
           command docker "$@" | awk -v command="$1" '

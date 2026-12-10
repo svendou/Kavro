@@ -693,6 +693,7 @@ async fn open_ssh(
     id: String,
     host: ssh::Connection,
     enhanced: Option<bool>,
+    compact_prompt: Option<bool>,
     log_directory: Option<String>,
     plain_logs: Option<bool>,
     window: WebviewWindow,
@@ -722,6 +723,7 @@ async fn open_ssh(
         size: (cols, rows),
         container: None,
         enhanced: enhanced.unwrap_or(true),
+        compact_prompt: compact_prompt.unwrap_or(false),
         log_directory: terminal_log_path(window.app_handle(), log_directory),
         plain_logs: plain_logs.unwrap_or(true),
         window: window.label(),
@@ -784,6 +786,7 @@ async fn split_ssh(
     id: String,
     source: String,
     enhanced: Option<bool>,
+    compact_prompt: Option<bool>,
     log_directory: Option<String>,
     plain_logs: Option<bool>,
     window: WebviewWindow,
@@ -799,6 +802,7 @@ async fn split_ssh(
         size: (cols, rows),
         container,
         enhanced: enhanced.unwrap_or(true),
+        compact_prompt: compact_prompt.unwrap_or(false),
         log_directory: terminal_log_path(window.app_handle(), log_directory),
         plain_logs: plain_logs.unwrap_or(true),
         window: window.label(),
@@ -807,8 +811,13 @@ async fn split_ssh(
 }
 
 #[tauri::command]
-async fn terminal_input(id: String, data: String, state: State<'_, Workspace>) -> Reply<()> {
-    terminal::send(&id, terminal::Input::Write(data), &state).await
+async fn terminal_input(
+    request: tauri::ipc::Request<'_>,
+    window: WebviewWindow,
+    state: State<'_, Workspace>,
+) -> Reply<()> {
+    let (id, bytes) = terminal::read_input_request(&request)?;
+    terminal::send(id, window.label(), terminal::Input::Write(bytes), &state).await
 }
 
 #[tauri::command]
@@ -816,9 +825,10 @@ async fn terminal_resize(
     id: String,
     cols: u16,
     rows: u16,
+    window: WebviewWindow,
     state: State<'_, Workspace>,
 ) -> Reply<()> {
-    terminal::send(&id, terminal::Input::Resize(cols, rows), &state).await
+    terminal::send(&id, window.label(), terminal::Input::Resize(cols, rows), &state).await
 }
 
 #[tauri::command]

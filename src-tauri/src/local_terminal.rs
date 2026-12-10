@@ -200,12 +200,12 @@ pub async fn open_local_terminal(
 
 #[tauri::command]
 pub async fn local_terminal_input(
-    id: String,
-    data: String,
+    request: tauri::ipc::Request<'_>,
     window: WebviewWindow,
     terminals: State<'_, LocalTerminals>,
 ) -> Reply<()> {
-    let key = key(&window, &id)?;
+    let (id, bytes) = crate::terminal::read_input_request(&request)?;
+    let key = key(&window, id)?;
     let writer = terminals
         .0
         .lock()
@@ -217,7 +217,7 @@ pub async fn local_terminal_input(
     tauri::async_runtime::spawn_blocking(move || {
         let mut writer = writer.lock().unwrap();
         writer
-            .write_all(data.as_bytes())
+            .write_all(&bytes)
             .and_then(|_| writer.flush())
             .map_err(|error| error.to_string())
     })

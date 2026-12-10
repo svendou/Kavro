@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FileCode2, FilePenLine, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, ChevronUp, CircleHelp, FileCode2, FilePenLine, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -46,7 +46,9 @@ import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/fira-code";
 import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-500.css";
 import "@fontsource/ibm-plex-mono/latin-600.css";
+import "./terminalFonts.css";
 import "./style.css";
 
 const desktopWindow = hasDesktop ? getCurrentWindow() : undefined;
@@ -331,7 +333,6 @@ function Assets({ hosts, folders, selected, connected, expandedFolders, setExpan
         <button type="button" className="pill" onClick={openSync}>从 GitHub 恢复</button>
       </EmptyCard>)}
     </div>
-    <footer className="asset-footer"><span>{hosts.length} 台主机{folders.length ? ` · ${folders.length} 个文件夹` : ""}</span></footer>
   </aside>;
 }
 
@@ -429,8 +430,10 @@ function App() {
   const [page, setPage] = useState<"assets" | "terminal" | "docker">(() => tabs.length ? "terminal" : "assets");
   const assetSearch = useRef<HTMLInputElement>(null);
   const assetLatency = useAssetLatency();
-  const [dock, setDock] = useState<DockMode>("collapsed");
+  const [remoteDock, setRemoteDock] = useState<DockMode>("collapsed");
+  const [localDock, setLocalDock] = useState<DockMode>("collapsed");
   const [refreshFiles, setRefreshFiles] = useState(0);
+  const [transferStatusHost, setTransferStatusHost] = useState<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState(readLayout);
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [broadcastIds, setBroadcastIds] = useState<string[]>([]);
@@ -490,7 +493,15 @@ function App() {
     const command = findRunnableShortcut(id);
     if (command) setTerminalScript({ command, pane });
   }, []);
-  const assetPage = page === "assets" || (page === "terminal" && !tabs.length);
+  const tab = tabs.find((entry) => entry.id === active);
+  const localSession = Boolean(tab?.panes.some((pane) => pane.local));
+  const dock = localSession ? localDock : remoteDock;
+  const setDock = localSession ? setLocalDock : setRemoteDock;
+  useLayoutEffect(() => {
+    if (localSession) setLocalDock("collapsed");
+    else setRemoteDock((current) => current === "full" ? "split" : current);
+  }, [tab?.id, localSession]);
+  const assetPage = page === "assets";
   const activeView = dock === "full" ? undefined : assetPage ? "assets" : page;
   const workspaceView = dock === "full" ? "files" : page === "docker" ? "docker" : leftPane === "commands" ? "commands" : assetPage ? "assets" : "terminal";
   const showLeftPane = workspaceView === "commands" || showAssets;
@@ -525,7 +536,6 @@ function App() {
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [help, setHelp] = useState(false);
-  const tab = tabs.find((tab) => tab.id === active);
   const broadcastPanes = (broadcastOpen || broadcastIds.length > 0) ? tabs.flatMap((entry, tabIndex) => !entry.host || entry.container ? [] :
     orderedPanes(entry).map((pane, index): BroadcastTarget => ({
       id: pane.id,
@@ -735,7 +745,8 @@ function App() {
     if (!remaining.length) {
       setPage("assets");
       setLeftPane("assets");
-      setDock("collapsed");
+      setLocalDock("collapsed");
+      setRemoteDock("collapsed");
       if (initialProfile && desktopWindow?.label !== "main") void desktopWindow?.close().catch((error) => notify(message(error)));
     }
   }, [hosts, tabs, abandonPrompts, notify]);
@@ -777,7 +788,8 @@ function App() {
     setActive((current) => remaining.some((tab) => tab.id === current) ? current : remaining.at(-1)?.id ?? "");
     if (!remaining.length) {
       setPage("assets");
-      setDock("collapsed");
+      setLocalDock("collapsed");
+      setRemoteDock("collapsed");
       if (initialProfile && desktopWindow?.label !== "main") void desktopWindow?.close().catch((error) => notify(message(error)));
     }
   }, [terminatedPanes, tabs, abandonPrompts, notify]);
@@ -822,7 +834,6 @@ function App() {
     setTabs((current) => [...current, tab]);
     setActive(tab.id);
     setPage("terminal");
-    setDock((current) => current === "full" ? "split" : current);
   }
   function addHost(group?: string) {
     setNewGroup(group);
@@ -912,7 +923,7 @@ function App() {
     if (!keepLibrary) setLeftPane("assets");
     setActive(key);
     setPage("terminal");
-    if (dock === "full") setDock("split");
+    setDock((current) => current === "full" ? "split" : current);
   }
   function reconnect(entry: WorkspaceTab, host = hosts.find((item) => item.id === entry.host?.id) ?? entry.host,
     paneId = entry.focusedPaneId, automatic = false) {
@@ -1111,9 +1122,8 @@ function App() {
   }, []);
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = appTheme;
-    document.documentElement.dataset.uiFont = preferences.uiFont;
     if (customTitleBar || macTitleBar) void desktopWindow?.setTheme(appTheme).catch(() => undefined);
-  }, [appTheme, preferences.uiFont]);
+  }, [appTheme]);
   useEffect(() => {
     const enableMaterial = () => { document.documentElement.dataset.windowMaterial = "native"; };
     if (macTitleBar) enableMaterial();
@@ -1343,19 +1353,20 @@ function App() {
         <img className="brand-mark" src="/kavro.png" alt="" draggable={false} data-tauri-drag-region />
         <h1 data-tauri-drag-region>Kavro</h1>
       </div>}
-      <nav className="workspace-nav" aria-label="快捷导航">
+        <IconButton label="切换资产侧栏" active={showAssets && workspaceView !== "commands"} onClick={toggleAssets}><PanelLeft size={16} /></IconButton>
+      <nav className="workspace-nav glass-control" aria-label="快捷导航"
+        data-view={activeView}>
         <IconButton label="服务器列表" caption="服务器" active={activeView === "assets"}
           onClick={showAssetPage}><Server size={17} /></IconButton>
         <IconButton label="终端工作台" caption="终端" active={activeView === "terminal"}
-          onClick={() => tabs.length ? navigate("terminal") : openLocal()}><SquareTerminal size={18} /></IconButton>
+          onClick={() => navigate("terminal")}><SquareTerminal size={18} /></IconButton>
         <IconButton label="Docker" caption="Docker" active={activeView === "docker"}
           onClick={() => navigate("docker")}><DockerIcon size={19} /></IconButton>
       </nav>
       {sessionTabs}
       <div className="title-drag" data-tauri-drag-region />
       <div className="panel-toggles" aria-label="工作区面板">
-        <IconButton label="切换资产侧栏" active={showAssets && workspaceView !== "commands"} onClick={toggleAssets}><PanelLeft size={16} /></IconButton>
-        <IconButton label="SFTP 文件传输" active={dock !== "collapsed"} onClick={toggleFiles}><Files size={17} /></IconButton>
+        <IconButton label="命令面板" onClick={() => setPaletteOpen(true)}><Search size={16} /></IconButton>
         <IconButton label="快捷指令库" active={workspaceView === "commands"} onClick={() => {
           if (workspaceView === "commands") setLeftPane("assets"); else showCommands();
         }} onContextMenu={(event) => {
@@ -1367,7 +1378,7 @@ function App() {
           { label: "新建脚本", action: () => { showCommands(); setCreateCommandItem("script"); } },
           { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
         ]} />
-        <IconButton label="命令面板" onClick={() => setPaletteOpen(true)}><Search size={16} /></IconButton>
+        <IconButton label="SFTP 文件传输" active={dock !== "collapsed"} onClick={toggleFiles}><Files size={17} /></IconButton>
       </div>
       <div className="app-actions">
         {updates.available && <button type="button" className="pill update-badge" onClick={() => setHelp(true)}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
@@ -1393,11 +1404,18 @@ function App() {
           moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
-          <div className="terminal-space" hidden={dock === "full"}>
+          <div className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
+            inert={dock === "full"} aria-hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区">
               <AssetsOverview shown={home} hosts={hosts} folders={folders} connected={connected} connect={pickHost} actions={hostActions}
                 latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder} moveHost={moveHost}
                 openSync={() => setSettingsOpen("sync")} openCommands={showCommands} openImport={() => setImportOpen("openSsh")} />
+              {page === "terminal" && !tab && <div className="terminal-empty">
+                <EmptyCard icon={<SquareTerminal size={20} />} title="没有打开的终端">
+                  <button type="button" className="pill primary" onClick={showAssetPage}>服务器列表</button>
+                  <button type="button" className="pill" disabled={!hasDesktop} onClick={openLocal}>新建本地终端</button>
+                </EmptyCard>
+              </div>}
               <div className="terminal-toolbar" hidden={page !== "terminal" || !tab}>
                 <div className="breadcrumb">{tabGroup && tabGroup !== rootGroup && <><span title={assetTree.label(tabGroup)}>{assetTree.label(tabGroup)}</span><ChevronRight size={13} /></>}<strong>{tab?.name ?? "终端"}</strong>
                   {session && paths[session] && <><ChevronRight size={13} /><span className="mono">{paths[session]}</span></>}</div>
@@ -1418,20 +1436,23 @@ function App() {
                   <IconButton label="上下分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("column")}><SplitSquareVertical size={16} /></IconButton>
                 </div>
               </div>
-              <div className="terminals" style={{
+              <div className={page === "terminal" ? "terminals" : "terminals terminal-suspended"}
+                inert={page !== "terminal"} aria-hidden={page !== "terminal"} style={{
                 "--terminal-bg": palettes[terminalPalette].terminal.background,
                 "--terminal-fg": palettes[terminalPalette].terminal.foreground,
-              } as CSSProperties} hidden={page !== "terminal" || assetPage}>
+              } as CSSProperties}>
                 {tabs.map((entry) => {
                   const { panes, dividers } = splitLayout(entry.tree);
                   const sortedPanes = orderedPanes(entry, panes);
-                  return <div key={entry.id} hidden={entry.id !== active} className="pane-set">
+                  return <div key={entry.id} inert={entry.id !== active} aria-hidden={entry.id !== active}
+                    className={entry.id === active ? "pane-set" : "pane-set inactive"}>
                   {sortedPanes.map((pane, index) => <div className={"pane-slot" + (entry.focusedPaneId === pane.id ? " focused" : "")} key={pane.id}
                     style={paneStyle(panes[pane.id])}>
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
                     {pane.waitingForSource ? <div className="terminal-pane"><p className="terminal-status" role="status">
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
-                    </p></div> : <TerminalPane pane={pane} autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={terminalPreferences} dark={dark} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
+                    </p></div> : <TerminalPane pane={pane} visible={page === "terminal" && dock !== "full" && entry.id === active}
+                      autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={terminalPreferences} dark={dark} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined} onScriptPick={openScript}
                       registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
@@ -1465,7 +1486,7 @@ function App() {
               setLayout((current) => ({ ...current, dock: height }));
               setDock("split");
             }} />}
-          <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={session} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} cwd={session ? paths[session] : undefined} /></div>
+          <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={session} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} transferStatusHost={transferStatusHost} cwd={session ? paths[session] : undefined} /></div>
         </main>
       </div>
       {!home && <Telemetry session={session} expanded={layout.showMetrics} toggle={toggleMetrics}>
@@ -1481,12 +1502,22 @@ function App() {
       </Telemetry>}
     </div>
     <footer className="workspace-status">
-      <span>{hosts.length} 台主机</span>
-      <span><i className={statusOnline ? "status-dot connected" : "status-dot"} aria-hidden="true" />
+      <div className="workspace-connection"><span><i className={statusOnline ? "status-dot connected" : "status-dot"} aria-hidden="true" />
         {statusOnline ? "已连接" : "未连接"}</span>
-      {statusTab && <span className="filename" title={statusTab.name}>{statusTab.name}</span>}
-      <span className="status-location filename mono" title={statusPath}>{statusPath ?? ""}</span>
-      <span className="mono">UTF-8</span>
+        {statusOnline && statusTab ? <span className="filename" title={statusTab.name}>{statusTab.name}</span>
+          : <span>{hosts.length} 台主机</span>}
+      </div>
+      <div className="workspace-file-actions">
+        <button type="button" className="status-xftp glass-control" aria-pressed={dock !== "collapsed"}
+          disabled={!session && !localSession && dock === "collapsed"} onClick={toggleFiles}>
+          <Files size={14} />Xftp 文件传输<ChevronUp size={12} />
+        </button>
+        <div className="workspace-transfer" ref={setTransferStatusHost} />
+      </div>
+      <div className="workspace-location">
+        {statusPath && <span className="filename mono" title={statusPath}>{statusPath}</span>}
+        <span className="mono">UTF-8</span>
+      </div>
     </footer>
     {paletteOpen && <CommandPalette hosts={hosts} dismiss={() => setPaletteOpen(false)} connect={pickHost}
       openCommand={(command) => setPaletteCommand({ command, session })} />}

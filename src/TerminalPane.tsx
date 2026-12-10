@@ -2,14 +2,9 @@ import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { quoteCommandArgument } from "./commandParameters";
 import { runnableShortcuts, shortcutSuggestions } from "./shortcuts";
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "@xterm/addon-search";
-import { WebLinksAddon } from "@xterm/addon-web-links";
-import { WebglAddon } from "@xterm/addon-webgl";
+import type { Terminal } from "@xterm/xterm";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { FileCode2, LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request, isWindows } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane } from "./data";
@@ -17,9 +12,10 @@ import { ActionMenu, Modal } from "./ui";
 import { normalizeScript } from "./scriptType";
 import { createPasteEcho } from "./terminalPasteEcho";
 import type { ScriptType } from "./scriptType";
-import { isMac, terminalFonts, terminalTheme } from "./preferences";
+import { isMac, terminalBoldWeight, terminalFonts, terminalFontWeight, terminalLineHeight, terminalTheme } from "./preferences";
 import type { Preferences } from "./preferences";
-import "@xterm/xterm/css/xterm.css";
+import { createXtermEngine, enableXtermGpu, onXtermUserInput } from "./terminalEngine";
+import type { TerminalSearch } from "./terminalEngine";
 
 const TerminalEditor = lazy(() => import("./TerminalEditor").then(({ TerminalEditor }) => ({ default: TerminalEditor })));
 
@@ -53,16 +49,8 @@ const commonCommands = ["ls -la", "pwd", "df -h", "du -sh ", "free -h", "docker 
 
 export type BroadcastInput = { kind: "keys" | "paste"; text: string };
 
-// The xterm 5.5 public onData event mixes user input and protocol replies.
-// Its core signals user input synchronously before the corresponding data event.
-function onXtermUserInput(terminal: Terminal, listener: () => void) {
-  type InputOrigin = { onUserInput?: (handler: () => void) => { dispose: () => void } };
-  const { _core } = terminal as unknown as { _core?: { coreService?: InputOrigin } };
-  return _core?.coreService?.onUserInput?.(listener);
-}
-
 type ScriptPicker = { query: string; items: ReturnType<typeof runnableShortcuts>; index: number };
-type ScriptPickerPosition = { left: number; top?: number; bottom?: number; maxHeight: number };
+type ScriptPickerPosition = { left: number; anchorY: number; above: boolean; maxHeight: number };
 
 // IDs are shared with StartupStage in the desktop backend.
 const sshStartupStages: Partial<Record<number, readonly [string, string]>> = {
@@ -79,6 +67,7 @@ type CursorOverlay = { text: string; left: number; top: number; rowHeight: numbe
 
 type Props = {
   pane: Pane;
+  visible: boolean;
   autoFocus: boolean;
   preferences: Preferences;
   dark: boolean;
@@ -100,10 +89,12 @@ type Props = {
   tool?: TerminalTool;
 };
 
-export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
+export function TerminalPane({ pane, visible, autoFocus, preferences, dark, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef(autoFocus);
   focusOnOpen.current = autoFocus;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const term = useRef<Terminal | null>(null);
   const pasteInput = useRef<(text: string, broadcast: boolean, execute?: boolean, shortcut?: boolean) => void>(undefined);
   const [editor, setEditor] = useState<{ text: string; language?: ScriptType }>();
@@ -119,11 +110,10 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
     void readText().then((value) => { if (paste === pasteInput.current) paste?.(value, true); })
       .catch((error) => notify(message(error)));
   }
-  const webglAddon = useRef<WebglAddon | undefined>(undefined);
   const refit = useRef<() => void>(undefined);
   const currentPreferences = useRef(preferences);
   currentPreferences.current = preferences;
-  const finder = useRef<SearchAddon | null>(null);
+  const finder = useRef<TerminalSearch | null>(null);
   const scriptListId = useId();
   const scriptSelection = useRef<(id: string) => void>(undefined);
   const currentScriptPicker = useRef<ScriptPicker | undefined>(undefined);
@@ -163,13 +153,8 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
   const [prediction, setPrediction] = useState<CursorOverlay>();
   const [localEcho, setLocalEcho] = useState<CursorOverlay>();
   const [fontsReady, setFontsReady] = useState(false);
-  useEffect(() => {
-    let active = true;
-    const ready = () => { if (active) setFontsReady(true); };
-    const timer = setTimeout(ready, 1800);
-    void document.fonts.load(`13px ${terminalFonts[currentPreferences.current.terminalFont].split(",")[0]}`).then(ready, ready);
-    return () => { active = false; clearTimeout(timer); };
-  }, []);
+  const fontFamily = terminalFonts[preferences.terminalFont].family;
+  const fontWeight = terminalFontWeight(preferences.terminalPalette);
   const [context, setContext] = useState<{ x: number; y: number }>();
   useEffect(() => {
     if (tool?.action === "search") {
@@ -208,19 +193,6 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
     terminal.options.cursorStyle = preferences.terminal.cursorStyle;
     terminal.options.cursorBlink = preferences.terminal.cursorBlink;
     terminal.options.scrollback = preferences.terminal.scrollback;
-    const font = terminalFonts[preferences.terminalFont];
-    if (terminal.options.fontSize !== preferences.size || terminal.options.fontFamily !== font) {
-      terminal.options.fontSize = preferences.size;
-      refit.current?.();
-      if (terminal.options.fontFamily !== font) {
-        const updateFont = () => {
-          if (term.current !== terminal || terminalFonts[currentPreferences.current.terminalFont] !== font) return;
-          terminal.options.fontFamily = font;
-          refit.current?.();
-        };
-        void document.fonts.load(`${preferences.size}px ${font.split(",")[0]}`).then(updateFont, updateFont);
-      }
-    }
     if (!preferences.suggest) setPrediction(undefined);
   }, [preferences]);
   useEffect(() => {
@@ -270,37 +242,31 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
     }
     let opened = false;
     let ended = false;
-    let resizeTimer: ReturnType<typeof setTimeout>;
+    let fitFrame = 0;
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const options = currentPreferences.current;
-    const terminal = new Terminal({
+    const requestedFont = terminalFonts[options.terminalFont].family;
+    const weight = terminalFontWeight(options.terminalPalette);
+    const { terminal, fit, search } = createXtermEngine({
       allowProposedApi: true,
       allowTransparency: true,
       minimumContrastRatio: 4.5,
       cursorBlink: options.terminal.cursorBlink,
       rightClickSelectsWord: false,
       cursorStyle: options.terminal.cursorStyle,
-      fontFamily: document.fonts.check("13px " + terminalFonts[options.terminalFont].split(",")[0])
-        ? terminalFonts[options.terminalFont] : terminalFonts.system,
+      fontFamily: document.fonts.check(weight + " " + options.size + "px " + requestedFont, "W中文\ue0b0")
+        ? requestedFont : "ui-monospace, monospace",
       fontSize: options.size,
-      fontWeight: 400,
-      fontWeightBold: 600,
+      fontWeight: weight,
+      fontWeightBold: terminalBoldWeight,
       letterSpacing: 0,
-      lineHeight: 1.25,
+      lineHeight: terminalLineHeight,
       scrollback: options.terminal.scrollback,
       theme: terminalTheme(options.terminalPalette),
-    });
+    }, (uri) => void openUrl(uri).catch((error) => notify(message(error))));
     const pasteEcho = createPasteEcho((bytes) => { if (mounted) terminal.write(bytes); });
-    const fit = new FitAddon();
-    terminal.loadAddon(fit);
-    terminal.loadAddon(new Unicode11Addon());
     term.current = terminal;
-    const search = new SearchAddon();
     finder.current = search;
-    terminal.loadAddon(search);
-    terminal.loadAddon(new WebLinksAddon((event, uri) => {
-      event.preventDefault();
-      if (/^https?:\/\//i.test(uri)) void openUrl(uri).catch((error) => notify(message(error)));
-    }));
     let command: string | undefined;
     let suggestion = "";
     let recovering = false;
@@ -315,21 +281,49 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
     for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.addEventListener(event, updateSuggestions);
     let inputCell: { x: number; y: number } | undefined;
     let overlayFrame = 0;
+    let overlayTimer: ReturnType<typeof setTimeout> | undefined;
+    let outputWindowStart = -Infinity;
+    let outputWindowBytes = 0;
+    let heavyOutputUntil = 0;
+    let predictionDirty = false;
+    let recoveryReady = false;
+    function noteOutput(bytes: number) {
+      const now = performance.now();
+      if (now - outputWindowStart >= 16) {
+        outputWindowStart = now;
+        outputWindowBytes = 0;
+      }
+      outputWindowBytes += bytes;
+      if (outputWindowBytes > 4096) heavyOutputUntil = now + 75;
+    }
     function scheduleOverlays() {
-      if (overlayFrame || (!suggestion && !predictionVisible && !echoVisible && !currentScriptPicker.current)) return;
+      if (!visibleRef.current || overlayFrame || overlayTimer !== undefined) return;
+      if (!predictionDirty && !suggestion && !predictionVisible && !recovering && !echoVisible
+        && !currentScriptPicker.current && !(echoAllowed && command && currentPreferences.current.terminal.localEcho)) return;
       overlayFrame = requestAnimationFrame(() => {
         overlayFrame = 0;
+        const idleIn = heavyOutputUntil - performance.now();
+        if (idleIn > 0) {
+          predictionVisible = false;
+          setPrediction(undefined);
+          hideLocalEcho();
+          overlayTimer = setTimeout(() => {
+            overlayTimer = undefined;
+            scheduleOverlays();
+          }, idleIn);
+          return;
+        }
         positionOverlays();
       });
     }
     const cursorLayout = terminal.onScroll(scheduleOverlays);
     function cursorPosition() {
+      const buffer = terminal.buffer.active;
+      if (!terminal.cols || !terminal.rows || buffer.type !== "normal" || buffer.viewportY !== buffer.baseY) return;
       const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
       const frame = element?.parentElement?.getBoundingClientRect();
-      const buffer = terminal.buffer.active;
-      if (!screen?.clientWidth || !frame || !terminal.cols || !terminal.rows || buffer.type !== "normal"
-        || buffer.viewportY !== buffer.baseY) return;
-      const bounds = screen.getBoundingClientRect();
+      const bounds = screen?.getBoundingClientRect();
+      if (!frame || !bounds?.width || !bounds.height) return;
       const rowHeight = bounds.height / terminal.rows;
       const columnWidth = bounds.width / terminal.cols;
       return {
@@ -338,10 +332,9 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
         rowHeight, columnWidth, frame,
       };
     }
-    function positionScripts() {
+    function positionScripts(cursor: ReturnType<typeof cursorPosition>) {
       const picker = currentScriptPicker.current;
       if (!picker) return;
-      const cursor = cursorPosition();
       if (!cursor) { updateScriptPicker(); return; }
       const { frame, top, rowHeight } = cursor;
       const gap = 6;
@@ -355,9 +348,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       if (maxHeight < 24) { updateScriptPicker(); return; }
       const width = Math.min(310, frame.width - 2 * gap);
       const left = Math.max(gap, Math.min(cursor.left, frame.width - width - gap));
-      setScriptPosition(placeBelow
-        ? { left, top: below, maxHeight }
-        : { left, bottom: frame.height - above, maxHeight });
+      setScriptPosition({ left, anchorY: placeBelow ? below : above, above: !placeBelow, maxHeight });
     }
     function hideLocalEcho() {
       if (echoVisible) setLocalEcho(undefined);
@@ -368,7 +359,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       clearTimeout(echoTimer);
       hideLocalEcho();
     }
-    function positionLocalEcho() {
+    function positionLocalEcho(cursor: ReturnType<typeof cursorPosition>) {
       if (!currentPreferences.current.terminal.localEcho || !echoAllowed || !inputCell || !command) {
         hideLocalEcho();
         return;
@@ -380,7 +371,6 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
         stopLocalEcho();
         return;
       }
-      const cursor = cursorPosition();
       const line = buffer.getLine(row);
       const confirmed = line?.translateToString(false, inputCell.x, buffer.cursorX);
       if (confirmed === undefined || !command.startsWith(confirmed)) { stopLocalEcho(); return; }
@@ -399,17 +389,20 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       });
     }
     function positionOverlays() {
-      positionPrediction();
-      positionLocalEcho();
-      positionScripts();
+      recoverEchoedCommand();
+      if (predictionDirty) updateSuggestion();
+      const cursor = suggestion || currentScriptPicker.current || (echoAllowed && command && currentPreferences.current.terminal.localEcho)
+        ? cursorPosition() : undefined;
+      positionPrediction(cursor);
+      positionLocalEcho(cursor);
+      positionScripts(cursor);
     }
-    function positionPrediction() {
+    function positionPrediction(cursor: ReturnType<typeof cursorPosition>) {
       predictionVisible = false;
       if (!currentPreferences.current.suggest || !suggestion) {
         setPrediction(undefined);
         return;
       }
-      const cursor = cursorPosition();
       if (!cursor) {
         setPrediction(undefined);
         return;
@@ -436,29 +429,41 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       });
     }
     const predictionLayout = terminal.onWriteParsed(() => {
-      if (recovering && inputCell) {
-        const buffer = terminal.buffer.active;
-        const row = buffer.cursorY + buffer.baseY;
-        const line = buffer.getLine(row);
-        if (row !== inputCell.y || buffer.cursorX < inputCell.x || buffer.type !== "normal") {
-          recovering = false;
-        } else if (!line?.translateToString(true, buffer.cursorX).trim()) {
-          const echoed = line?.translateToString(false, inputCell.x, buffer.cursorX);
-          if (echoed !== undefined && /^[ -~]{0,512}$/.test(echoed)) {
-            command = echoed;
-            recovering = false;
-            refreshPrediction();
-            return;
-          }
-        }
-      }
+      if (recovering) recoveryReady = true;
       scheduleOverlays();
     });
+    function recoverEchoedCommand() {
+      if (!recoveryReady || !recovering || !inputCell) return;
+      recoveryReady = false;
+      const buffer = terminal.buffer.active;
+      const row = buffer.cursorY + buffer.baseY;
+      if (row !== inputCell.y || buffer.cursorX < inputCell.x || buffer.type !== "normal") {
+        recovering = false;
+        return;
+      }
+      const line = buffer.getLine(row);
+      if (line?.translateToString(true, buffer.cursorX).trim()) return;
+      const echoed = line?.translateToString(false, inputCell.x, buffer.cursorX);
+      if (echoed !== undefined && /^[ -~]{0,512}$/.test(echoed)) {
+        command = echoed;
+        recovering = false;
+        predictionDirty = true;
+      }
+    }
+    function updateSuggestion() {
+      predictionDirty = false;
+      const prefix = command;
+      const settings = currentPreferences.current;
+      if (!settings.suggest || !prefix || prefix.length < 2) { suggestion = ""; return; }
+      const matches = (candidate: string) => candidate.length > prefix.length && candidate.startsWith(prefix);
+      const recent = historyKey && settings.terminal.history ? recentCommands.get(historyKey) : undefined;
+      const candidate = history.find(matches) ?? recent?.find(matches) ?? favorites.find(matches) ?? commonCommands.find(matches);
+      suggestion = candidate?.slice(prefix.length) ?? "";
+    }
     function refreshPrediction() {
-      suggestion = currentPreferences.current.suggest && command && command.length >= 2
-        ? [...history, ...(historyKey && currentPreferences.current.terminal.history ? recentCommands.get(historyKey) ?? [] : []), ...favorites, ...commonCommands].find((candidate) => candidate.length > command!.length && candidate.startsWith(command!))?.slice(command.length) ?? ""
-        : "";
-      positionPrediction();
+      predictionVisible = false;
+      predictionDirty = true;
+      scheduleOverlays();
     }
     const keepClear = terminal.parser.registerCsiHandler({ final: "J" }, (params) =>
       currentPreferences.current.terminal.preserveClear && params[0] === 3);
@@ -532,7 +537,6 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       }
       return true;
     });
-    terminal.unicode.activeVersion = "11";
     terminal.open(element);
     fit.fit();
 
@@ -553,13 +557,16 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       }
       return true;
     });
+    const encoder = new TextEncoder();
     const inputCommand = pane.local ? "local_terminal_input" : "terminal_input";
+    const sendInput = (data: string) =>
+      request(inputCommand, encoder.encode(data), { headers: { "x-kavro-terminal-id": pane.id } });
     const resizeCommand = pane.local ? "local_terminal_resize" : "terminal_resize";
     const closeCommand = pane.local ? "close_local_terminal" : "close_terminal";
     let transmitting = false;
     let queuedInput = "";
     let inputRevision = 0;
-    let mysqlPromptRevision = -1;
+    let parsedOutputRevision = -1;
     let pendingTerminalWrites = 0;
     let queuedEditorInput: { text: string; mysqlRevision?: number; signal: AbortSignal; resolve: () => void; reject: (error: unknown) => void } | undefined;
     async function flushInput() {
@@ -569,7 +576,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
           if (queuedInput) {
             const data = queuedInput;
             queuedInput = "";
-            await request(inputCommand, { id: pane.id, data });
+            await sendInput(data);
             continue;
           }
           const editorWrite = queuedEditorInput!;
@@ -582,7 +589,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
               if (!bracketed && /[\n\t]/.test(text)) {
                 throw new Error("当前程序不支持整块粘贴。MySQL 可选择「SQL 脚本」，或先在远端打开 Vi 再填入。");
               }
-              if (!bracketed && new TextEncoder().encode(text).length > 4095) {
+              if (!bracketed && encoder.encode(text).length > 4095) {
                 throw new Error("当前程序不支持整块粘贴，单行文本也超过了终端可安全接收的长度。");
               }
               const data = bracketed ? "\x1b[200~" + text + "\x1b[201~" : text;
@@ -591,7 +598,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
               command = undefined;
               refreshPrediction();
               inputRevision++;
-              await request(inputCommand, { id: pane.id, data });
+              await sendInput(data);
             } catch (error) {
               editorWrite.reject(error);
               continue;
@@ -644,7 +651,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
         && /^(?:mysql|MariaDB \[[^\]]+\])> $/i.test(before) && !line.translateToString(true, buffer.cursorX);
     }
     function requireMysqlPrompt(revision: number) {
-      if (pendingTerminalWrites || revision !== inputRevision || mysqlPromptRevision !== revision || !hasMysqlPrompt()) {
+      if (pendingTerminalWrites || revision !== inputRevision || parsedOutputRevision !== revision || !hasMysqlPrompt()) {
         throw new Error("请先进入 MySQL 或 MariaDB，在空白提示符处使用「SQL 脚本」。");
       }
     }
@@ -708,11 +715,12 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
         }
         const items = runnableShortcuts().filter((item) => item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
         updateScriptPicker(items.length ? { query, items, index: 0 } : undefined);
-        if (items.length) positionScripts();
+        if (items.length) scheduleOverlays();
         return;
       }
-      if (!fromUser || data !== "@" || !sshTerminal || !cursorPosition()) return;
+      if (!fromUser || data !== "@" || !sshTerminal) return;
       const buffer = terminal.buffer.active;
+      if (buffer.type !== "normal" || buffer.viewportY !== buffer.baseY) return;
       const row = buffer.cursorY + buffer.baseY;
       const line = buffer.getLine(row);
       const atMarkedPrompt = command === "" && !recovering && inputCell?.x === buffer.cursorX && inputCell.y === row;
@@ -722,7 +730,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       const items = runnableShortcuts();
       if (!items.length) return;
       updateScriptPicker({ query: "", items, index: 0 });
-      positionScripts();
+      scheduleOverlays();
     }
     scriptSelection.current = (id) => {
       const picker = currentScriptPicker.current;
@@ -760,6 +768,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
         else if (/^[ -~]+$/.test(data) && command.length + data.length <= 512) command += data;
         else {
           recovering = data === "\t" || /^\x1b(?:\[|O)[A-DFH]$/.test(data);
+          recoveryReady = false;
           command = undefined;
         }
         refreshPrediction();
@@ -769,37 +778,66 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       else if (echoAllowed && currentPreferences.current.terminal.localEcho) {
         clearTimeout(echoTimer);
         echoTimer = setTimeout(stopLocalEcho, 1200);
-        positionLocalEcho();
+        scheduleOverlays();
       }
       writeInput(data);
     });
+    function fitToPanel() {
+      if (mounted && visibleRef.current && element?.clientWidth && element.clientHeight) {
+        fit.fit();
+        scheduleOverlays();
+      }
+    }
     function scheduleFit() {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        if (mounted && element?.clientWidth && element.clientHeight) {
-          fit.fit();
-          positionOverlays();
-        }
-      }, 55);
+      if (!visibleRef.current || fitFrame) return;
+      fitFrame = requestAnimationFrame(() => {
+        fitFrame = 0;
+        fitToPanel();
+      });
     }
     refit.current = scheduleFit;
     let resizePending = false;
+    let lastResize = -Infinity;
     let nextSize: { cols: number; rows: number } | undefined;
     function sendResize(cols: number, rows: number) {
       nextSize = { cols, rows };
-      if (opened && !ended && !resizePending) void flushResize();
+      scheduleResize();
+    }
+    let finalResize = false;
+    function scheduleResize() {
+      if (!mounted || !opened || ended || resizePending || resizeTimer !== undefined || !nextSize) return;
+      const wait = finalResize ? 0 : Math.max(0, 60 - (performance.now() - lastResize));
+      if (wait === 0) void flushResize();
+      else resizeTimer = setTimeout(() => { resizeTimer = undefined; void flushResize(); }, wait);
     }
     async function flushResize() {
+      if (!mounted || ended || !nextSize) return;
+      const size = nextSize;
+      nextSize = undefined;
+      finalResize = false;
       resizePending = true;
+      lastResize = performance.now();
       try {
-        while (mounted && !ended && nextSize) {
-          const size = nextSize;
-          nextSize = undefined;
-          await request(resizeCommand, { id: pane.id, ...size });
-        }
-      } catch { nextSize = undefined; }
-      finally { resizePending = false; }
+        await request(resizeCommand, { id: pane.id, ...size });
+      } catch { /* The session can close while a resize is in flight. */ }
+      finally {
+        resizePending = false;
+        scheduleResize();
+      }
     }
+    function commitPanelSize(event: Event) {
+      const scope = (event as CustomEvent<Element | null>).detail;
+      if (!element || !visibleRef.current || (scope && !scope.contains(element))) return;
+      cancelAnimationFrame(fitFrame);
+      fitFrame = 0;
+      fitToPanel();
+      if (!nextSize) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = undefined;
+      finalResize = true;
+      scheduleResize();
+    }
+    window.addEventListener("kavro-resize-end", commitPanelSize);
     const resize = terminal.onResize(({ cols, rows }) => sendResize(cols, rows));
     const selection = terminal.onSelectionChange(() => {
       if (!currentPreferences.current.terminal.copyOnSelect) return;
@@ -821,7 +859,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       let acknowledged = 0;
       let acknowledgeScheduled = false;
       function acknowledge(bytes: number) {
-        if (!mounted) return;
+        if (!mounted || stream !== activeEventStream) return;
         acknowledged += bytes;
         if (acknowledgeScheduled) return;
         acknowledgeScheduled = true;
@@ -829,7 +867,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
           acknowledgeScheduled = false;
           const bytes = acknowledged;
           acknowledged = 0;
-          if (mounted) void request("acknowledge_terminal_output", { id: pane.id, bytes }).catch(() => undefined);
+          if (mounted && stream === activeEventStream) void request("acknowledge_terminal_output", { id: pane.id, bytes }).catch(() => undefined);
         });
       }
       events.onmessage = (event) => {
@@ -845,12 +883,11 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
           }
           const output = pasteEcho.filter(payload);
           const revision = inputRevision;
+          noteOutput(output.length);
           pendingTerminalWrites++;
           terminal.write(output, () => {
             pendingTerminalWrites--;
-            if (output.length && revision === inputRevision) {
-              mysqlPromptRevision = hasMysqlPrompt() ? revision : -1;
-            }
+            if (output.length && revision === inputRevision) parsedOutputRevision = revision;
             if (frame[0] === 1) acknowledge(payload.length);
           });
         } else if (frame[0] === 3) notify(decoder.decode(payload));
@@ -900,6 +937,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       const args = {
         id: pane.id, cols: terminal.cols, rows: terminal.rows,
         enhanced: options.terminal.enhanced,
+        compactPrompt: options.terminal.compactPrompt,
         logDirectory: options.terminal.logEnabled ? options.terminal.logDirectory : null,
         plainLogs: options.terminal.plainLogs,
       };
@@ -982,8 +1020,10 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       for (const name of timingNames) performance.clearMeasures(name);
       for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.removeEventListener(event, updateSuggestions);
       observer.disconnect();
+      window.removeEventListener("kavro-resize-end", commitPanelSize);
       resize.dispose();
       refit.current = undefined;
+      cancelAnimationFrame(fitFrame);
       clearTimeout(resizeTimer);
       clearTimeout(outputHintTimer);
       element.removeEventListener("paste", clipboardPaste, true);
@@ -1004,9 +1044,9 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
       predictionLayout.dispose();
       cursorLayout.dispose();
       cancelAnimationFrame(overlayFrame);
+      clearTimeout(overlayTimer);
       selection.dispose();
       bell.dispose();
-      webglAddon.current = undefined;
       terminal.dispose();
       term.current = null;
       finder.current = null;
@@ -1015,21 +1055,36 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
   }, [pane, onPath, onStatus, onExit, trust, saveTrust, askCredential, notify, registerBroadcastReceiver, forwardTerminalInput]);
 
   useEffect(() => {
+    if (visible) refit.current?.();
+  }, [visible]);
+
+  useEffect(() => {
     const terminal = term.current;
-    if (!terminal || !fontsReady) return;
-    terminal.options.fontFamily = terminalFonts[currentPreferences.current.terminalFont];
-    if (!preferences.terminal.gpuAcceleration) {
-      webglAddon.current?.dispose();
-      webglAddon.current = undefined;
-    } else if (!webglAddon.current) {
-      const addon = new WebglAddon();
-      addon.onContextLoss(() => { addon.dispose(); webglAddon.current = undefined; });
-      try {
-        terminal.loadAddon(addon);
-        webglAddon.current = addon;
-      } catch { addon.dispose(); }
-    }
+    if (!terminal) return;
+    const size = preferences.size;
+    terminal.options.fontSize = size;
+    terminal.options.fontWeight = fontWeight;
     refit.current?.();
+
+    let current = true;
+    const apply = () => {
+      if (!current || term.current !== terminal) return;
+      terminal.options.fontFamily = fontFamily;
+      terminal.clearTextureAtlas();
+      terminal.refresh(0, terminal.rows - 1);
+      refit.current?.();
+      setFontsReady(true);
+    };
+    void Promise.allSettled([fontWeight, terminalBoldWeight].map((weight) =>
+      document.fonts.load(weight + " " + size + "px " + fontFamily, "W中文\ue0b0")
+    )).then(apply);
+    return () => { current = false; };
+  }, [pane, fontFamily, fontWeight, preferences.size]);
+
+  useEffect(() => {
+    const terminal = term.current;
+    if (!terminal || !fontsReady || !preferences.terminal.gpuAcceleration) return;
+    return enableXtermGpu(terminal, () => term.current === terminal, () => refit.current?.());
   }, [pane, fontsReady, preferences.terminal.gpuAcceleration]);
 
   const retryDelay = [3, 6, 12, 20, 30][retry];
@@ -1081,10 +1136,10 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
           else mouseAction(preferences.terminal.rightClick);
         }} />
       {preferences.terminal.localEcho && localEcho && <code className="terminal-prediction terminal-local-echo" aria-hidden="true"
-        style={{ left: localEcho.left, top: localEcho.top, fontSize: preferences.size, fontFamily: terminalFonts[preferences.terminalFont],
+        style={{ transform: "translate3d(" + localEcho.left + "px, " + localEcho.top + "px, 0)", fontSize: preferences.size, fontFamily, fontWeight,
           height: localEcho.rowHeight, maxWidth: localEcho.maxWidth, lineHeight: localEcho.rowHeight + "px" }}>{localEcho.text}</code>}
       {prediction && <code className="terminal-prediction" title="按 Tab 或右方向键接受" aria-hidden="true"
-        style={{ left: prediction.left, top: prediction.top, fontSize: preferences.size, fontFamily: terminalFonts[preferences.terminalFont], height: prediction.rowHeight, maxWidth: prediction.maxWidth, lineHeight: prediction.rowHeight + "px" }}>{prediction.text}</code>}
+        style={{ transform: "translate3d(" + prediction.left + "px, " + prediction.top + "px, 0)", fontSize: preferences.size, fontFamily, fontWeight, height: prediction.rowHeight, maxWidth: prediction.maxWidth, lineHeight: prediction.rowHeight + "px" }}>{prediction.text}</code>}
       <ActionMenu label="终端操作" contextOnly context={context} restoreFocus={() => term.current?.focus()} items={[
         { label: "复制", disabled: !term.current?.hasSelection(), action: () => {
           const selection = term.current?.getSelection();
@@ -1097,7 +1152,11 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
         { label: "查找", action: () => { setFind(true); findInput.current?.focus(); } },
         { label: "清屏", action: () => term.current?.clear() },
       ]} />
-      {scriptPicker && scriptPosition && <div className="terminal-script-picker" style={scriptPosition}>
+      {scriptPicker && scriptPosition && <div className="terminal-script-picker" style={{
+        maxHeight: scriptPosition.maxHeight,
+        transform: "translate3d(" + scriptPosition.left + "px, " + scriptPosition.anchorY + "px, 0)"
+          + (scriptPosition.above ? " translateY(-100%)" : ""),
+      }}>
         <div role="listbox" aria-label="本机脚本" id={scriptListId} className="terminal-script-options">
           {scriptPicker.items.map((item, index) => {
             const start = item.name.toLocaleLowerCase().indexOf(scriptPicker.query.toLocaleLowerCase());

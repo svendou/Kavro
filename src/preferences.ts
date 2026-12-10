@@ -42,6 +42,30 @@ export const appThemes = {
 } as const;
 
 export const palettes = {
+  obsidian: {
+    name: "Cold Obsidian",
+    terminal: {
+      background: "#0e1014c2", foreground: "#e2e8f0", cursor: "#2dd4bf", cursorAccent: "#0e1014",
+      selectionBackground: "rgba(45, 212, 191, 0.25)",
+      black: "#1e293b", red: "#f87171", green: "#4ade80", yellow: "#fbbf24", blue: "#38bdf8",
+      magenta: "#c084fc", cyan: "#5eead4", white: "#e2e8f0", brightBlack: "#64748b",
+      brightRed: "#fca5a5", brightGreen: "#86efac", brightYellow: "#fde047", brightBlue: "#7dd3fc",
+      brightMagenta: "#d8b4fe", brightCyan: "#99f6e4", brightWhite: "#f8fafc",
+    },
+    directoryHighlight: { background: "#1b3d2c", foreground: "#86efac" },
+  },
+  ice: {
+    name: "Crisp Ice",
+    terminal: {
+      background: "#fcfdffd6", foreground: "#1e293b", cursor: "#0d9488", cursorAccent: "#ffffff",
+      selectionBackground: "rgba(13, 148, 136, 0.18)",
+      black: "#0f172a", red: "#dc2626", green: "#15803d", yellow: "#b45309", blue: "#0284c7",
+      magenta: "#9333ea", cyan: "#0f766e", white: "#475569", brightBlack: "#64748b",
+      brightRed: "#ef4444", brightGreen: "#16a34a", brightYellow: "#d97706", brightBlue: "#2563eb",
+      brightMagenta: "#a855f7", brightCyan: "#0d9488", brightWhite: "#1e293b",
+    },
+    directoryHighlight: { background: "#dcefea", foreground: "#166534" },
+  },
   monokai: {
     name: "Monokai",
     terminal: {
@@ -149,26 +173,45 @@ export const palettes = {
       brightBlue: "#839496", brightMagenta: "#6c71c4", brightCyan: "#93a1a1", brightWhite: "#fdf6e3",
     },
   },
-} satisfies Record<string, { name: string; terminal: ITheme }>;
+} satisfies Record<string, { name: string; terminal: ITheme; directoryHighlight?: { background: string; foreground: string } }>;
 
-export function terminalTheme(name: keyof typeof palettes) {
-  const colors = palettes[name].terminal;
-  return { ...colors, background: colors.background + "eb", cursorAccent: colors.background };
+export const terminalLineHeight = 1.4;
+export const terminalBoldWeight = 600;
+
+export function terminalTheme(name: keyof typeof palettes): ITheme {
+  const palette = palettes[name];
+  const colors: ITheme = palette.terminal;
+  const background = colors.background!;
+  if ("directoryHighlight" in palette) {
+    // The enhanced Bash directory colours use these two extended ANSI green slots.
+    const extendedAnsi: string[] = [];
+    extendedAnsi[22 - 16] = palette.directoryHighlight.background;
+    extendedAnsi[114 - 16] = palette.directoryHighlight.foreground;
+    return { ...colors, extendedAnsi };
+  }
+  return { ...colors, cursorAccent: background };
 }
 
-export const uiFonts = {
-  noto: "思源黑体",
-  jetbrains: "JetBrains Mono",
-  system: "系统字体",
-} as const;
+const terminalSystemFallback = '"SF Mono", "Cascadia Code", "PingFang SC", "Microsoft YaHei", "Noto Sans SC Variable", monospace';
+const mapleTerminalFace = '"Maple Mono NF CN", ';
+const jetBrainsTerminalFace = '"JetBrainsMono Nerd Font", ';
+const terminalFallback = mapleTerminalFace + jetBrainsTerminalFace + terminalSystemFallback;
 
 export const terminalFonts = {
-  jetbrains: '"JetBrains Mono Variable", "Noto Sans SC Variable", monospace',
-  fira: '"Fira Code Variable", "Noto Sans SC Variable", monospace',
-  plex: '"IBM Plex Mono", "Noto Sans SC Variable", monospace',
-  cascadia: '"Cascadia Mono", "Noto Sans SC Variable", monospace',
-  system: 'ui-monospace, "Noto Sans SC Variable", monospace',
+  maple: { label: "Maple Mono NF CN", family: terminalFallback },
+  jetbrainsNerd: { label: "JetBrainsMono Nerd Font", family: jetBrainsTerminalFace + mapleTerminalFace + terminalSystemFallback },
+  meslo: { label: "MesloLGS NF", family: '"MesloLGS NF", ' + terminalFallback },
+  geist: { label: "Geist Mono", family: '"Geist Mono Variable", ' + terminalFallback },
+  jetbrains: { label: "JetBrains Mono", family: '"JetBrains Mono Variable", ' + terminalFallback },
+  fira: { label: "Fira Code", family: '"Fira Code Variable", ' + terminalFallback },
+  plex: { label: "IBM Plex Mono", family: '"IBM Plex Mono", ' + terminalFallback },
+  cascadia: { label: "Cascadia Mono", family: '"Cascadia Mono", ' + terminalFallback },
+  system: { label: "系统等宽字体", family: 'ui-monospace, ' + terminalFallback },
 } as const;
+
+export function terminalFontWeight(palette: keyof typeof palettes) {
+  return palette === "ice" || palette === "light" || palette === "solarizedLight" ? 500 : 400;
+}
 export const shortcuts = [
   { group: "基础", key: "newHost", name: "新建 SSH 连接", default: "Ctrl+Shift+N" },
   { group: "基础", key: "find", name: "查找终端内容", default: "Ctrl+F" },
@@ -199,7 +242,7 @@ export const shortcuts = [
 
 export type MouseAction = "none" | "menu" | "copy" | "paste";
 export const terminalDefaults = {
-  copyOnSelect: true, autoReconnect: false, enhanced: true, history: true, gpuAcceleration: false, localEcho: false,
+  copyOnSelect: true, autoReconnect: false, enhanced: true, compactPrompt: false, history: true, gpuAcceleration: false, localEcho: false,
   bell: false, ctrlV: false, smartCopy: false, plainLogs: true, cursorBlink: true, cursorStyle: "bar" as "bar" | "block" | "underline", scrollback: 5000, preserveClear: false,
   logEnabled: false, logDirectory: "",
   middleClick: (isLinux ? "paste" : "none") as MouseAction, rightClick: "paste" as MouseAction,
@@ -269,7 +312,6 @@ export type Preferences = {
   terminalPalette: keyof typeof palettes;
   lightTerminal: boolean;
   terminalFont: keyof typeof terminalFonts;
-  uiFont: keyof typeof uiFonts;
   size: number;
   windowMode: WindowMode;
   windowPreset: WindowPreset;
@@ -288,7 +330,7 @@ export type Preferences = {
   ssh: typeof sshDefaults;
 };
 export const defaults: Preferences = {
-  appTheme: "dark", terminalPalette: "monokai", lightTerminal: false, terminalFont: "jetbrains", uiFont: "noto", size: 13,
+  appTheme: "dark", terminalPalette: "obsidian", lightTerminal: false, terminalFont: "maple", size: 13.5,
   shortcutClick: "paste", windowMode: "fit", windowPreset: "1920x1080", networkProxy: "",
   windowCustomSize: { width: 1440, height: 900 }, rememberOnResize: true,
   hotkeyPlatform: isMac ? "macos" : "other",
@@ -300,11 +342,11 @@ export const defaults: Preferences = {
   ssh: sshDefaults,
 };
 export function activeTerminalPalette(preferences: Preferences, dark: boolean) {
-  return !dark && preferences.lightTerminal ? "light" : preferences.terminalPalette;
+  return !dark && preferences.lightTerminal ? "ice" : preferences.terminalPalette;
 }
 
 export const terminalSizeLimits = { min: 10, max: 28 };
-export const clampSize = (size: number) => Math.min(terminalSizeLimits.max, Math.max(terminalSizeLimits.min, Math.round(size)));
+export const clampSize = (size: number) => Math.min(terminalSizeLimits.max, Math.max(terminalSizeLimits.min, Math.round(size * 2) / 2));
 function bounded(value: unknown, fallback: number, max: number) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(0, Math.floor(value))) : fallback;
 }
@@ -328,7 +370,6 @@ export function readPreferences(): Preferences {
       terminalPalette: terminalPalette && Object.hasOwn(palettes, terminalPalette) ? terminalPalette : defaults.terminalPalette,
       lightTerminal: value.lightTerminal === true,
       terminalFont: value.terminalFont && Object.hasOwn(terminalFonts, value.terminalFont) ? value.terminalFont : defaults.terminalFont,
-      uiFont: value.uiFont && Object.hasOwn(uiFonts, value.uiFont) ? value.uiFont : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
       shortcutClick: value.shortcutClick === "execute" ? "execute" : defaults.shortcutClick,
       windowMode: value.windowMode === "remember" || value.windowMode === "fixed" || value.windowMode === "fit"
@@ -345,7 +386,7 @@ export function readPreferences(): Preferences {
       updatePolicy: value.updatePolicy === "notify" || value.updatePolicy === "off" ? value.updatePolicy : defaults.updatePolicy,
       wheelZoom: value.wheelZoom !== false,
       suggest: value.suggest !== false,
-      terminal: { ...terminalDefaults, ...terminal, gpuAcceleration: terminal.gpuAcceleration === true, scrollback: bounded(value.terminal?.scrollback, 5000, 50000),
+      terminal: { ...terminalDefaults, ...terminal, compactPrompt: terminal.compactPrompt === true, gpuAcceleration: terminal.gpuAcceleration === true, scrollback: bounded(value.terminal?.scrollback, 5000, 50000),
         logEnabled: value.terminal?.logEnabled ?? Boolean(value.terminal?.logDirectory?.trim()),
         logDirectory: typeof value.terminal?.logDirectory === "string" ? value.terminal.logDirectory : "" },
       ssh: {

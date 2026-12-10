@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AppWindow, Check, Copy, SlidersHorizontal, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal, Monitor, Moon, Sun } from "lucide-react";
-import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, terminalSizeLimits, terminalTheme, terminalShortcut, uiFonts, windowLimits, windowPresetGroups } from "./preferences";
+import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalBoldWeight, terminalFonts, terminalFontWeight, terminalLineHeight, terminalSizeLimits, terminalTheme, terminalShortcut, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
@@ -10,8 +10,8 @@ import type { AutomaticSync } from "./automaticSync";
 import { message, request } from "./data";
 import { finishConfigWrites, initConfig } from "./settings";
 
-const terminalSizeOptions = Array.from({ length: terminalSizeLimits.max - terminalSizeLimits.min + 1 }, (_, index) => {
-  const size = index + terminalSizeLimits.min;
+const terminalSizeOptions = Array.from({ length: (terminalSizeLimits.max - terminalSizeLimits.min) * 2 + 1 }, (_, index) => {
+  const size = index / 2 + terminalSizeLimits.min;
   return { value: String(size), label: size + " px" };
 });
 
@@ -97,7 +97,10 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
     setError("");
   };
   const selected = settingsPages.find(({ id }) => id === page)!;
-  const palette = terminalTheme(activeTerminalPalette(value, dark));
+  const paletteId = activeTerminalPalette(value, dark);
+  const palette = terminalTheme(paletteId);
+  const scheme = palettes[paletteId];
+  const directoryHighlight = "directoryHighlight" in scheme ? scheme.directoryHighlight : undefined;
   const ansiRows = [
     [palette.black, palette.red, palette.green, palette.yellow, palette.blue, palette.magenta, palette.cyan, palette.white],
     [palette.brightBlack, palette.brightRed, palette.brightGreen, palette.brightYellow, palette.brightBlue,
@@ -137,6 +140,8 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
           <SettingSection title="终端">
             <div className="settings-field"><span>配色方案</span>
               <SelectField label="终端配色" value={value.terminalPalette}
+                selectedLabel={palettes[activeTerminalPalette(value, dark)].name}
+                disabled={!dark && value.lightTerminal}
                 change={(terminalPalette) => update({ ...value, terminalPalette })}
                 options={(Object.keys(palettes) as (keyof typeof palettes)[]).map((key) => ({ value: key, label: palettes[key].name }))} />
             </div>
@@ -147,20 +152,23 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
             </label>
             <div className="settings-field"><span>字体</span><SelectField label="终端字体" value={value.terminalFont}
               change={(terminalFont) => update({ ...value, terminalFont })}
-              options={[{ value: "jetbrains", label: "JetBrains Mono" }, { value: "fira", label: "Fira Code" },
-                { value: "plex", label: "IBM Plex Mono" }, { value: "cascadia", label: "Cascadia Mono" },
-                { value: "system", label: "系统等宽字体" }]} /></div>
+              options={(Object.keys(terminalFonts) as (keyof typeof terminalFonts)[])
+                .map((key) => ({ value: key, label: terminalFonts[key].label }))} /></div>
             <div className="settings-field"><span>字号</span><SelectField label="终端字号" value={String(value.size)}
               change={(size) => update({ ...value, size: Number(size) })}
               options={terminalSizeOptions} /></div>
             <div className="terminal-theme-preview" aria-label="终端配色预览"
-              style={{ background: palette.background, color: palette.foreground, fontFamily: terminalFonts[value.terminalFont], fontSize: value.size }}>
-              <span><b style={{ color: palette.green }}>$</b> ls --color=auto
-                <i className="terminal-preview-cursor" style={{ background: palette.cursor }} aria-hidden="true" />
+              style={{ background: palette.background, color: palette.foreground, fontFamily: terminalFonts[value.terminalFont].family,
+                fontSize: value.size, lineHeight: terminalLineHeight, fontWeight: terminalFontWeight(paletteId) }}>
+              <span><strong style={{ color: palette.cyan, fontWeight: terminalBoldWeight }}>dev@server:~$</strong> ls --color=auto</span>
+              <span><span style={{ color: palette.blue }}>src/</span>{"  "}
+                <span>README.md</span>{"  "}
+                <span style={{ color: palette.green }}>deploy.sh</span>{"  "}
+                <span style={{ color: directoryHighlight?.foreground ?? palette.green, background: directoryHighlight?.background }}>共享/</span>
               </span>
-              <span><b style={{ color: palette.blue }}>src/</b>{"  "}
-                <span style={{ background: palette.selectionBackground }}>README.md</span>{"  "}
-                <b style={{ color: palette.brightGreen }}>deploy.sh</b>
+              <span><strong style={{ color: palette.cyan, fontWeight: terminalBoldWeight }}>dev@server:~$</strong>{" "}
+                <span style={{ background: palette.selectionBackground }}>cd src</span>
+                <i className="terminal-preview-cursor" style={{ background: palette.cursor }} aria-hidden="true" />
               </span>
               <div className="terminal-preview-colors" aria-hidden="true">
                 {ansiRows.map((row, index) => <div key={index} title={index === 0 ? "ANSI 普通色" : "ANSI 高亮色"}>
@@ -168,11 +176,6 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
                 </div>)}
               </div>
             </div>
-          </SettingSection>
-          <SettingSection title="界面字体">
-            <div className="settings-field"><span>字体</span><SelectField label="界面字体" value={value.uiFont}
-              change={(uiFont) => update({ ...value, uiFont })}
-              options={(Object.keys(uiFonts) as (keyof typeof uiFonts)[]).map((key) => ({ value: key, label: uiFonts[key] }))} /></div>
           </SettingSection>
         </>}
         {page === "ssh" && <>
@@ -215,9 +218,10 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
             <label className="settings-switch"><input type="checkbox" role="switch" checked={value.suggest}
               onChange={(event) => update({ ...value, suggest: event.target.checked })} />命令建议</label>
             {([["copyOnSelect", "选中后自动复制"],
-              ["enhanced", "Bash 终端增强"], ["localEcho", "预测回显（Bash 提示符）"], ["history", "使用会话历史提供建议"],
+              ["enhanced", "Bash 终端增强"], ["compactPrompt", "精简 Bash 提示符"], ["localEcho", "预测回显（Bash 提示符）"], ["history", "使用会话历史提供建议"],
               ["ctrlV", "Ctrl+V 粘贴"], ["smartCopy", "选中时 Ctrl+C 复制"]] as const).map(([key, name]) =>
               <label key={key} className="settings-switch"><input type="checkbox" role="switch" checked={value.terminal[key]}
+                disabled={key === "compactPrompt" && !value.terminal.enhanced}
                 onChange={(event) => update({ ...value, terminal: { ...value.terminal, [key]: event.target.checked } })} />{name}</label>)}
           </div>
           <div className="settings-field"><span>单击无参数快捷指令</span><SelectField label="单击无参数快捷指令" value={value.shortcutClick}

@@ -430,7 +430,7 @@ export function ActionMenu({ label, items, disabled, context, contextOnly, resto
         if (at) close();
         else if (rect) setAt({ x: rect.right - 168, y: rect.bottom + 3 });
       }}><MoreHorizontal size={17} /></button>}
-    {at && createPortal(<div ref={menu} id={menuId} role="menu" aria-label={label} className="action-menu" style={{ left: x, top: y }}
+    {at && createPortal(<div ref={menu} id={menuId} role="menu" aria-label={label} className="action-menu" style={{ transform: "translate3d(" + x + "px, " + y + "px, 0)" }}
       onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
       onKeyDown={(event) => {
         if (event.key === "Escape" || event.key === "Tab") {

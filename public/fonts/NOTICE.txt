@@ -1,0 +1,15 @@
+Maple Mono NF CN v7.9 (Regular, Medium, SemiBold)
+https://github.com/subframe7536/maple-font/releases/tag/v7.9
+Official TrueType release, packaged as WOFF2. See maple-OFL.txt.
+
+JetBrainsMono Nerd Font Mono v3.5.1 (Regular, Medium, SemiBold)
+https://github.com/ryanoasis/nerd-fonts/tree/v3.5.1/patched-fonts/JetBrainsMono/Ligatures
+Official patched TrueType fonts, packaged as WOFF2. See jetbrains-OFL.txt.
+
+MesloLGS NF (Regular, Bold)
+https://github.com/romkatv/powerlevel10k-media/tree/145eb9fbc2f42ee408dacd9b22d8e6e0e553f83d
+Official TrueType fonts, packaged as WOFF2. See meslo-License.txt and Apache-2.0.txt.
+
+Geist Mono Variable (Fontsource v5.3.1)
+https://www.npmjs.com/package/@fontsource-variable/geist-mono/v/5.3.1
+Normal variable WOFF2 subsets. See geist-OFL.txt.

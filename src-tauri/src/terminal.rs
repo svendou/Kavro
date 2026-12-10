@@ -1,4 +1,5 @@
 use russh::ChannelMsg;
+use serde::Deserialize;
 use std::{
     sync::{atomic::{AtomicUsize, Ordering}, Arc},
     time::Duration,
@@ -15,9 +16,11 @@ use crate::{
     Reply, Session, TerminalEvent, Workspace, EXIT_GRACE, EXIT_INTERRUPT_DELAY,
 };
 
-const OUTPUT_BATCH_INTERVAL: Duration = Duration::from_millis(12);
-const OUTPUT_BATCH_BYTES: usize = 48 * 1024;
-const OUTPUT_IN_FLIGHT_BYTES: usize = 512 * 1024;
+const OUTPUT_BATCH_INTERVAL: Duration = Duration::from_millis(8);
+const OUTPUT_BATCH_BYTES: usize = 64 * 1024;
+const OUTPUT_HIGH_WATERMARK: usize = 128 * 1024;
+const OUTPUT_LOW_WATERMARK: usize = 32 * 1024;
+const MAX_BUFFERED_OUTPUT: usize = 512 * 1024;
 const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
@@ -40,8 +43,13 @@ impl OutputFlow {
         self.changed.notify_one();
     }
 
-    fn ready(&self) -> bool {
-        self.pending.load(Ordering::Relaxed) < OUTPUT_IN_FLIGHT_BYTES
+    fn can_read(&self, was_blocked: bool) -> bool {
+        let pending = self.pending.load(Ordering::Relaxed);
+        if was_blocked {
+            pending <= OUTPUT_LOW_WATERMARK
+        } else {
+            pending < OUTPUT_HIGH_WATERMARK
+        }
     }
 
     fn send(&self, events: &Channel<TerminalEvent>, bytes: Vec<u8>) -> bool {
@@ -51,18 +59,31 @@ impl OutputFlow {
 }
 
 pub enum Input {
-    Write(String),
+    Write(Vec<u8>),
     Resize(u16, u16),
 }
 
-pub async fn send(id: &str, input: Input, state: &Workspace) -> Reply<()> {
+pub fn read_input_request<'a>(request: &'a tauri::ipc::Request<'_>) -> Reply<(&'a str, Vec<u8>)> {
+    let id = request.headers().get("x-kavro-terminal-id")
+        .and_then(|id| id.to_str().ok())
+        .ok_or("缺少终端 ID")?;
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        // Some WebViews fall back to the postMessage transport.
+        tauri::ipc::InvokeBody::Json(data) => Vec::<u8>::deserialize(data)
+            .map_err(|_| "终端输入不是字节流")?,
+    };
+    Ok((id, bytes))
+}
+
+pub async fn send(id: &str, window: &str, input: Input, state: &Workspace) -> Reply<()> {
     let sender = state
         .0
         .lock()
         .unwrap()
         .entries
         .get(id)
-        .filter(|session| !*session.shutdown.borrow())
+        .filter(|session| session.window == window && !*session.shutdown.borrow())
         .map(|session| session.input.clone())
         .ok_or("终端已关闭")?;
     sender.send(input).await.map_err(|_| "终端已关闭".to_owned())
@@ -70,8 +91,7 @@ pub async fn send(id: &str, input: Input, state: &Workspace) -> Reply<()> {
 
 async fn wait_for_ssh_reply(
     channel: &mut russh::Channel<russh::client::Msg>,
-    events: &Channel<TerminalEvent>,
-    buffered: &mut Option<Vec<u8>>,
+    buffered: &mut Vec<u8>,
     rejection: &str,
 ) -> Reply<()> {
     while let Some(message) = channel.wait().await {
@@ -79,15 +99,10 @@ async fn wait_for_ssh_reply(
             ChannelMsg::Success => return Ok(()),
             ChannelMsg::Failure | ChannelMsg::Close | ChannelMsg::Eof => break,
             ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                if let Some(buffer) = buffered {
-                    if buffer.len() + data.len() > OUTPUT_IN_FLIGHT_BYTES {
-                        return Err("SSH 启动输出过多".into());
-                    }
-                    buffer.extend_from_slice(&data);
-                } else {
-                    events.send(TerminalEvent::Output { bytes: data.to_vec(), tracked: false })
-                        .map_err(|error| error.to_string())?;
+                if buffered.len() + data.len() > MAX_BUFFERED_OUTPUT {
+                    return Err("SSH 启动输出过多".into());
                 }
+                buffered.extend_from_slice(&data);
             }
             _ => {}
         }
@@ -109,13 +124,10 @@ kavro_report_cwd() {
     esac
   done
   printf '\033]7;file://localhost%s\007' "$escaped"
+  if [[ ${kavro_compact_prompt:-} == 1 ]]; then PS1='\u:\w\$ '; fi
   if [[ $PS1 != *kavro-prompt* ]]; then
-    if [[ -z $NO_COLOR && $PS1 != *'\e['* && $PS1 != *'\033['* && $PS1 != *$'\e['* ]]; then
-      if [[ $EUID -eq 0 ]]; then
-        PS1='\[\e[1;35m\]'"$PS1"'\[\e[0m\]'
-      else
-        PS1='\[\e[1;32m\]'"$PS1"'\[\e[0m\]'
-      fi
+    if [[ -z ${NO_COLOR:-} && $PS1 != *'\e['* && $PS1 != *'\033['* && $PS1 != *$'\e['* ]]; then
+      PS1='\[\e[36m\]'"$PS1"'\[\e[0m\]'
     fi
     PS1+='\[\e]133;kavro-prompt\a\]'
   fi
@@ -134,6 +146,7 @@ pub struct OpenOptions<'a> {
     pub size: (u16, u16),
     pub container: Option<String>,
     pub enhanced: bool,
+    pub compact_prompt: bool,
     pub log_directory: Reply<Option<std::path::PathBuf>>,
     pub plain_logs: bool,
     pub window: &'a str,
@@ -151,6 +164,7 @@ pub async fn open_ssh(
         size: (cols, rows),
         container,
         enhanced,
+        compact_prompt,
         log_directory,
         plain_logs,
         window,
@@ -165,7 +179,7 @@ pub async fn open_ssh(
     let container = container.as_deref().map(docker_id).transpose()?;
     let mut opening = remote.open_terminal_channel(deadline).await?;
     let channel = opening.channel_mut();
-    let mut buffered = reused.map(|_| Vec::new());
+    let mut buffered = Vec::with_capacity(OUTPUT_BATCH_BYTES);
     let connect = async {
         let prepare_pty = async {
             channel
@@ -180,7 +194,7 @@ pub async fn open_ssh(
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-            wait_for_ssh_reply(channel, &events, &mut buffered, "目标主机拒绝分配 SSH 终端").await?;
+            wait_for_ssh_reply(channel, &mut buffered, "目标主机拒绝分配 SSH 终端").await?;
             let _ = events.send(TerminalEvent::Startup(StartupStage::PtyReady));
             Ok::<(), String>(())
         };
@@ -197,10 +211,11 @@ pub async fn open_ssh(
                 .await
                 .map_err(|error| error.to_string())?;
         } else if use_bash {
+            let compact_prompt = if compact_prompt { "kavro_compact_prompt=1\n" } else { "" };
             channel
                 .exec(
                     true,
-                    format!("exec bash --rcfile /dev/fd/3 -i 3<<'KAVRO_BASH_RC'\n{BASH_CWD_SETUP}{}\nKAVRO_BASH_RC\n", include_str!("shell-colors.sh")),
+                    format!("exec bash --rcfile /dev/fd/3 -i 3<<'KAVRO_BASH_RC'\n{BASH_CWD_SETUP}{compact_prompt}{}\nKAVRO_BASH_RC\n", include_str!("shell-colors.sh")),
                 )
                 .await
                 .map_err(|error| error.to_string())?;
@@ -210,7 +225,7 @@ pub async fn open_ssh(
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        wait_for_ssh_reply(channel, &events, &mut buffered, "目标主机拒绝启动 SSH Shell").await
+        wait_for_ssh_reply(channel, &mut buffered, "目标主机拒绝启动 SSH Shell").await
     };
     tokio::time::timeout_at(deadline, connect)
         .await
@@ -250,9 +265,6 @@ pub async fn open_ssh(
     }
     let channel = opening.into_channel();
     tauri::async_runtime::spawn(async move {
-        if let Some(bytes) = buffered.filter(|bytes| !bytes.is_empty()) {
-            let _ = output_flow.send(&events, bytes);
-        }
         let mut logger = match log_directory {
             Ok(Some(path)) => {
                 let (send, receive) = async_mpsc::channel(64);
@@ -274,7 +286,7 @@ pub async fn open_ssh(
         };
         let (mut reader, writer) = channel.split();
         let mut normal = false;
-        let mut output = Vec::new();
+        let mut output = buffered;
         let mut last_flush = Instant::now() - OUTPUT_BATCH_INTERVAL;
         let mut blocked_since = None;
         let mut slow_renderer = false;
@@ -301,16 +313,20 @@ pub async fn open_ssh(
             _ => true
         };
         let graceful = loop {
-            if output_flow.ready() {
+            if output_flow.can_read(blocked_since.is_some()) {
                 blocked_since = None;
             } else if blocked_since.is_none() {
                 blocked_since = Some(Instant::now());
             }
             let deadline = last_flush + OUTPUT_BATCH_INTERVAL;
-            if !output.is_empty() && output_flow.ready()
+            if !output.is_empty() && blocked_since.is_none()
                 && (output.len() >= OUTPUT_BATCH_BYTES || Instant::now() >= deadline)
             {
-                if !output_flow.send(&events, std::mem::take(&mut output)) { break false; }
+                let mut remaining = Vec::new();
+                if output.len() > OUTPUT_BATCH_BYTES {
+                    remaining = output.split_off(OUTPUT_BATCH_BYTES);
+                }
+                if !output_flow.send(&events, std::mem::replace(&mut output, remaining)) { break false; }
                 last_flush = Instant::now();
                 continue;
             }
@@ -319,7 +335,7 @@ pub async fn open_ssh(
                 request = closing.changed() => break request.is_ok(),
                 item = rx.recv() => match item {
                     Some(Input::Write(data)) => {
-                        if writer.data_bytes(data.into_bytes()).await.is_err() { break false; }
+                        if writer.data_bytes(data).await.is_err() { break false; }
                     }
                     Some(Input::Resize(cols, rows)) => {
                         if writer.window_change(cols.max(1).into(), rows.max(1).into(), 0, 0).await.is_err() { break false; }
@@ -333,8 +349,8 @@ pub async fn open_ssh(
                     slow_renderer = true;
                     break false;
                 }
-                _ = tokio::time::sleep_until(deadline), if !output.is_empty() && output_flow.ready() => {},
-                message = reader.wait(), if output_flow.ready() => {
+                _ = tokio::time::sleep_until(deadline), if !output.is_empty() && blocked_since.is_none() => {},
+                message = reader.wait(), if blocked_since.is_none() => {
                     if !collect(message, &mut output) { break false; }
                 }
             }
@@ -346,9 +362,9 @@ pub async fn open_ssh(
                 tokio::time::sleep(EXIT_INTERRUPT_DELAY).await;
                 if writer.data_bytes(&b"exit\r"[..]).await.is_err() { return; }
                 while collect(reader.wait().await, &mut output) {
-                    if !output.is_empty() && output_flow.ready()
+                    if !output.is_empty() && output_flow.can_read(false)
                         && !output_flow.send(&events, std::mem::take(&mut output)) { break; }
-                    if output.len() >= OUTPUT_IN_FLIGHT_BYTES { break; }
+                    if output.len() >= MAX_BUFFERED_OUTPUT { break; }
                 }
             }).await;
         }
@@ -448,7 +464,19 @@ impl PlainLog {
 
 #[cfg(test)]
 mod tests {
-    use super::PlainLog;
+    use super::{OutputFlow, PlainLog, OUTPUT_HIGH_WATERMARK, OUTPUT_LOW_WATERMARK};
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn output_stays_paused_until_the_low_watermark() {
+        let flow = OutputFlow::default();
+        flow.pending.store(OUTPUT_HIGH_WATERMARK, Ordering::Relaxed);
+        assert!(!flow.can_read(false));
+        flow.acknowledge(1);
+        assert!(!flow.can_read(true));
+        flow.acknowledge(OUTPUT_HIGH_WATERMARK - OUTPUT_LOW_WATERMARK - 1);
+        assert!(flow.can_read(true));
+    }
 
     #[test]
     fn text_logging_preserves_utf8_and_strips_split_control_sequences() {
