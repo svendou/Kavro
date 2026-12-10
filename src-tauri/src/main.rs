@@ -416,6 +416,7 @@ async fn open_host_window(
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .traffic_light_position(tauri::LogicalPosition::new(14.0, 14.0))
         .hidden_title(true)
         .transparent(true)
         .effects(
@@ -628,12 +629,16 @@ async fn read_ssh_credential(
     profile: String,
     identity: credentials::Identity,
 ) -> Reply<Option<String>> {
-    credentials::read(profile, identity).await
+    credentials::read(profile, identity, false).await
 }
 
 #[tauri::command]
-async fn has_ssh_credential(profile: String, identity: credentials::Identity) -> Reply<bool> {
-    credentials::read(profile, identity)
+async fn has_ssh_credential(
+    profile: String,
+    identity: credentials::Identity,
+    background: Option<bool>,
+) -> Reply<bool> {
+    credentials::read(profile, identity, background.unwrap_or(false))
         .await
         .map(|secret| secret.is_some())
 }
@@ -723,7 +728,7 @@ async fn open_ssh(
         size: (cols, rows),
         container: None,
         enhanced: enhanced.unwrap_or(true),
-        compact_prompt: compact_prompt.unwrap_or(false),
+        compact_prompt: compact_prompt.unwrap_or(true),
         log_directory: terminal_log_path(window.app_handle(), log_directory),
         plain_logs: plain_logs.unwrap_or(true),
         window: window.label(),
@@ -802,7 +807,7 @@ async fn split_ssh(
         size: (cols, rows),
         container,
         enhanced: enhanced.unwrap_or(true),
-        compact_prompt: compact_prompt.unwrap_or(false),
+        compact_prompt: compact_prompt.unwrap_or(true),
         log_directory: terminal_log_path(window.app_handle(), log_directory),
         plain_logs: plain_logs.unwrap_or(true),
         window: window.label(),

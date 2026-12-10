@@ -390,14 +390,14 @@ impl Remote {
         let secret = match host.secret {
             Some(secret) => Some(secret),
             None => {
-                let current = credentials::read(host.id.clone(), identity.clone()).await;
+                let current = credentials::read(host.id.clone(), identity.clone(), false).await;
                 let result = match (current, host.previous_fingerprint) {
                     (Ok(None), Some(previous))
                         if identity.fingerprint.as_ref() != Some(&previous) =>
                     {
                         let mut prior_identity = identity.clone();
                         prior_identity.fingerprint = Some(previous);
-                        let prior = credentials::read(host.id.clone(), prior_identity).await;
+                        let prior = credentials::read(host.id.clone(), prior_identity, false).await;
                         migrate_credential = matches!(&prior, Ok(Some(_)));
                         prior
                     }

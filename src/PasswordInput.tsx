@@ -26,7 +26,7 @@ export function PasswordInput({ label, host, required, autoFocus }: {
   useEffect(() => {
     if (!host) return;
     let mounted = true;
-    void request<boolean>("has_ssh_credential", { profile: host.id, identity: host }).then((saved) => {
+    void request<boolean>("has_ssh_credential", { profile: host.id, identity: host, background: true }).then((saved) => {
       if (mounted) setHasSaved(saved);
     }).catch(() => undefined);
     return () => { mounted = false; };

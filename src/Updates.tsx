@@ -136,7 +136,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   return { version, available, ready, pending, status, progress, installable, installFailed, installer, checkForUpdate, downloadAvailable, install, openRelease };
 }
 
-type UpdateState = ReturnType<typeof useUpdates>;
+export type UpdateState = ReturnType<typeof useUpdates>;
 const versionLabel = (value: string) => value ? "v" + value.replace(/^v/i, "") : "";
 
 export function UpdateStatus({ updates, connected }: { updates: UpdateState; connected: boolean }) {
@@ -167,26 +167,19 @@ export function UpdateButtons({ updates, releaseLink }: { updates: UpdateState; 
 
 export function Updates({ updates, connected }: { updates: UpdateState; connected: boolean }) {
   const [showCurrent, setShowCurrent] = useState(false);
-  const body = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (body.current) body.current.scrollTop = 0; }, [showCurrent, updates.available?.version]);
   const displayed = updates.available && !showCurrent ? updates.available.body ?? "" : notes;
   const entries = displayed.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-  return <div className="update-dialog">
-    <div ref={body} className="dialog-content updates">
-      <div className="update-versions"><strong>当前版本 {versionLabel(updates.version)}</strong>
-        {updates.available && <strong>可用版本 {versionLabel(updates.available.version)}</strong>}
-      </div>
-      <UpdateStatus updates={updates} connected={connected} />
-      {updates.available && <div className="update-notes-tabs">
-        <button type="button" className={!showCurrent ? "pill selected" : "pill"} aria-pressed={!showCurrent} onClick={() => setShowCurrent(false)}>新版改动</button>
-        <button type="button" className={showCurrent ? "pill selected" : "pill"} aria-pressed={showCurrent} onClick={() => setShowCurrent(true)}>当前版本改动</button>
-      </div>}
-      {entries.length ? <ul className="current-notes">{entries.map((line, index) =>
-        <li key={index}>{line.replace(/^[-*]\s+/, "").replaceAll("`", "")}</li>)}</ul> : <p className="muted">发布说明可在发布页查看。</p>}
+  return <div className="settings-update">
+    <div className="update-versions"><strong>当前版本 {versionLabel(updates.version)}</strong>
+      {updates.available && <strong>可用版本 {versionLabel(updates.available.version)}</strong>}
     </div>
-    <footer className="dialog-actions">
-      <span className="spacer" />
-      <UpdateButtons updates={updates} releaseLink />
-    </footer>
+    <UpdateStatus updates={updates} connected={connected} />
+    <div className="sync-method"><UpdateButtons updates={updates} releaseLink /></div>
+    {updates.available && <div className="update-notes-tabs">
+      <button type="button" className={!showCurrent ? "pill selected" : "pill"} aria-pressed={!showCurrent} onClick={() => setShowCurrent(false)}>新版改动</button>
+      <button type="button" className={showCurrent ? "pill selected" : "pill"} aria-pressed={showCurrent} onClick={() => setShowCurrent(true)}>当前版本改动</button>
+    </div>}
+    {entries.length ? <ul className="current-notes">{entries.map((line, index) =>
+      <li key={index}>{line.replace(/^[-*]\s+/, "").replaceAll("`", "")}</li>)}</ul> : <p className="muted">发布说明可在发布页查看。</p>}
   </div>;
 }

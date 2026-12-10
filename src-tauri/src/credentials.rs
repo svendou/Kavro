@@ -87,8 +87,8 @@ fn store_record(profile: &str, record: &Record) -> Reply<()> {
         .map_err(|_| storage_error("系统凭据库不可用，凭据未保存"))
 }
 
-pub async fn read(profile: String, identity: Identity) -> Reply<Option<String>> {
-    with_keychain(false, move || {
+pub async fn read(profile: String, identity: Identity, background: bool) -> Reply<Option<String>> {
+    with_keychain(background, move || {
         Ok(read_record(&profile)?
             .filter(|record| matches_identity(&record.identity, &identity))
             .map(|record| record.secret))
@@ -146,16 +146,38 @@ fn password_profiles(settings: &BTreeMap<String, Value>) -> BTreeMap<String, Ide
         .collect()
 }
 
+#[derive(Serialize)]
+pub struct CollectedPasswords {
+    passwords: Passwords,
+    failed: usize,
+}
+
+#[derive(Serialize)]
+pub struct RestoredPasswords {
+    saved: usize,
+    failed: Vec<String>,
+    skipped: usize,
+}
+
 #[tauri::command]
 pub async fn collect_sync_passwords(
     state: tauri::State<'_, crate::settings::Config>,
     expected: crate::settings::ConfigRevision,
-) -> Reply<Passwords> {
+    authorize: Option<bool>,
+) -> Reply<CollectedPasswords> {
     let profiles = password_profiles(&crate::settings::values_for_revision(&state, &expected)?);
-    with_keychain(false, move || {
+    with_keychain(!authorize.unwrap_or(false), move || {
         let mut passwords = Passwords::new();
+        let mut failed = 0;
         for (id, identity) in profiles {
-            if let Some(record) = read_record(&id)?.filter(|record| {
+            let current = match read_record(&id) {
+                Ok(current) => current,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            };
+            if let Some(record) = current.filter(|record| {
                 !record.secret.is_empty() && matches_identity(&record.identity, &identity)
             }) {
                 passwords.insert(
@@ -167,7 +189,7 @@ pub async fn collect_sync_passwords(
                 );
             }
         }
-        Ok(passwords)
+        Ok(CollectedPasswords { passwords, failed })
     })
     .await
 }
@@ -187,15 +209,18 @@ pub fn match_sync_passwords(
 #[tauri::command]
 pub async fn restore_sync_passwords(
     passwords: Passwords,
+    authorize: Option<bool>,
     state: tauri::State<'_, crate::settings::Config>,
     workspace: tauri::State<'_, crate::Workspace>,
-) -> Reply<usize> {
+) -> Reply<RestoredPasswords> {
     let profiles = password_profiles(&crate::settings::current_values(&state)?);
-    let (saved, failed) = with_keychain(false, move || {
+    let (saved, failed, skipped) = with_keychain(!authorize.unwrap_or(false), move || {
         let mut saved = Vec::new();
-        let mut failed = 0;
+        let mut failed = Vec::new();
+        let mut skipped = 0;
         for (id, record) in passwords {
             if record.secret.is_empty() || profiles.get(&id) != Some(&record.identity) {
+                skipped += 1;
                 continue;
             }
             let unchanged = read_record(&id).is_ok_and(|current| {
@@ -206,10 +231,10 @@ pub async fn restore_sync_passwords(
             if unchanged || store_record(&id, &record).is_ok() {
                 saved.push(id);
             } else {
-                failed += 1;
+                failed.push(id);
             }
         }
-        Ok((saved, failed))
+        Ok((saved, failed, skipped))
     })
     .await?;
     let mut sessions = workspace.0.lock().unwrap();
@@ -217,10 +242,9 @@ pub async fn restore_sync_passwords(
     for id in saved {
         sessions.invalidate_credentials(id);
     }
-    if failed > 0 {
-        return Err(format!(
-            "主机配置已恢复，{failed} 个密码未写入系统凭据库。授权后可重试同步。"
-        ));
-    }
-    Ok(count)
+    Ok(RestoredPasswords {
+        saved: count,
+        failed,
+        skipped,
+    })
 }

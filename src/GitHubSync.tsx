@@ -20,7 +20,17 @@ type BackupPreview = { before: ConfigRevision; snapshot: Record<string, unknown>
 type RequestState = BackupPreview & ({ direction: "local"; remote?: never } | {
   direction: "upload" | "download"; remote?: Record<string, unknown>; sha?: string; branch: string;
   repository: string; account: SavedGitHub; passwords?: PasswordBackup;
+  passwordReadFailures: number;
 });
+async function updateSyncCheckpoint(preview: Exclude<RequestState, { direction: "local" }>) {
+  try {
+    await recordSyncedSnapshot(preview.before, preview.repository, preview.branch, preview.snapshot);
+    return "";
+  } catch (error) {
+    return "自动同步状态未能更新。" + message(error);
+  }
+}
+
 function snapshotStats(snapshot: Record<string, unknown>) {
   const legacy = snapshot["kavro-hosts"];
   const hosts = new Set(Array.isArray(legacy) ? legacy.flatMap((host) => typeof host?.id === "string" ? [host.id] : []) : []);
@@ -125,6 +135,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
   const [status, setStatus] = useState("");
   const [failure, setFailure] = useState(false);
   const [localStatus, setLocalStatus] = useState(false);
+  const [passwordRetry, setPasswordRetry] = useState<"upload" | PasswordBackup>();
   const [device, setDevice] = useState<DeviceCode>();
   const deviceHeading = useRef<HTMLHeadingElement>(null);
   const [prepared, setPrepared] = useState<RequestState>();
@@ -139,6 +150,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
   }
   function report(value: string, error = false, local = false) {
     setLocalStatus(local);
+    setPasswordRetry(undefined);
     setStatus(value);
     setFailure(error);
   }
@@ -247,7 +259,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
     return saved;
   }
 
-  async function prepare(direction: "upload" | "download", unlock = false) {
+  async function prepare(direction: "upload" | "download", { unlock = false, authorizePasswords = false } = {}) {
     if ((!confirmed && !unlock) || inFlight.current || !repository.trim() || !token.trim()) return;
     const finish = beginCloudOperation();
     if (!finish) { report("自动同步进行中，请稍后重试"); return; }
@@ -266,12 +278,16 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
       if (unlock) await confirmPassphrase();
       const snapshot = direction === "download" ? remoteData!.config : portableSnapshot(before.values);
       let passwords = remoteData?.passwords;
+      let passwordReadFailures = 0;
       if (direction === "upload") {
-        const saved = await request<PasswordBackup>("collect_sync_passwords", { expected: before });
-        passwords = { ...passwords, ...saved };
+        const saved = await request<{ passwords: PasswordBackup; failed: number }>("collect_sync_passwords", {
+          expected: before, authorize: authorizePasswords,
+        });
+        passwords = { ...passwords, ...saved.passwords };
+        passwordReadFailures = saved.failed;
       }
       if (passwords) passwords = await request<PasswordBackup>("match_sync_passwords", { snapshot, passwords });
-      setPrepared({ direction, before, snapshot, passwords,
+      setPrepared({ direction, before, snapshot, passwords, passwordReadFailures,
         remote: remoteData?.config, sha: remote?.sha, branch, account, repository: endpoint.repository });
 
       report("");
@@ -305,6 +321,36 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
     passphraseInput.current?.focus();
   }
 
+  async function restorePasswords(passwords: PasswordBackup | undefined, authorize = false) {
+    if (!passwords || !Object.keys(passwords).length) return { text: "", retry: undefined, warning: false };
+    try {
+      const { saved, failed, skipped } = await request<{ saved: number; failed: string[]; skipped: number }>(
+        "restore_sync_passwords", { passwords, authorize });
+      const text = [
+        saved ? "已恢复 " + saved + " 个 SSH 密码。" : "",
+        failed.length ? failed.length + " 个密码未能写入系统凭据库。" : "",
+        skipped ? skipped + " 个密码对应的主机配置已变化，已跳过。" : "",
+      ].join("");
+      const retry = failed.length ? Object.fromEntries(failed.map((id) => [id, passwords[id]])) : undefined;
+      return { text, retry, warning: Boolean(failed.length || skipped) };
+    } catch (error) {
+      return { text: "SSH 密码未能写入系统凭据库。" + message(error), retry: passwords, warning: true };
+    }
+  }
+
+  async function retryPasswords(passwords: PasswordBackup) {
+    if (inFlight.current) return;
+    const finish = beginCloudOperation();
+    if (!finish) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const result = await restorePasswords(passwords, true);
+      report(result.text, result.warning);
+      setPasswordRetry(result.retry);
+    } finally { setBusy(false); inFlight.current = false; finish(); }
+  }
+
   async function apply() {
     if (!prepared || inFlight.current || (replacesHostsWithEmpty && !overwriteEmpty)) return;
     const finish = beginCloudOperation();
@@ -315,14 +361,14 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
       if (prepared.direction !== "upload") {
         const options = prepared.direction === "local" ? { local: true } : { account: prepared.account };
         await replaceSnapshot(prepared.snapshot, prepared.before, options);
-        let count = 0;
-        if (prepared.direction === "download") {
-          if (prepared.passwords && Object.keys(prepared.passwords).length) {
-            count = await request<number>("restore_sync_passwords", { passwords: prepared.passwords });
-          }
-          await recordSyncedSnapshot(prepared.before, prepared.repository, prepared.branch, prepared.snapshot);
+        if (prepared.direction === "local") {
+          report("已恢复到本机", false, true);
+        } else {
+          const result = await restorePasswords(prepared.passwords);
+          const checkpointError = await updateSyncCheckpoint(prepared);
+          report("已恢复配置。" + result.text + checkpointError, result.warning || Boolean(checkpointError));
+          setPasswordRetry(result.retry);
         }
-        report(count ? "已恢复配置和 " + count + " 个 SSH 密码" : "已恢复到本机", false, prepared.direction === "local");
       } else {
         const current = await readConfigRevision();
         if (current.path !== prepared.before.path || current.legacySyncTarget !== prepared.before.legacySyncTarget
@@ -334,8 +380,11 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
           ? { ...prepared.snapshot, [passwordBackupKey]: passwords } : prepared.snapshot, password);
         await request("github_write", { repository: prepared.repository, account: prepared.account,
           content, sha: prepared.sha, branch: prepared.branch, proxy });
-        await recordSyncedSnapshot(prepared.before, prepared.repository, prepared.branch, prepared.snapshot);
-        report("已上传并校验云端备份");
+        const checkpointError = await updateSyncCheckpoint(prepared);
+        const failed = prepared.passwordReadFailures;
+        const warning = failed ? "有 " + failed + " 台主机的本机密码无法读取，未更新这些密码。" : "";
+        report("已上传并校验云端备份。" + warning + checkpointError, Boolean(failed || checkpointError));
+        if (failed) setPasswordRetry("upload");
       }
     } catch (error) { report(message(error), true, prepared.direction === "local"); }
     finally { setBusy(false); inFlight.current = false; setPrepared(undefined); finish(); }
@@ -375,7 +424,12 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
     {replacesHostsWithEmpty && <label className="checkbox"><input type="checkbox" checked={overwriteEmpty} disabled={busy}
       onChange={(event) => setOverwriteEmpty(event.target.checked)} />确认用空主机列表覆盖云端备份</label>}
     {prepared.direction !== "local" && <p>已保存的 SSH 密码 · {Object.keys(prepared.passwords ?? {}).length} 个</p>}
+    {prepared.direction === "upload" && prepared.passwordReadFailures > 0 && <p role="status">
+      有 {prepared.passwordReadFailures} 台主机的本机密码无法读取。云端已匹配的密码会保留。
+    </p>}
     <div className="sync-method"><button type="button" className="pill" disabled={busy} onClick={() => setPrepared(undefined)}>取消</button>
+      {prepared.direction === "upload" && prepared.passwordReadFailures > 0 && <button type="button" className="pill" disabled={busy}
+        onClick={() => void prepare("upload", { authorizePasswords: true })}>授权读取 SSH 密码</button>}
       <button type="button" className="pill primary" disabled={busy || Boolean(replacesHostsWithEmpty && !overwriteEmpty)} onClick={() => void apply()}>
         {prepared.direction === "upload" ? "确认上传" : "确认恢复"}</button></div>
   </div>;
@@ -392,7 +446,7 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
       <form className="sync-passphrase" onSubmit={(event) => {
         event.preventDefault();
         if (busy || device || confirmed || inFlight.current || password.length < minimumPassphraseLength) return;
-        if (recovery === "download") void prepare("download", true);
+        if (recovery === "download") void prepare("download", { unlock: true });
         else if (recovery === "local") void localBackup(false, true);
         else {
           inFlight.current = true;
@@ -488,7 +542,12 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
             </>}
           </div>
         </details>
-        {!localStatus && feedback && <div className="sync-card-note">{feedback}</div>}
+        {!localStatus && feedback && <div className="sync-card-note">{feedback}
+          {passwordRetry && enabled && <button type="button" className="pill" disabled={busy}
+            onClick={() => void (passwordRetry === "upload" ? prepare("upload", { authorizePasswords: true }) : retryPasswords(passwordRetry))}>
+            {passwordRetry === "upload" ? "授权并重试上传" : "授权并重试写入密码"}
+          </button>}
+        </div>}
       </>}
     </SyncCard>
 

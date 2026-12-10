@@ -3,11 +3,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Activity, Brush, CheckCircle2, FolderPlus, ChevronRight, ChevronUp, Command as CommandIcon, FileCode2, FilePenLine, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, CheckCircle2, FolderPlus, ChevronRight, ChevronUp, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
 import { Docker, Telemetry } from "./Inspector";
+import { ClearDisplayIcon, ScriptIcon, TextEditorIcon } from "./ToolbarIcons";
 import { DockerLogs } from "./DockerLogs";
 import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
@@ -36,7 +37,7 @@ import { AssetsOverview, useAssetLatency } from "./AssetsOverview";
 import { PreferencesDialog } from "./PreferencesDialog";
 import { activeTerminalPalette, availableTerminalShortcut, clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalShortcut } from "./preferences";
 import type { Preferences } from "./preferences";
-import { Updates, useUpdates } from "./Updates";
+import { useUpdates } from "./Updates";
 import { commitConfig, initConfig, updateConfig } from "./settings";
 import { localCalendarDate, rollExpiry } from "./expiry";
 import type { ExpiryRenewal } from "./expiry";
@@ -204,11 +205,11 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
 }
 
 function Assets({ hosts, folders, selected, connected, expandedFolders, setExpandedFolders, onPick, actions,
-  add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync, openSettings }: {
+  add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync }: {
   hosts: Host[]; folders: Folder[]; selected?: string; connected: Set<string>;
   expandedFolders: Record<string, boolean>; setExpandedFolders: Dispatch<SetStateAction<Record<string, boolean>>>;
   onPick: (host: Host) => void; actions: (host: Host) => MenuItem[];
-  add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void; openSettings: () => void;
+  add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void;
   renameFolder: (group: string) => void; deleteFolder: (group: string) => void;
   moveFolder: MoveFolder; moveHost: (profile: string, group: string, target?: { id: string; side: InsertSide }) => void;
 }) {
@@ -333,9 +334,6 @@ function Assets({ hosts, folders, selected, connected, expandedFolders, setExpan
         <button type="button" className="pill" onClick={openSync}>从 GitHub 恢复</button>
       </EmptyCard>)}
     </div>
-    <footer className="asset-settings">
-      <button type="button" className="text-action" onClick={openSettings}><Settings size={15} />设置</button>
-    </footer>
   </aside>;
 }
 
@@ -466,10 +464,10 @@ function App() {
     return () => clearTimeout(timer);
   }, [layout]);
   const hasAssets = hosts.length > 0 || folders.length > 0;
-  const [showAssets, setShowAssets] = useState(hasAssets);
+  const [showLeftPane, setShowLeftPane] = useState(hasAssets);
   const [expandedAssetFolders, setExpandedAssetFolders] = useState<Record<string, boolean>>({});
   const [expandedCommandFolders, setExpandedCommandFolders] = useState<Record<string, boolean>>({});
-  useEffect(() => { if (hasAssets) setShowAssets(true); }, [hasAssets]);
+  useEffect(() => { if (hasAssets) setShowLeftPane(true); }, [hasAssets]);
   const toggleMetrics = useCallback(() => setLayout((value) => ({ ...value, showMetrics: !value.showMetrics })), []);
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [online, setOnline] = useState<Record<string, boolean>>({});
@@ -508,7 +506,6 @@ function App() {
   const assetPage = page === "assets";
   const activeView = dock === "full" ? undefined : assetPage ? "assets" : page;
   const workspaceView = dock === "full" ? "files" : page === "docker" ? "docker" : leftPane === "commands" ? "commands" : assetPage ? "assets" : "terminal";
-  const showLeftPane = workspaceView === "commands" || showAssets;
   const home = assetPage && dock !== "full";
   const [preferences, setPreferences] = useState(readPreferences);
   const [osTheme, setOsTheme] = useState<"light" | "dark">(() => matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
@@ -518,7 +515,7 @@ function App() {
   const terminalPreferences = useMemo(() => ({ ...preferences, terminalPalette }), [preferences, terminalPalette]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteCommand, setPaletteCommand] = useState<{ command: Command; session: string | null }>();
-  const [settingsOpen, setSettingsOpen] = useState<false | "theme" | "sync">(false);
+  const [settingsOpen, setSettingsOpen] = useState<false | "theme" | "sync" | "about">(false);
   const [logs, setLogs] = useState<LogTarget>();
   const [output, setOutput] = useState<{ title: string; content: string }>();
   const [prompt, setPrompt] = useState<Prompt>();
@@ -539,7 +536,6 @@ function App() {
   const automaticSync = useAutomaticSync(desktopWindow?.label === "main", preferences.networkProxy, editingConfig);
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [help, setHelp] = useState(false);
   const broadcastPanes = (broadcastOpen || broadcastIds.length > 0) ? tabs.flatMap((entry, tabIndex) => !entry.host || entry.container ? [] :
     orderedPanes(entry).map((pane, index): BroadcastTarget => ({
       id: pane.id,
@@ -561,7 +557,8 @@ function App() {
   }, [broadcastIds, availableBroadcastIds, broadcastMembers, broadcasting, broadcastOpen, page, dock]);
   const tabGroup = hosts.find((host) => host.id === tab?.host?.id)?.group;
   const session = tab?.host && online[tab.focusedPaneId] ? tab.focusedPaneId : null;
-  const monitorSummaryAvailable = page === "terminal" && Boolean(session);
+  const terminalMonitorSession = session ?? (tab?.host ? tab.panes.find((pane) => online[pane.id])?.id : undefined);
+  const monitorSummaryAvailable = page === "terminal" && Boolean(terminalMonitorSession);
   const monitorSummaryVisible = monitorSummaryAvailable && !layout.showMetrics && layout.showMonitorSummary;
   const scriptSession = useRef(session);
   scriptSession.current = session;
@@ -577,6 +574,7 @@ function App() {
     ?? dockerHosts.find((entry) => entry.host?.id === tab?.host?.id) ?? dockerHosts[0];
   const dockerSession = dockerHost?.panes.find((pane) => pane.id === dockerHost.focusedPaneId && online[pane.id])?.id
     ?? dockerHost?.panes.find((pane) => online[pane.id])?.id ?? null;
+  const monitorSession = page === "docker" ? dockerSession : terminalMonitorSession ?? null;
   const statusTab = page === "docker" ? dockerHost : tab;
   const statusOnline = page === "docker" ? Boolean(dockerSession) : Boolean(tab && online[tab.focusedPaneId]);
   const statusPath = statusTab ? paths[page === "docker" ? dockerSession ?? "" : statusTab.focusedPaneId] : undefined;
@@ -1063,9 +1061,8 @@ function App() {
     setPage(destination);
     setDock((current) => current === "full" ? "split" : current);
   }
-  function toggleAssets() {
-    setLeftPane("assets");
-    setShowAssets(leftPane === "commands" || !showAssets);
+  function toggleLeftPane() {
+    setShowLeftPane((visible) => !visible);
   }
   function toggleFiles() {
     setDock(dock === "collapsed" ? "split" : "collapsed");
@@ -1115,10 +1112,15 @@ function App() {
       setPreferences(next);
     }
   }, []);
+  function toggleCommands() {
+    if (workspaceView === "commands" && showLeftPane) setLeftPane("assets");
+    else showCommands();
+  }
   function showCommands() {
     setPage("terminal");
     setDock((current) => current === "full" ? "split" : current);
     setLeftPane("commands");
+    setShowLeftPane(true);
   }
   useEffect(() => {
     const scheme = matchMedia("(prefers-color-scheme: light)");
@@ -1173,14 +1175,12 @@ function App() {
       }
       if (chord === (isMac ? "Meta+," : "Ctrl+,")) setSettingsOpen("theme");
       else if (chord === preferences.hotkeys.newHost) addHost();
-      else if (chord === preferences.hotkeys.commands) {
-        if (workspaceView === "commands") setLeftPane("assets");
-        else showCommands();
-      } else if (chord === preferences.hotkeys.find && home && leftPane === "assets") {
+      else if (chord === preferences.hotkeys.commands) toggleCommands();
+      else if (chord === preferences.hotkeys.find && home && leftPane === "assets") {
         assetSearch.current?.focus();
       } else if (chord === preferences.hotkeys.find && page === "terminal" && dock !== "full" && tab) {
         setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() });
-      } else if (panelShortcut("assets")) toggleAssets();
+      } else if (panelShortcut("assets")) toggleLeftPane();
       else if (panelShortcut("files")) toggleFiles();
       else if (panelShortcut("monitor")) toggleMetrics();
       else if (panelShortcut("palette")) setPaletteOpen(true);
@@ -1214,7 +1214,7 @@ function App() {
     }
     window.addEventListener("keydown", hotkey, true);
     return () => window.removeEventListener("keydown", hotkey, true);
-  }, [preferences.hotkeys, tabs, tab, session, page, dock, home, showAssets, leftPane, workspaceView, toggleMetrics, zoomTerminal]);
+  }, [preferences.hotkeys, tabs, tab, session, page, dock, home, showLeftPane, leftPane, workspaceView, toggleMetrics, zoomTerminal]);
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
     if (!macTitleBar || !desktopWindow) return;
@@ -1287,7 +1287,7 @@ function App() {
       onClick={() => setInspector("commands")}><Zap size={14} />收藏指令</button>
     <button type="button" className={"inspector-script-tab" + (inspector === "scripts" ? " selected" : "")}
       aria-label="收藏脚本" title="收藏脚本" aria-pressed={inspector === "scripts"}
-      onClick={() => setInspector("scripts")}><FileCode2 size={15} />脚本</button>
+      onClick={() => setInspector("scripts")}><ScriptIcon />脚本</button>
   </>;
 
   const tabList = useRef<HTMLDivElement>(null);
@@ -1378,7 +1378,7 @@ function App() {
         <img className="brand-mark" src="/kavro.png" alt="" draggable={false} data-tauri-drag-region />
         <h1 data-tauri-drag-region>Kavro</h1>
       </div>}
-        <IconButton label="切换资产侧栏" active={showAssets && workspaceView !== "commands"} onClick={toggleAssets}><PanelLeft size={16} /></IconButton>
+        <IconButton label="切换左侧栏" active={showLeftPane} onClick={toggleLeftPane}><PanelLeft size={16} /></IconButton>
       <nav className="workspace-nav glass-control" aria-label="快捷导航"
         data-view={activeView}>
         <IconButton label="服务器列表" caption="服务器" active={activeView === "assets"}
@@ -1392,27 +1392,30 @@ function App() {
       <div className="title-drag" data-tauri-drag-region />
       <div className="panel-toggles" aria-label="工作区面板">
         <IconButton label="命令面板" onClick={() => setPaletteOpen(true)}><CommandIcon size={16} /></IconButton>
-        <IconButton label="快捷指令库" active={workspaceView === "commands"} onClick={() => {
-          if (workspaceView === "commands") setLeftPane("assets"); else showCommands();
-        }} onContextMenu={(event) => {
+        <IconButton label="快捷指令库" active={workspaceView === "commands" && showLeftPane} onClick={toggleCommands} onContextMenu={(event) => {
           event.preventDefault();
           setCommandRailMenu({ x: event.clientX, y: event.clientY });
         }}><Zap size={17} /></IconButton>
         <ActionMenu label="快捷指令库操作" contextOnly context={commandRailMenu} items={[
+          { label: "打开右侧收藏", action: () => {
+            if (home) navigate("terminal");
+            setInspector("commands");
+            setLayout((current) => ({ ...current, showMetrics: true }));
+          } },
           { label: "新建快捷指令", action: () => { showCommands(); setCreateCommandItem("command"); } },
           { label: "新建脚本", action: () => { showCommands(); setCreateCommandItem("script"); } },
           { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
         ]} />
+        <IconButton label="设置" active={Boolean(settingsOpen)}
+          onClick={() => setSettingsOpen("theme")}><Settings size={17} /></IconButton>
       </div>
-      {(!showAssets || workspaceView === "commands") && <IconButton label="设置" active={Boolean(settingsOpen)}
-        onClick={() => setSettingsOpen("theme")}><Settings size={17} /></IconButton>}
-      {!home && (page !== "terminal" || !tab || dock === "full") && <IconButton label="主机监控"
+      {monitorSession && !home && (page !== "terminal" || !tab || dock === "full") && <IconButton label="主机监控"
         active={monitorSummaryVisible || layout.showMetrics} onClick={monitorSummaryAvailable && !layout.showMetrics
           ? () => setLayout((current) => ({ ...current, showMonitorSummary: !current.showMonitorSummary })) : toggleMetrics}>
         <Activity size={16} />
       </IconButton>}
       <div className="app-actions">
-        {updates.available && <button type="button" className="pill update-badge" onClick={() => setHelp(true)}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
+        {updates.available && <button type="button" className="pill update-badge" onClick={() => setSettingsOpen("about")}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
         {customTitleBar && desktopWindow && <div className="window-buttons">
           <IconButton label="最小化" onClick={() => windowAction(() => desktopWindow.minimize())}><Minus size={15} /></IconButton>
           <IconButton label="最大化或还原" onClick={() => windowAction(() => desktopWindow.toggleMaximize())}><Maximize2 size={13} /></IconButton>
@@ -1424,15 +1427,14 @@ function App() {
       style={{ "--right-width": layout.right + "px" } as CSSProperties}>
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
-        {workspaceView === "commands" && <QuickCommands editingConfig={editingShortcutConfig} clickAction={preferences.shortcutClick} connected={Boolean(session)}
-          insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark} collapse={() => setLeftPane("assets")}
+        {showLeftPane && workspaceView === "commands" && <QuickCommands editingConfig={editingShortcutConfig} clickAction={preferences.shortcutClick} connected={Boolean(session)}
+          insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark}
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
-        {showAssets && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
+        {showLeftPane && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : tab?.host?.id} connected={connected}
           expandedFolders={expandedAssetFolders} setExpandedFolders={setExpandedAssetFolders} onPick={pickHost} actions={hostActions}
           add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder}
-          moveHost={moveHost} collapse={() => setShowAssets(false)} openSync={() => setSettingsOpen("sync")}
-          openSettings={() => setSettingsOpen("theme")} />}
+          moveHost={moveHost} collapse={() => setShowLeftPane(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
           <div className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
@@ -1465,17 +1467,17 @@ function App() {
                         if (tab) setTool({ pane: tab.focusedPaneId, action: "focus", sequence: id() });
                       } else setBroadcastOpen(true);
                     }}><Radio size={16} /></IconButton>
-                  <IconButton label="清空终端显示" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "clear", sequence: id() }); }}><Brush size={15} /></IconButton>
+                  <IconButton label="清空终端显示" disabled={!tab} onClick={() => { if (tab) setTool({ pane: tab.focusedPaneId, action: "clear", sequence: id() }); }}><ClearDisplayIcon /></IconButton>
                   <IconButton label="编辑器" disabled={!tab || !online[tab.focusedPaneId]}
-                    onClick={() => editTerminalText()}><FilePenLine size={16} /></IconButton>
+                    onClick={() => editTerminalText()}><TextEditorIcon /></IconButton>
                   <IconButton label="左右分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("row")}><SplitSquareHorizontal size={16} /></IconButton>
                   <IconButton label="上下分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("column")}><SplitSquareVertical size={16} /></IconButton>
-                  <span className="monitor-control">
+                  {monitorSession && <span className="monitor-control">
                     {monitorSummaryAvailable && !layout.showMetrics
                       ? <IconButton label={monitorSummaryVisible ? "隐藏监控摘要" : "显示监控摘要"} active={monitorSummaryVisible}
                           onClick={() => setLayout((current) => ({ ...current, showMonitorSummary: !current.showMonitorSummary }))}><Activity size={16} /></IconButton>
                       : <IconButton label="主机监控" active={layout.showMetrics} onClick={toggleMetrics}><Activity size={16} /></IconButton>}
-                  </span>
+                  </span>}
                 </div>
               </div>
               <div className={page === "terminal" ? "terminals" : "terminals terminal-suspended"}
@@ -1528,9 +1530,8 @@ function App() {
           <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={session} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} transferStatusHost={transferStatusHost} cwd={session ? paths[session] : undefined} /></div>
         </main>
       </div>
-      {!home && <Telemetry session={page === "docker" ? dockerSession : session} expanded={layout.showMetrics}
-        compact={monitorSummaryVisible} sessionCount={dockerHosts.filter((entry) => entry.host?.id === tab?.host?.id)
-          .reduce((count, entry) => count + entry.panes.filter((pane) => online[pane.id]).length, 0)} toggle={toggleMetrics}>
+      {!home && <Telemetry session={monitorSession} expanded={layout.showMetrics}
+        compact={monitorSummaryVisible} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
           {inspector === "containers" && <div className="inspector-content">
@@ -1633,9 +1634,9 @@ function App() {
           onClick={() => void removeFolder()}>{folderRemovalPending ? "正在删除…" : folderMemberCount && folderRemoval.mode === "move" ? "删除文件夹并移到顶层" : "确认删除"}</button>
       </footer>
     </Modal>}
-    {settingsOpen && <PreferencesDialog initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
+    {settingsOpen && <PreferencesDialog key={settingsOpen} initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
       windowSizing={windowSizing} automaticSync={automaticSync} dark={dark} close={() => setSettingsOpen(false)}
-      openHelp={() => { setSettingsOpen(false); setHelp(true); }} />}
+      updates={updates} connected={Object.values(online).some(Boolean)} />}
     {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
       close={() => setImportOpen(undefined)} save={(rows) => {
         const createdAt = new Date().toISOString();
@@ -1697,9 +1698,6 @@ function App() {
     {prompt?.kind === "credential" && <CredentialPrompt key={prompt.paneId} prompt={prompt} done={finishPrompt} />}
     {notice && <div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={() => setNotice("")}><X size={15} /></IconButton></div>}
     {output && <Modal dismissOnBackdrop title={output.title} dismiss={() => setOutput(undefined)}><pre className="command-output">{output.content}</pre></Modal>}
-    {help && <Modal dismissOnBackdrop title="关于 Kavro" dismiss={() => setHelp(false)}>
-      <Updates updates={updates} connected={Object.values(online).some(Boolean)} />
-    </Modal>}
   </div>;
 }
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { Activity, ArrowDownToLine, ArrowUpToLine, MemoryStick, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowUpToLine, Cpu, MemoryStick, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
 import { bytes, message, request } from "./data";
 import type { Host } from "./data";
 import { dockerListKey, invalidateDockerLists, readDockerLists, refreshDockerList, subscribeDockerLists } from "./dockerLists";
@@ -63,7 +63,7 @@ function NetworkChart({ points }: { points: NetworkPoint[] }) {
 }
 
 const metricIcons = {
-  sessions: Server, upload: ArrowUpToLine, download: ArrowDownToLine, cpu: Activity, memory: MemoryStick, storage: HardDrive,
+  cores: Cpu, upload: ArrowUpToLine, download: ArrowDownToLine, cpu: Activity, memory: MemoryStick, storage: HardDrive,
 };
 
 function MetricChip({ label, value, detail, tone, level, open }: {
@@ -86,8 +86,8 @@ function MetricChip({ label, value, detail, tone, level, open }: {
   </button>;
 }
 
-export function Telemetry({ session, expanded, compact, sessionCount, toggle, children }: {
-  session: string | null; expanded: boolean; compact: boolean; sessionCount: number; toggle: () => void; children: ReactNode;
+export function Telemetry({ session, expanded, compact, toggle, children }: {
+  session: string | null; expanded: boolean; compact: boolean; toggle: () => void; children: ReactNode;
 }) {
   const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; unsupported?: boolean; error?: string }>();
   useEffect(() => {
@@ -146,8 +146,8 @@ export function Telemetry({ session, expanded, compact, sessionCount, toggle, ch
   return <div className={"monitor-dock" + (expanded ? " expanded" : "")}>
     {compact && <div className="monitor-strip" aria-label="主机监控摘要">
       {session && !unsupported ? <>
-      <MetricChip open={toggle} label="会话" value={String(sessionCount)} tone="sessions"
-        detail={sessionCount + " 个在线 SSH 会话"} />
+      <MetricChip open={toggle} label="CPU 核心数" value={metrics?.cpuCores ? String(metrics.cpuCores) : "—"} tone="cores"
+        detail={metrics?.cpuCores ? metrics.cpuCores + " 个 CPU 逻辑核心" : undefined} />
       <MetricChip open={toggle} label="上传" value={compactRate(upload)} tone="upload" detail={upload == null ? undefined : `上传 ${bytes(upload)}/s`} />
       <MetricChip open={toggle} label="下载" value={compactRate(download)} tone="download" detail={download == null ? undefined : `下载 ${bytes(download)}/s`} />
       <MetricChip open={toggle} label="CPU" value={percent(metrics?.cpu)} tone="cpu" level={metrics?.cpu}
@@ -156,10 +156,10 @@ export function Telemetry({ session, expanded, compact, sessionCount, toggle, ch
       <MetricChip open={toggle} label="磁盘" value={percent(disk)} tone="storage" level={disk} detail={diskDetail} />
       </> : <button type="button" className="monitor-offline text-action" onClick={toggle}>无遥测数据</button>}
     </div>}
-    {expanded && <aside className="inspector monitor-panel" id="host-monitor" aria-label="主机监控和工具">
-      <section className="island telemetry">
+    {expanded && <aside className="inspector monitor-panel" id="host-monitor" aria-label={session ? "主机监控和工具" : "右侧工具"}>
+      {session ? <section className="island telemetry">
         <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div>
-          <div className="panel-actions"><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : unsupported ? "不支持" : session && !error ? "采样中" : session ? "采样失败" : "离线"}</span>
+          <div className="panel-actions"><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : unsupported ? "不支持" : error ? "采样失败" : "采样中"}</span>
             <IconButton label="收起主机监控" onClick={toggle}><X size={16} /></IconButton>
           </div>
         </header>
@@ -179,9 +179,11 @@ export function Telemetry({ session, expanded, compact, sessionCount, toggle, ch
               {capacities.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd className="mono">{value}</dd></div>)}
             </dl>}</div>
           {error && <p className="inline-error">{error}</p>}
-          {!session && <p className="muted metric-note">连接 Linux 主机后显示实时指标</p>}
         </div>}
-      </section>
+      </section> : <header className="panel-header">
+        <div className="panel-title"><h2>右侧工具</h2></div>
+        <IconButton label="收起右侧工具" onClick={toggle}><X size={16} /></IconButton>
+      </header>}
       {children}
     </aside>}
   </div>;
@@ -226,8 +228,14 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
     if (cacheKey && session) refreshDockerList(cacheKey, session, listKey);
   }, [cacheKey, session, listKey, invalidated]);
 
-  function refresh(force = false) {
-    if (cacheKey && session) refreshDockerList(cacheKey, session, listKey, force);
+  function refresh(event: React.MouseEvent<HTMLButtonElement>) {
+    if (!cacheKey || !session) return;
+    refreshDockerList(cacheKey, session, listKey, true);
+    const icon = event.currentTarget.querySelector("svg");
+    if (icon && !matchMedia("(prefers-reduced-motion: reduce)").matches && !icon.getAnimations().length) {
+      icon.animate([{ transform: "rotate(0turn)" }, { transform: "rotate(1turn)" }],
+        { duration: 480, easing: "cubic-bezier(.3, .15, .35, 1)" });
+    }
   }
 
   function refreshAfterChange() {
@@ -295,8 +303,8 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
         {tools}
         {images && session && <button className="pill" disabled={acting || dockerMissing} onClick={() => void action("prune", "清理 dangling 镜像")}>清理 dangling 镜像</button>}
         <button type="button" className="icon docker-refresh" aria-label="刷新 Docker 列表" title="刷新 Docker 列表"
-          aria-busy={pending} disabled={!session} onClick={() => refresh(true)}>
-          <RefreshCw size={15} aria-hidden="true" /><RefreshCw size={15} aria-hidden="true" />
+          aria-busy={pending} disabled={!session} onClick={refresh}>
+          <RefreshCw size={15} aria-hidden="true" />
         </button>
       </div>
     </header>

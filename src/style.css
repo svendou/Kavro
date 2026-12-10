@@ -123,9 +123,6 @@ code, .mono { font-family: var(--font-code); font-variant-numeric: tabular-nums;
 .panel-toggles { display: flex; flex: none; align-items: center; gap: 2px; padding: 2px 3px;
   border: 1px solid var(--edge); border-radius: 999px; background: var(--surface-subtle); }
 .panel-toggles .icon { border-radius: 50%; }
-.asset-settings { padding: 4px 8px 7px; }
-.asset-settings button, .settings-about { display: inline-flex; align-items: center; gap: 6px; }
-.settings-about { margin-inline-end: auto; color: var(--muted); }
 .panel-toggles .icon.selected { background: transparent; border-color: transparent; }
 .panel-toggles .icon[aria-pressed="true"] svg { filter: drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 35%, transparent)); }
 .title-tabs { flex: 0 1 auto; min-width: 0; align-self: stretch; display: flex; }
@@ -446,7 +443,6 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--brand), v
 .metric > span { display: flex; justify-content: center; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
 .metric-line { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; }
 .metric-line > .mono:last-child { margin-left: auto; color: var(--text); overflow-wrap: anywhere; }
-.metric-note { font-size: 11px; line-height: 1.4; }
 .disk progress { display: block; margin-top: 6px; }
 .live, .quiet { font-size: 11px; color: var(--muted); white-space: nowrap; }
 .live { color: var(--good); }
@@ -770,14 +766,10 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--brand), v
 .docker-toolbar .panel-actions .docker-refresh { display: grid; transition: color .18s ease, background-color .18s ease, transform .16s ease; }
 .docker-refresh:active:enabled { transform: scale(.9); }
 .docker-refresh[aria-busy="true"]:enabled { color: var(--accent); background: var(--surface-selected); }
-.docker-refresh > svg { grid-area: 1 / 1; flex: none; transition: opacity .18s ease; }
-.docker-refresh > svg + svg { opacity: 0; animation: spin .85s linear infinite paused; }
-.docker-refresh[aria-busy="true"] > svg:first-child { opacity: 0; }
-.docker-refresh[aria-busy="true"] > svg + svg { opacity: 1; animation-play-state: running; }
+.docker-refresh > svg { flex: none; }
 @media (prefers-reduced-motion: reduce) {
-  .docker-toolbar .panel-actions .docker-refresh, .docker-refresh > svg { transition: none; }
+  .docker-toolbar .panel-actions .docker-refresh { transition: none; }
   .docker-refresh:active:enabled { transform: none; }
-  .docker-refresh > svg + svg { animation: none; }
 }
 .docker-toolbar .inspector-script-tab { padding-inline: 5px; white-space: nowrap; }
 .command-list { overflow: auto; flex: 1; min-height: 0; padding: 6px 7px; }
@@ -873,9 +865,10 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--brand), v
 .modal:has(> .settings-layout) > .panel-header { min-height: 44px; padding-inline: 15px; }
 .modal:has(> .settings-layout) > .panel-header h2 { font-size: 14px; font-weight: 630; }
 .settings-layout { display: grid; grid-template-columns: 142px minmax(0, 1fr); height: clamp(0px, calc(100dvh - 92px), 580px); }
-.settings-tabs { overflow: auto; overscroll-behavior: contain; border-inline-end: 1px solid var(--settings-line); background: color-mix(in srgb, var(--surface-toolbar) 30%, transparent); padding: 14px 8px; }
+.settings-tabs { display: flex; flex-direction: column; overflow: auto; overscroll-behavior: contain; border-inline-end: 1px solid var(--settings-line); background: color-mix(in srgb, var(--surface-toolbar) 30%, transparent); padding: 14px 8px; }
 .settings-nav-group { display: grid; gap: 3px; }
 .settings-nav-group + .settings-nav-group { margin-top: 19px; }
+.settings-nav-group.settings-nav-about { margin-top: auto; padding-top: 14px; }
 .settings-nav-group > span { padding: 1px 9px 4px; color: var(--muted); font-size: 12px; }
 .settings-tabs button {
   display: flex;
@@ -1235,9 +1228,8 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--brand), v
 .moving-item [data-drop-placement] :is(.group-row:hover, .asset-entry-name:hover),
 .moving-item .asset-row[data-drop-placement]:not(.current):hover,
 .moving-item .asset-table tbody tr[data-drop-placement]:hover { background: transparent; }
-.update-dialog { display: flex; flex-direction: column; max-height: calc(100dvh - 78px); }
-.update-dialog > .updates { overflow: auto; min-height: 0; }
-.update-dialog > footer { flex: none; }
+.settings-update { display: grid; gap: 12px; }
+.settings-update .current-notes { margin-block: 0; }
 .update-versions, .update-notes-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .update-versions {
   padding: 10px 12px;

@@ -2,7 +2,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, FormEvent, MouseEvent, ReactNode, SetStateAction } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ChevronDown, ChevronRight, FileCode2, FilePlus2, FolderPlus, ListPlus, PanelLeft, Play, Plus, Search, Star, Zap } from "lucide-react";
+import { ChevronDown, ChevronRight, FileCode2, FilePlus2, FolderPlus, ListPlus, Play, Plus, Search, Star, Zap } from "lucide-react";
 import { hasDesktop, nativeDropPoint, id, message, moveItem, request } from "./data";
 import { commitConfig, updateConfig } from "./settings";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, SelectField } from "./ui";
@@ -29,9 +29,9 @@ const folderPrefix = "kavro-command-folder:";
 const folderDragType = "application/x-kavro-command-folder";
 const announce = () => window.dispatchEvent(new Event("kavro-commands"));
 
-export function QuickCommands({ connected, editingConfig, insert, editInTerminal, collection, collapse, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion, dark, scriptConnected, prepareScript }: {
+export function QuickCommands({ connected, editingConfig, insert, editInTerminal, collection, openLibrary, header, clickAction, create, onCreateHandled, folderExpansion, dark, scriptConnected, prepareScript }: {
   editingConfig: (editing: boolean) => void;
-  connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; collection?: "commands" | "scripts"; collapse?: () => void; openLibrary?: () => void; header?: ReactNode;
+  connected: boolean; clickAction: "paste" | "execute"; insert: (text: string, execute?: boolean) => void; collection?: "commands" | "scripts"; openLibrary?: () => void; header?: ReactNode;
   create?: ShortcutCreation; onCreateHandled?: () => void;
   dark: boolean; scriptConnected: boolean; prepareScript: PrepareScript;
   editInTerminal: (text: string, type: ScriptType) => void;
@@ -398,7 +398,6 @@ export function QuickCommands({ connected, editingConfig, insert, editInTerminal
         <IconButton label="新建文件夹" onClick={() => editFolder()}><FolderPlus size={16} /></IconButton>
         <IconButton label="添加快捷指令" onClick={() => edit()}><Plus size={17} /></IconButton>
         <IconButton label="新建脚本" onClick={() => edit(undefined, undefined, "auto")}><FilePlus2 size={16} /></IconButton>
-        {collapse && <IconButton label="收起快捷指令" onClick={collapse}><PanelLeft size={16} /></IconButton>}
       </div>
     </header>}
     {!favorites && !empty && <div className="asset-filter"><Search size={15} />
@@ -429,7 +428,6 @@ export function QuickCommands({ connected, editingConfig, insert, editInTerminal
         </EmptyCard>}
       </>}
     </div>
-    {!favorites && <footer className="asset-footer"><span>{matching.length} 条指令</span><span>{visibleFolders.size} 个文件夹</span></footer>}
     {editing && <Modal size="editor"
       title={editing.scriptType ? (editing.name ? "编辑脚本" : "新建脚本") : (editing.name ? "编辑快捷指令" : "添加快捷指令")} dismiss={closeEdit}>
       <form autoComplete="off" onSubmit={saveCommand}>

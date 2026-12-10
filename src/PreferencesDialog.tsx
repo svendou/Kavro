@@ -6,6 +6,8 @@ import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, 
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
+import { Updates } from "./Updates";
+import type { UpdateState } from "./Updates";
 import type { AutomaticSync } from "./automaticSync";
 import { message, request } from "./data";
 import { finishConfigWrites, initConfig } from "./settings";
@@ -31,6 +33,9 @@ const settingsCategories = [
     { id: "sync", label: "同步与备份", icon: ShieldCheck },
     { id: "config", label: "配置与更新", icon: SlidersHorizontal },
   ] },
+  { label: "", pages: [
+    { id: "about", label: "关于 Kavro", icon: CircleHelp },
+  ] },
 ] as const;
 const settingsPages = settingsCategories.flatMap((group) => [...group.pages]);
 type SettingsPage = typeof settingsPages[number]["id"];
@@ -44,9 +49,10 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, openHelp, initialPage = "theme" }: {
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, updates, connected, initialPage = "theme" }: {
   value: Preferences; dark: boolean; update: (next: Preferences) => void; close: () => void;
-  windowSizing: WindowSizing; openImport: () => void; openHelp: () => void; automaticSync: AutomaticSync; initialPage?: "theme" | "sync";
+  windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; initialPage?: SettingsPage;
+  updates: UpdateState; connected: boolean;
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const viewport = useRef<HTMLDivElement>(null);
@@ -110,8 +116,8 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
   return <Modal title="设置" movable dismiss={close} dismissOnBackdrop={!moving}>
     <div className="settings-layout">
       <nav className="settings-tabs" aria-label="设置分类">
-        {settingsCategories.map(({ label, pages }) => <div className="settings-nav-group" key={label}>
-          <span>{label}</span>
+        {settingsCategories.map(({ label, pages }) => <div className={"settings-nav-group" + (!label ? " settings-nav-about" : "")} key={label}>
+          {label && <span>{label}</span>}
           {pages.map(({ id, label: name, icon: Icon }) => <button type="button" key={id}
             className={page === id ? "selected" : ""} aria-current={page === id ? "page" : undefined}
             data-modal-focus={page === id || undefined} onClick={() => mountedTab(id)}><Icon size={17} aria-hidden="true" />{name}</button>)}
@@ -120,7 +126,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
       <div className="settings-page-picker">
         <SelectField label="设置分类" value={page} change={mountedTab} modalFocus
           options={settingsPages.map(({ id, label }) => ({ value: id, label,
-            group: settingsCategories.find(({ pages }) => pages.some((item) => item.id === id))?.label }))} />
+            group: settingsCategories.find(({ pages }) => pages.some((item) => item.id === id))?.label || undefined }))} />
       </div>
       <section className="settings-pane" aria-labelledby="settings-page-title">
         <header className="settings-page-header">
@@ -335,6 +341,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         {page === "network" && <NetworkSettings value={value.networkProxy}
           save={(networkProxy) => update({ ...value, networkProxy })} />}
         {page === "sync" && <GitHubSync proxy={value.networkProxy} openImport={openImport} automaticSync={automaticSync} />}
+        {page === "about" && <Updates updates={updates} connected={connected} />}
         {page === "config" && <>
           <SettingSection title="软件更新">
             <div className="settings-field">
@@ -367,7 +374,6 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         </>}
         </div>
         <footer className="settings-footer">
-          <button type="button" className="text-action settings-about" onClick={openHelp}><CircleHelp size={15} />关于 Kavro</button>
           <button type="button" className="pill" onClick={close}>完成</button>
         </footer>
       </section>
