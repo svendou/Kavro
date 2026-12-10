@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { Activity, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowUpToLine, Cpu, MemoryStick, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
 import { bytes, message, request } from "./data";
 import type { Host } from "./data";
 import { dockerListKey, invalidateDockerLists, readDockerLists, refreshDockerList, subscribeDockerLists } from "./dockerLists";
@@ -62,11 +62,26 @@ function NetworkChart({ points }: { points: NetworkPoint[] }) {
   </svg>;
 }
 
-function MetricChip({ label, value, detail, tone }: { label: string; value: string; detail?: string; tone: string }) {
+const metricIcons = {
+  cores: Cpu, upload: ArrowUpToLine, download: ArrowDownToLine, cpu: Activity, memory: MemoryStick, storage: HardDrive,
+};
+
+function MetricChip({ label, value, detail, tone, level }: {
+  label: string; value: string; detail?: string; tone: keyof typeof metricIcons; level?: number | null;
+}) {
   const tooltip = useId();
-  return <div className={`metric-chip ${tone}`} tabIndex={0} aria-describedby={tooltip}>
-    <span>{label}</span><strong className="mono">{value}</strong>
-    <span id={tooltip} className="metric-tooltip" role="tooltip">{detail ?? "暂无监控数据"}</span>
+  const Icon = metricIcons[tone];
+  const fill = Math.min(100, Math.max(0, level ?? 0));
+  return <div className={`metric-chip ${tone}`} tabIndex={0} aria-label={label + " " + value} aria-describedby={tooltip}>
+    <span className="metric-indicator" aria-hidden="true">
+      <Icon size={13} />
+      {level != null && <svg className="metric-mini-ring" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" pathLength="100" />
+        <circle cx="12" cy="12" r="10" pathLength="100" strokeDasharray={fill + " 100"} />
+      </svg>}
+    </span>
+    <strong className="mono">{value}</strong>
+    <span id={tooltip} className="metric-tooltip" role="tooltip">{detail ?? label + " · 暂无监控数据"}</span>
   </div>;
 }
 
@@ -137,10 +152,10 @@ export function Telemetry({ session, expanded, toggle, children }: {
         detail={metrics?.cpuCores ? `CPU 逻辑核心 ${metrics.cpuCores} 核` : undefined} />
       <MetricChip label="上传" value={compactRate(upload)} tone="upload" detail={upload == null ? undefined : `上传 ${bytes(upload)}/s`} />
       <MetricChip label="下载" value={compactRate(download)} tone="download" detail={download == null ? undefined : `下载 ${bytes(download)}/s`} />
-      <MetricChip label="CPU" value={percent(metrics?.cpu)} tone="cpu"
+      <MetricChip label="CPU" value={percent(metrics?.cpu)} tone="cpu" level={metrics?.cpu}
         detail={metrics?.cpu == null ? undefined : `CPU 使用率 ${metrics.cpu.toFixed(1)}%`} />
-      <MetricChip label="内存" value={percent(ram)} tone="memory" detail={ramDetail && `内存用量 ${ramDetail}`} />
-      <MetricChip label="磁盘" value={percent(disk)} tone="storage" detail={diskDetail} />
+      <MetricChip label="内存" value={percent(ram)} tone="memory" level={ram} detail={ramDetail && `内存用量 ${ramDetail}`} />
+      <MetricChip label="磁盘" value={percent(disk)} tone="storage" level={disk} detail={diskDetail} />
       </> : <span className="monitor-offline">{session ? "无遥测数据" : "未连接"}</span>}
     </div>}
     {expanded && <aside className="inspector monitor-panel" id="host-monitor" aria-label="主机监控和工具">

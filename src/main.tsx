@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FileCode2, FilePenLine, Files, FolderOpen, List, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Brush, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, CircleHelp, FileCode2, FilePenLine, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -27,12 +27,14 @@ import { QuickCommands } from "./QuickCommands";
 import { ShortcutDialog } from "./ShortcutDialog";
 import type { PrepareScript } from "./ShortcutDialog";
 import { findRunnableShortcut } from "./shortcuts";
+import type { Command } from "./shortcuts";
+import { CommandPalette } from "./CommandPalette";
 import type { ShortcutCreation } from "./QuickCommands";
 import { quoteCommandArgument } from "./commandParameters";
 import { SshImport } from "./SshImport";
 import { AssetsOverview, useAssetLatency } from "./AssetsOverview";
 import { PreferencesDialog } from "./PreferencesDialog";
-import { clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences } from "./preferences";
+import { activeTerminalPalette, availableTerminalShortcut, clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalShortcut } from "./preferences";
 import type { Preferences } from "./preferences";
 import { Updates, useUpdates } from "./Updates";
 import { commitConfig, initConfig, updateConfig } from "./settings";
@@ -406,7 +408,7 @@ function readLayout() {
       left: Number.isFinite(stored.left) ? Math.min(380, Math.max(175, stored.left)) : defaults.left,
       right: Number.isFinite(stored.right) ? Math.min(420, Math.max(220, stored.right)) : defaults.right,
       showMetrics: stored.showMetrics === true,
-      dock: Number.isFinite(stored.dock) ? Math.min(600, Math.max(170, stored.dock)) : defaults.dock,
+      dock: Number.isFinite(stored.dock) ? Math.min(600, Math.max(160, stored.dock)) : defaults.dock,
     };
   } catch {
     return defaults;
@@ -489,13 +491,18 @@ function App() {
     if (command) setTerminalScript({ command, pane });
   }, []);
   const assetPage = page === "assets" || (page === "terminal" && !tabs.length);
+  const activeView = dock === "full" ? undefined : assetPage ? "assets" : page;
   const workspaceView = dock === "full" ? "files" : page === "docker" ? "docker" : leftPane === "commands" ? "commands" : assetPage ? "assets" : "terminal";
   const showLeftPane = workspaceView === "commands" || showAssets;
   const home = assetPage && dock !== "full";
   const [preferences, setPreferences] = useState(readPreferences);
-  const [osTheme, setOsTheme] = useState(() => matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  const [osTheme, setOsTheme] = useState<"light" | "dark">(() => matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
   const appTheme = preferences.appTheme === "system" ? osTheme : preferences.appTheme;
   const dark = appTheme === "dark";
+  const terminalPalette = activeTerminalPalette(preferences, dark);
+  const terminalPreferences = useMemo(() => ({ ...preferences, terminalPalette }), [preferences, terminalPalette]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteCommand, setPaletteCommand] = useState<{ command: Command; session: string | null }>();
   const [settingsOpen, setSettingsOpen] = useState<false | "theme" | "sync">(false);
   const [logs, setLogs] = useState<LogTarget>();
   const [output, setOutput] = useState<{ title: string; content: string }>();
@@ -556,6 +563,7 @@ function App() {
     ?? dockerHost?.panes.find((pane) => online[pane.id])?.id ?? null;
   const statusTab = page === "docker" ? dockerHost : tab;
   const statusOnline = page === "docker" ? Boolean(dockerSession) : Boolean(tab && online[tab.focusedPaneId]);
+  const statusPath = statusTab ? paths[page === "docker" ? dockerSession ?? "" : statusTab.focusedPaneId] : undefined;
   useEffect(() => {
     if (desktopWindow) void desktopWindow.setTitle(tab ? tab.name + " — Kavro" : "Kavro").catch(() => undefined);
   }, [tab?.name]);
@@ -1031,13 +1039,19 @@ function App() {
   function showAssetPage() {
     setLeftPane("assets");
     setPage("assets");
-    if (dock === "full") setDock("split");
+    if (dock === "full") setDock("collapsed");
   }
-  function navigate(destination: "terminal" | "docker" | "files") {
+  function navigate(destination: "terminal" | "docker") {
     setLeftPane("assets");
-    if (destination === "terminal" && hasAssets) setShowAssets(true);
-    setPage(destination === "docker" ? "docker" : "terminal");
-    setDock((current) => destination === "files" && current !== "full" ? "full" : current === "full" ? "split" : current);
+    setPage(destination);
+    setDock((current) => current === "full" ? "split" : current);
+  }
+  function toggleAssets() {
+    setLeftPane("assets");
+    setShowAssets(leftPane === "commands" || !showAssets);
+  }
+  function toggleFiles() {
+    setDock(dock === "collapsed" ? "split" : "collapsed");
   }
   function setFileDock(mode: DockMode) {
     if (mode === "full") {
@@ -1098,12 +1112,40 @@ function App() {
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = appTheme;
     document.documentElement.dataset.uiFont = preferences.uiFont;
+    if (customTitleBar || macTitleBar) void desktopWindow?.setTheme(appTheme).catch(() => undefined);
   }, [appTheme, preferences.uiFont]);
+  useEffect(() => {
+    const enableMaterial = () => { document.documentElement.dataset.windowMaterial = "native"; };
+    if (macTitleBar) enableMaterial();
+    if (customTitleBar) void request<boolean>("window_has_mica").then((supported) => {
+      if (supported) enableMaterial();
+    }).catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    const root = document.documentElement;
+    const update = () => { root.dataset.windowFocus = document.hasFocus() ? "active" : "inactive"; };
+    update();
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    return () => {
+      window.removeEventListener("focus", update);
+      window.removeEventListener("blur", update);
+    };
+  }, []);
   useEffect(() => {
     function hotkey(event: KeyboardEvent) {
       if (event.isComposing || document.querySelector("dialog[open]")) return;
       const chord = keyChord(event);
       if (!chord) return;
+      const fromTerminal = event.target instanceof Element && Boolean(event.target.closest(".xterm"));
+      const bindings = preferences.hotkeys;
+      // Preserve the shell's control characters while the terminal has focus.
+      const panelShortcut = (shortcut: "assets" | "files" | "monitor" | "palette") => {
+        const binding = bindings[shortcut];
+        const alternate = terminalShortcut(shortcut, binding);
+        if (fromTerminal && alternate) return chord === availableTerminalShortcut(shortcut, bindings);
+        return chord === binding;
+      };
       const zoomModifier = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (page === "terminal" && tab && dock !== "full" && zoomModifier && !event.altKey
         && (chord.endsWith("+=") || chord.endsWith("+-") || chord.endsWith("+0"))
@@ -1122,10 +1164,11 @@ function App() {
         assetSearch.current?.focus();
       } else if (chord === preferences.hotkeys.find && page === "terminal" && dock !== "full" && tab) {
         setTool({ pane: tab.focusedPaneId, action: "search", sequence: id() });
-      } else if (chord === preferences.hotkeys.assets) {
-        setLeftPane("assets");
-        setShowAssets(leftPane === "commands" || !showAssets);
-      } else if (chord === preferences.hotkeys.refresh && dock !== "collapsed") {
+      } else if (panelShortcut("assets")) toggleAssets();
+      else if (panelShortcut("files")) toggleFiles();
+      else if (panelShortcut("monitor")) toggleMetrics();
+      else if (panelShortcut("palette")) setPaletteOpen(true);
+      else if (chord === preferences.hotkeys.refresh && dock !== "collapsed") {
         setRefreshFiles((value) => value + 1);
       } else if (chord === preferences.hotkeys.fullscreen && desktopWindow) {
         windowAction(async () => desktopWindow.setFullscreen(!await desktopWindow.isFullscreen()));
@@ -1155,7 +1198,7 @@ function App() {
     }
     window.addEventListener("keydown", hotkey, true);
     return () => window.removeEventListener("keydown", hotkey, true);
-  }, [preferences.hotkeys, tabs, tab, session, page, dock, showAssets, leftPane, workspaceView, zoomTerminal]);
+  }, [preferences.hotkeys, tabs, tab, session, page, dock, home, showAssets, leftPane, workspaceView, toggleMetrics, zoomTerminal]);
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
     if (!macTitleBar || !desktopWindow) return;
@@ -1231,6 +1274,62 @@ function App() {
       onClick={() => setInspector("scripts")}><FileCode2 size={15} />脚本</button>
   </>;
 
+  const sessionTabs = tabs.length > 0 && (
+    <div className="title-tabs">
+      <div role="tablist" aria-label="工作区标签" className="tab-list" onKeyDown={(event) => {
+        if (!(event.target instanceof HTMLButtonElement) || event.target.getAttribute("role") !== "tab"
+          || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+        if (!keys.includes(event.key)) return;
+        const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]'));
+        const current = buttons.indexOf(event.target);
+        const index = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+          : (current + (event.key === "ArrowLeft" ? buttons.length - 1 : 1)) % buttons.length;
+        event.preventDefault();
+        buttons[index]?.click();
+        buttons[index]?.focus();
+      }}>
+        {tabs.map((entry) => <div className={activeView === "terminal" && entry.id === active ? "tab active" : "tab"} key={entry.id}
+          {...folderDrop("application/x-kavro-tab", (source) => {
+            if (source === entry.id) return;
+            setTabs((current) => {
+              const index = current.findIndex((tab) => tab.id === source);
+              const target = current.findIndex((tab) => tab.id === entry.id);
+              if (index < 0 || target < 0) return current;
+              const next = [...current];
+              const [moved] = next.splice(index, 1);
+              next.splice(target, 0, moved);
+              return next;
+            });
+          })}
+          onContextMenu={(event) => { event.preventDefault(); setTabContext({ id: entry.id, x: event.clientX, y: event.clientY }); }}
+          onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeTab(entry.id); } }}>
+          <button role="tab" {...moveByPointer("application/x-kavro-tab", entry.id)} onKeyDown={(event) => {
+            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+              event.preventDefault();
+              const bounds = event.currentTarget.getBoundingClientRect();
+              setTabContext({ id: entry.id, x: bounds.left, y: bounds.bottom });
+            }
+          }} aria-selected={entry.id === active && activeView === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <DockerIcon size={15} /> : entry.host ? <Server size={15} /> : <SquareTerminal size={15} />}
+            <span>{entry.name}</span><i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
+              aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} /></button>
+          <IconButton label={`关闭 ${entry.name}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
+          <ActionMenu label={entry.name + " 标签操作"} contextOnly context={tabContext?.id === entry.id ? tabContext : undefined}
+            items={[
+              { label: entry.host ? "新建同主机会话" : "新建本地终端", action: () => entry.host ? activate(sshTab(entry.host)) : openLocal() },
+              { label: "重命名会话", action: () => setRenameTab(entry) },
+              { label: "左右分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("row", entry); } },
+              { label: "上下分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("column", entry); } },
+              { label: "关闭其他标签", action: () => filterTabs("others", entry.id) },
+              { label: "关闭左侧标签", action: () => filterTabs("left", entry.id) },
+              { label: "关闭右侧标签", action: () => filterTabs("right", entry.id) },
+              { label: "关闭全部标签", action: () => filterTabs("all", entry.id) },
+            ]} />
+        </div>)}
+      </div>
+    </div>
+  );
+
   return <div className="app" onDragOver={(event) => {
     if (event.dataTransfer.types.includes("Files")) event.preventDefault();
   }} onDrop={(event) => {
@@ -1245,17 +1344,19 @@ function App() {
         <h1 data-tauri-drag-region>Kavro</h1>
       </div>}
       <nav className="workspace-nav" aria-label="快捷导航">
-        <IconButton label="服务器 · 切换资产侧栏" caption="服务器" active={showAssets && workspaceView !== "commands"} onClick={() => {
-          setShowAssets(leftPane === "commands" || !showAssets);
-          setLeftPane("assets");
-        }}><PanelLeft size={17} /></IconButton>
-        <IconButton label="终端工作台" caption="终端" active={workspaceView === "terminal" || workspaceView === "assets"}
-          onClick={() => navigate("terminal")}><SquareTerminal size={18} /></IconButton>
-        <IconButton label="SFTP 文件传输" caption="SFTP" active={workspaceView === "files"}
-          onClick={() => navigate("files")}><Files size={18} /></IconButton>
-        <IconButton label="Docker" caption="Docker" active={workspaceView === "docker"}
+        <IconButton label="服务器列表" caption="服务器" active={activeView === "assets"}
+          onClick={showAssetPage}><Server size={17} /></IconButton>
+        <IconButton label="终端工作台" caption="终端" active={activeView === "terminal"}
+          onClick={() => tabs.length ? navigate("terminal") : openLocal()}><SquareTerminal size={18} /></IconButton>
+        <IconButton label="Docker" caption="Docker" active={activeView === "docker"}
           onClick={() => navigate("docker")}><DockerIcon size={19} /></IconButton>
-        <IconButton label="快捷指令库" caption="快捷指令" active={workspaceView === "commands"} onClick={() => {
+      </nav>
+      {sessionTabs}
+      <div className="title-drag" data-tauri-drag-region />
+      <div className="panel-toggles" aria-label="工作区面板">
+        <IconButton label="切换资产侧栏" active={showAssets && workspaceView !== "commands"} onClick={toggleAssets}><PanelLeft size={16} /></IconButton>
+        <IconButton label="SFTP 文件传输" active={dock !== "collapsed"} onClick={toggleFiles}><Files size={17} /></IconButton>
+        <IconButton label="快捷指令库" active={workspaceView === "commands"} onClick={() => {
           if (workspaceView === "commands") setLeftPane("assets"); else showCommands();
         }} onContextMenu={(event) => {
           event.preventDefault();
@@ -1266,8 +1367,8 @@ function App() {
           { label: "新建脚本", action: () => { showCommands(); setCreateCommandItem("script"); } },
           { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
         ]} />
-      </nav>
-      {(customTitleBar || macTitleBar) && <div className="title-drag" data-tauri-drag-region />}
+        <IconButton label="命令面板" onClick={() => setPaletteOpen(true)}><Search size={16} /></IconButton>
+      </div>
       <div className="app-actions">
         {updates.available && <button type="button" className="pill update-badge" onClick={() => setHelp(true)}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
         <IconButton label="设置" active={Boolean(settingsOpen)} onClick={() => setSettingsOpen("theme")}><Settings size={18} /></IconButton>
@@ -1294,62 +1395,6 @@ function App() {
         <main className="workbench">
           <div className="terminal-space" hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区">
-              <header className="terminal-tabs" hidden={page === "docker"}>
-                <div role="tablist" aria-label="工作区标签" className="tab-list" onKeyDown={(event) => {
-                  if (!(event.target instanceof HTMLButtonElement) || event.target.getAttribute("role") !== "tab"
-                    || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-                  const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
-                  if (!keys.includes(event.key)) return;
-                  const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]'));
-                  const current = buttons.indexOf(event.target);
-                  const index = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
-                    : (current + (event.key === "ArrowLeft" ? buttons.length - 1 : 1)) % buttons.length;
-                  event.preventDefault();
-                  buttons[index]?.click();
-                  buttons[index]?.focus();
-                }}>
-                  <div className={"tab assets-tab" + (assetPage ? " active" : "")}>
-                    <button type="button" role="tab" aria-selected={assetPage} aria-controls="assets-workbench" onClick={showAssetPage}><List size={15} />资产列表</button>
-                  </div>
-                  {tabs.map((entry) => <div className={!assetPage && entry.id === active ? "tab active" : "tab"} key={entry.id}
-                    {...folderDrop("application/x-kavro-tab", (source) => {
-                      if (source === entry.id) return;
-                      setTabs((current) => {
-                        const index = current.findIndex((tab) => tab.id === source);
-                        const target = current.findIndex((tab) => tab.id === entry.id);
-                        if (index < 0 || target < 0) return current;
-                        const next = [...current];
-                        const [moved] = next.splice(index, 1);
-                        next.splice(target, 0, moved);
-                        return next;
-                      });
-                    })}
-                    onContextMenu={(event) => { event.preventDefault(); setTabContext({ id: entry.id, x: event.clientX, y: event.clientY }); }}
-                    onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeTab(entry.id); } }}>
-                    <button role="tab" {...moveByPointer("application/x-kavro-tab", entry.id)} onKeyDown={(event) => {
-                      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-                        event.preventDefault();
-                        const bounds = event.currentTarget.getBoundingClientRect();
-                        setTabContext({ id: entry.id, x: bounds.left, y: bounds.bottom });
-                      }
-                    }} aria-selected={entry.id === active && page === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <DockerIcon size={15} /> : entry.host ? <Server size={15} /> : <SquareTerminal size={15} />}
-                      <span>{entry.name}</span><i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
-                        aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} /></button>
-                    <IconButton label={`关闭 ${entry.name}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
-                    <ActionMenu label={entry.name + " 标签操作"} contextOnly context={tabContext?.id === entry.id ? tabContext : undefined}
-                      items={[
-                        { label: entry.host ? "新建同主机会话" : "新建本地终端", action: () => entry.host ? activate(sshTab(entry.host)) : openLocal() },
-                        { label: "重命名会话", action: () => setRenameTab(entry) },
-                        { label: "左右分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("row", entry); } },
-                        { label: "上下分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("column", entry); } },
-                        { label: "关闭其他标签", action: () => filterTabs("others", entry.id) },
-                        { label: "关闭左侧标签", action: () => filterTabs("left", entry.id) },
-                        { label: "关闭右侧标签", action: () => filterTabs("right", entry.id) },
-                        { label: "关闭全部标签", action: () => filterTabs("all", entry.id) },
-                      ]} />
-                  </div>)}
-                </div>
-              </header>
               <AssetsOverview shown={home} hosts={hosts} folders={folders} connected={connected} connect={pickHost} actions={hostActions}
                 latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder} moveHost={moveHost}
                 openSync={() => setSettingsOpen("sync")} openCommands={showCommands} openImport={() => setImportOpen("openSsh")} />
@@ -1374,8 +1419,8 @@ function App() {
                 </div>
               </div>
               <div className="terminals" style={{
-                "--terminal-bg": palettes[preferences.terminalPalette].terminal.background,
-                "--terminal-fg": palettes[preferences.terminalPalette].terminal.foreground,
+                "--terminal-bg": palettes[terminalPalette].terminal.background,
+                "--terminal-fg": palettes[terminalPalette].terminal.foreground,
               } as CSSProperties} hidden={page !== "terminal" || assetPage}>
                 {tabs.map((entry) => {
                   const { panes, dividers } = splitLayout(entry.tree);
@@ -1386,7 +1431,7 @@ function App() {
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
                     {pane.waitingForSource ? <div className="terminal-pane"><p className="terminal-status" role="status">
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
-                    </p></div> : <TerminalPane pane={pane} autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={preferences} dark={dark} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
+                    </p></div> : <TerminalPane pane={pane} autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={terminalPreferences} dark={dark} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined} onScriptPick={openScript}
                       registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
@@ -1411,8 +1456,16 @@ function App() {
                     : <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>} />}
             </section>
           </div>
-          {dock === "split" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={170} max={600} reverse onChange={(dock) => setLayout((current) => ({ ...current, dock }))} />}
-          <div className={`dock-space ${dock}`} hidden={home}><FileDock mode={dock} setMode={setFileDock} session={session} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} cwd={session ? paths[session] : undefined} /></div>
+          {dock !== "full" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={160} max={600} reverse
+            snap={{ below: 60, collapsed: dock === "collapsed", collapse: (previous) => {
+              if (previous >= 160) setLayout((current) => ({ ...current, dock: Math.round(previous) }));
+              setDock("collapsed");
+            } }}
+            onChange={(height) => {
+              setLayout((current) => ({ ...current, dock: height }));
+              setDock("split");
+            }} />}
+          <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={session} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} cwd={session ? paths[session] : undefined} /></div>
         </main>
       </div>
       {!home && <Telemetry session={session} expanded={layout.showMetrics} toggle={toggleMetrics}>
@@ -1427,12 +1480,21 @@ function App() {
         </section>
       </Telemetry>}
     </div>
-    {statusTab && !home && <footer className="workspace-status">
+    <footer className="workspace-status">
+      <span>{hosts.length} 台主机</span>
       <span><i className={statusOnline ? "status-dot connected" : "status-dot"} aria-hidden="true" />
         {statusOnline ? "已连接" : "未连接"}</span>
-      <span className="filename" title={statusTab.name}>{statusTab.name}</span>
-      {statusTab.host && <span className="filename mono" title={statusTab.host.hostname}>{statusTab.host.hostname}</span>}
-    </footer>}
+      {statusTab && <span className="filename" title={statusTab.name}>{statusTab.name}</span>}
+      <span className="status-location filename mono" title={statusPath}>{statusPath ?? ""}</span>
+      <span className="mono">UTF-8</span>
+    </footer>
+    {paletteOpen && <CommandPalette hosts={hosts} dismiss={() => setPaletteOpen(false)} connect={pickHost}
+      openCommand={(command) => setPaletteCommand({ command, session })} />}
+    {paletteCommand && <ShortcutDialog command={paletteCommand.command}
+      connected={Boolean(session && paletteCommand.session === session)}
+      scriptConnected={Boolean(session && paletteCommand.session === session && !tab?.container)}
+      prepareScript={(...args) => stageScript(paletteCommand.session, ...args)}
+      insert={insertCommand} editInTerminal={editTerminalText} dismiss={() => setPaletteCommand(undefined)} />}
     {terminalScript && <ShortcutDialog command={terminalScript.command}
       connected={session === terminalScript.pane} scriptConnected={session === terminalScript.pane && !tab?.container}
       prepareScript={(...args) => stageScript(terminalScript.pane, ...args)}
@@ -1500,7 +1562,7 @@ function App() {
       </footer>
     </Modal>}
     {settingsOpen && <PreferencesDialog initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
-      windowSizing={windowSizing} automaticSync={automaticSync} close={() => setSettingsOpen(false)} />}
+      windowSizing={windowSizing} automaticSync={automaticSync} dark={dark} close={() => setSettingsOpen(false)} />}
     {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
       close={() => setImportOpen(undefined)} save={(rows) => {
         const createdAt = new Date().toISOString();

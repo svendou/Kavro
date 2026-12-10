@@ -10,6 +10,34 @@ struct Rect {
     bottom: i32,
 }
 
+#[repr(C)]
+struct WindowsVersion {
+    size: u32,
+    major: u32,
+    minor: u32,
+    build: u32,
+    platform: u32,
+    service_pack: [u16; 128],
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlGetVersion(version: *mut WindowsVersion) -> i32;
+}
+
+pub fn mica_supported() -> bool {
+    let mut version = WindowsVersion {
+        size: std::mem::size_of::<WindowsVersion>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        service_pack: [0; 128],
+    };
+    let status = unsafe { RtlGetVersion(&mut version) };
+    status >= 0 && (version.major > 10 || (version.major == 10 && version.build >= 22_000))
+}
+
 #[link(name = "dwmapi")]
 extern "system" {
     fn DwmSetWindowAttribute(

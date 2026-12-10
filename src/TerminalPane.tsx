@@ -11,7 +11,7 @@ import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { FileCode2, LoaderCircle, TerminalSquare } from "lucide-react";
-import { hasDesktop, message, request } from "./data";
+import { hasDesktop, message, request, isWindows } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane } from "./data";
 import { ActionMenu, Modal } from "./ui";
 import { normalizeScript } from "./scriptType";
@@ -274,6 +274,7 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
     const options = currentPreferences.current;
     const terminal = new Terminal({
       allowProposedApi: true,
+      allowTransparency: true,
       minimumContrastRatio: 4.5,
       cursorBlink: options.terminal.cursorBlink,
       rightClickSelectsWord: false,
@@ -536,10 +537,17 @@ export function TerminalPane({ pane, autoFocus, preferences, dark, zoom, onPath,
     fit.fit();
 
     const cwd = terminal.parser.registerOscHandler(7, (data) => {
-      if (!pane.host && !pane.source) return false;
       try {
         const url = new URL(data);
-        if (url.protocol === "file:") onPath(pane.id, decodeURIComponent(url.pathname));
+        if (url.protocol === "file:") {
+          let path = decodeURIComponent(url.pathname);
+          if (pane.local && isWindows) {
+            if (url.hostname && url.hostname !== "localhost") path = "//" + url.hostname + path;
+            else if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
+            path = path.replaceAll("/", "\\");
+          }
+          onPath(pane.id, path);
+        }
       } catch {
         return false;
       }

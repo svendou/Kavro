@@ -90,7 +90,19 @@ fn shell(home: Option<PathBuf>) -> CommandBuilder {
         .filter(|path| path.is_file())
         .map(|path| {
             let mut command = CommandBuilder::new(path);
-            command.arg("-NoLogo");
+            command.args(["-NoLogo", "-NoExit", "-Command", r#"
+$global:__kavroPrompt = (Get-Command prompt -CommandType Function).ScriptBlock
+function global:prompt {
+    $promptText = & $global:__kavroPrompt
+    if ($ExecutionContext.SessionState.Path.CurrentLocation.Provider.Name -eq 'FileSystem') {
+        try {
+            $uri = [Uri]::new($ExecutionContext.SessionState.Path.CurrentLocation.ProviderPath)
+            [Console]::Write("$([char]27)]7;$($uri.AbsoluteUri)$([char]7)")
+        } catch {}
+    }
+    $promptText
+}
+"#]);
             command
         })
         .unwrap_or_else(CommandBuilder::new_default_prog);

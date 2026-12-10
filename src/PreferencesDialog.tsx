@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AppWindow, Check, Copy, SlidersHorizontal, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal, Monitor, Moon, Sun } from "lucide-react";
-import { appThemes, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, terminalSizeLimits, terminalTheme, uiFonts, windowLimits, windowPresetGroups } from "./preferences";
+import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalFonts, terminalSizeLimits, terminalTheme, terminalShortcut, uiFonts, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
@@ -44,8 +44,8 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, initialPage = "theme" }: {
-  value: Preferences; update: (next: Preferences) => void; close: () => void;
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, initialPage = "theme" }: {
+  value: Preferences; dark: boolean; update: (next: Preferences) => void; close: () => void;
   windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; initialPage?: "theme" | "sync";
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
@@ -97,7 +97,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
     setError("");
   };
   const selected = settingsPages.find(({ id }) => id === page)!;
-  const palette = terminalTheme(value.terminalPalette);
+  const palette = terminalTheme(activeTerminalPalette(value, dark));
   const ansiRows = [
     [palette.black, palette.red, palette.green, palette.yellow, palette.blue, palette.magenta, palette.cyan, palette.white],
     [palette.brightBlack, palette.brightRed, palette.brightGreen, palette.brightYellow, palette.brightBlue,
@@ -140,6 +140,11 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
                 change={(terminalPalette) => update({ ...value, terminalPalette })}
                 options={(Object.keys(palettes) as (keyof typeof palettes)[]).map((key) => ({ value: key, label: palettes[key].name }))} />
             </div>
+            <label className="settings-switch">
+              <input type="checkbox" role="switch" checked={value.lightTerminal}
+                onChange={(event) => update({ ...value, lightTerminal: event.target.checked })} />
+              浅色界面使用浅色终端
+            </label>
             <div className="settings-field"><span>字体</span><SelectField label="终端字体" value={value.terminalFont}
               change={(terminalFont) => update({ ...value, terminalFont })}
               options={[{ value: "jetbrains", label: "JetBrains Mono" }, { value: "fira", label: "Fira Code" },
@@ -273,8 +278,11 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
           {["基础", "窗口", "分屏", "标签"].map((group) => <SettingSection key={group} title={group}>
             {group === "基础" && <div className="key-row"><span>保存文件编辑</span><kbd>Ctrl / ⌘ + S</kbd></div>}
             {group === "窗口" && <div className="key-row"><span>关闭弹窗</span><kbd>Esc</kbd></div>}
-            {shortcuts.filter((shortcut) => shortcut.group === group).map(({ key, name }) => <div key={key} className="key-row">
-            <span>{name}{keyFeedback?.key === key && <small className={keyFeedback.error ? "inline-error" : "key-saved"}
+            {shortcuts.filter((shortcut) => shortcut.group === group).map(({ key, name }) => {
+              const alternate = availableTerminalShortcut(key, value.hotkeys);
+              return <div key={key} className="key-row">
+            <span>{name}{alternate && <small>终端内使用 {alternate}</small>}
+              {keyFeedback?.key === key && <small className={keyFeedback.error ? "inline-error" : "key-saved"}
               role={keyFeedback.error ? "alert" : "status"}>{keyFeedback.text}</small>}</span>
             <button type="button" className={capture === key ? "pill key-binding recording" : "pill key-binding"} aria-label={name + "快捷键"}
               onClick={() => { setCapture(key); setKeyFeedback(undefined); }} onBlur={() => setCapture(undefined)}
@@ -290,7 +298,14 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
                   }
                   return;
                 }
-                if (Object.entries(value.hotkeys).some(([other, bind]) => other !== key && bind === chord)
+                const terminalChord = terminalShortcut(key, chord);
+                if ((Object.keys(value.hotkeys) as Shortcut[]).some((other) => {
+                  if (other === key) return false;
+                  const binding = value.hotkeys[other];
+                  const alternate = terminalShortcut(other, binding);
+                  return binding === chord || alternate === chord
+                    || Boolean(terminalChord && (terminalChord === binding || terminalChord === alternate));
+                })
                   || ["Ctrl+,", "Meta+,", "Shift+F10"].includes(chord)
                   || (isMac ? /^Meta\+[1-9]$/ : /^Alt\+[1-9]$/).test(chord)
                   || (isMac ? ["Meta+=", "Shift+Meta+=", "Meta+-", "Meta+0"] : ["Ctrl+=", "Ctrl+-", "Ctrl+0"]).includes(chord)
@@ -302,8 +317,9 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
                 update({ ...value, hotkeys: { ...value.hotkeys, [key]: chord } });
                 setKeyFeedback({ key, text: "已保存" });
                 setCapture(undefined);
-              }}>{capture === key ? "按下组合键" : <kbd>{shortcutLabel(value.hotkeys[key])}</kbd>}</button>
-          </div>)}
+              }}>{capture === key ? "按下组合键" : <kbd>{value.hotkeys[key] ? shortcutLabel(value.hotkeys[key]) : "未设置"}</kbd>}</button>
+          </div>;
+            })}
             {group === "标签" && <div className="key-row"><span>切换到指定标签</span><kbd>{isMac ? "⌘" : "Alt"} + 1–9</kbd></div>}
           </SettingSection>)}
           <p className="muted">终端复制 / 粘贴 · Ctrl+Shift+C / Ctrl+Shift+V（macOS 使用 ⌘C / ⌘V）</p>

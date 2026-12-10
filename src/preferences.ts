@@ -153,7 +153,7 @@ export const palettes = {
 
 export function terminalTheme(name: keyof typeof palettes) {
   const colors = palettes[name].terminal;
-  return { ...colors, cursorAccent: colors.background };
+  return { ...colors, background: colors.background + "eb", cursorAccent: colors.background };
 }
 
 export const uiFonts = {
@@ -175,6 +175,9 @@ export const shortcuts = [
   { group: "基础", key: "commands", name: "显示快捷指令", default: "Ctrl+Shift+K" },
   { group: "基础", key: "assets", name: "显示或隐藏资产列表", default: "Ctrl+Shift+B" },
   { group: "基础", key: "refresh", name: "刷新文件目录", default: "F5" },
+  { group: "基础", key: "files", name: "展开或收起文件传输", default: "Ctrl+J" },
+  { group: "基础", key: "monitor", name: "展开或收起主机监控", default: "Ctrl+I" },
+  { group: "基础", key: "palette", name: "打开命令面板", default: "Ctrl+K" },
   { group: "窗口", key: "fullscreen", name: "切换全屏", default: "F11" },
   { group: "窗口", key: "home", name: "返回终端工作台", default: "Alt+Home" },
   { group: "窗口", key: "newWindow", name: "在新窗口连接当前主机", default: "Ctrl+Shift+H" },
@@ -209,16 +212,50 @@ export const sftpDefaults = {
 };
 export type Shortcut = (typeof shortcuts)[number]["key"];
 const macHotkeys: Partial<Record<Shortcut, string>> = {
-  newHost: "Shift+Meta+N", find: "Meta+F", commands: "Meta+K", assets: "Meta+B",
+  newHost: "Shift+Meta+N", find: "Meta+F", commands: "Shift+Meta+K", assets: "Meta+B",
   refresh: "Meta+R", fullscreen: "Ctrl+Meta+F", newWindow: "Shift+Meta+H",
   closeTab: "Meta+W", newTab: "Meta+T", splitRight: "Meta+D", splitDown: "Shift+Meta+D",
 };
 export function defaultHotkey(key: Shortcut, legacy: string, mac = isMac) {
   const macDefault = mac && macHotkeys[key];
   if (macDefault) return macDefault;
+  if (key === "assets") return "Ctrl+B";
   if (key === "find") return "Ctrl+Shift+F";
   if (key === "closeTab") return "Ctrl+Shift+W";
   return mac ? legacy.replace(/^Ctrl\+Shift\+/, "Shift+Meta+").replace(/^Ctrl\+/, "Meta+") : legacy;
+}
+
+export function terminalShortcut(key: Shortcut, binding: string) {
+  if (isMac || !["assets", "files", "monitor", "palette"].includes(key) || !/^Ctrl\+[BIJK]$/.test(binding)) return undefined;
+  return binding.replace("Ctrl+", key === "assets" ? "Ctrl+Shift+" : "Ctrl+Alt+");
+}
+
+export function availableTerminalShortcut(key: Shortcut, hotkeys: Preferences["hotkeys"]) {
+  const alternate = terminalShortcut(key, hotkeys[key]);
+  return alternate && !Object.values(hotkeys).includes(alternate) ? alternate : undefined;
+}
+
+function readHotkeys(value: Partial<Preferences>) {
+  const hotkeys = { ...defaults.hotkeys };
+  const changedDefaults: Shortcut[] = ["assets", "commands", "files", "monitor", "palette"];
+  const explicit = new Set<Shortcut>();
+  for (const { key, default: original } of shortcuts) {
+    const saved = value.hotkeys?.[key];
+    if (typeof saved !== "string") continue;
+    let previousDefault = value.hotkeyPlatform ? defaultHotkey(key, original, value.hotkeyPlatform === "macos") : original;
+    if (value.hotkeyVersion !== defaults.hotkeyVersion) {
+      if (key === "assets" && value.hotkeyPlatform !== "macos") previousDefault = "Ctrl+Shift+B";
+      if (key === "commands" && value.hotkeyPlatform === "macos") previousDefault = "Meta+K";
+    }
+    if (saved !== previousDefault || (value.hotkeyVersion === defaults.hotkeyVersion && value.hotkeyPlatform === defaults.hotkeyPlatform)) {
+      hotkeys[key] = saved;
+      explicit.add(key);
+    }
+  }
+  for (const key of changedDefaults) {
+    if (!explicit.has(key) && [...explicit].some((other) => hotkeys[other] === hotkeys[key])) hotkeys[key] = "";
+  }
+  return hotkeys;
 }
 
 export function shortcutLabel(chord: string) {
@@ -230,6 +267,7 @@ export function shortcutLabel(chord: string) {
 export type Preferences = {
   appTheme: keyof typeof appThemes;
   terminalPalette: keyof typeof palettes;
+  lightTerminal: boolean;
   terminalFont: keyof typeof terminalFonts;
   uiFont: keyof typeof uiFonts;
   size: number;
@@ -240,6 +278,7 @@ export type Preferences = {
   networkProxy: string;
   shortcutClick: "paste" | "execute";
   hotkeyPlatform: "macos" | "other";
+  hotkeyVersion: 2;
   updatePolicy: "download" | "notify" | "off";
   wheelZoom: boolean;
   suggest: boolean;
@@ -249,16 +288,21 @@ export type Preferences = {
   ssh: typeof sshDefaults;
 };
 export const defaults: Preferences = {
-  appTheme: "dark", terminalPalette: "monokai", terminalFont: "jetbrains", uiFont: "noto", size: 13,
+  appTheme: "dark", terminalPalette: "monokai", lightTerminal: false, terminalFont: "jetbrains", uiFont: "noto", size: 13,
   shortcutClick: "paste", windowMode: "fit", windowPreset: "1920x1080", networkProxy: "",
   windowCustomSize: { width: 1440, height: 900 }, rememberOnResize: true,
   hotkeyPlatform: isMac ? "macos" : "other",
+  hotkeyVersion: 2,
   updatePolicy: "download", wheelZoom: true, suggest: true,
   hotkeys: Object.fromEntries(shortcuts.map(({ key, default: chord }) => [key, defaultHotkey(key, chord)])) as Preferences["hotkeys"],
   terminal: terminalDefaults,
   sftp: sftpDefaults,
   ssh: sshDefaults,
 };
+export function activeTerminalPalette(preferences: Preferences, dark: boolean) {
+  return !dark && preferences.lightTerminal ? "light" : preferences.terminalPalette;
+}
+
 export const terminalSizeLimits = { min: 10, max: 28 };
 export const clampSize = (size: number) => Math.min(terminalSizeLimits.max, Math.max(terminalSizeLimits.min, Math.round(size)));
 function bounded(value: unknown, fallback: number, max: number) {
@@ -282,6 +326,7 @@ export function readPreferences(): Preferences {
     return {
       appTheme: value.appTheme && Object.hasOwn(appThemes, value.appTheme) ? value.appTheme : defaults.appTheme,
       terminalPalette: terminalPalette && Object.hasOwn(palettes, terminalPalette) ? terminalPalette : defaults.terminalPalette,
+      lightTerminal: value.lightTerminal === true,
       terminalFont: value.terminalFont && Object.hasOwn(terminalFonts, value.terminalFont) ? value.terminalFont : defaults.terminalFont,
       uiFont: value.uiFont && Object.hasOwn(uiFonts, value.uiFont) ? value.uiFont : defaults.uiFont,
       size: typeof value.size === "number" && Number.isFinite(value.size) ? clampSize(value.size) : defaults.size,
@@ -296,6 +341,7 @@ export function readPreferences(): Preferences {
       rememberOnResize: value.rememberOnResize !== false,
       networkProxy,
       hotkeyPlatform: defaults.hotkeyPlatform,
+      hotkeyVersion: defaults.hotkeyVersion,
       updatePolicy: value.updatePolicy === "notify" || value.updatePolicy === "off" ? value.updatePolicy : defaults.updatePolicy,
       wheelZoom: value.wheelZoom !== false,
       suggest: value.suggest !== false,
@@ -313,11 +359,7 @@ export function readPreferences(): Preferences {
         timeout: bounded(value.sftp?.timeout, 60, 600),
         localColumns: readColumns(value.sftp?.localColumns), remoteColumns: readColumns(value.sftp?.remoteColumns),
       },
-      hotkeys: Object.fromEntries(shortcuts.map(({ key, default: original }) => {
-        const saved = value.hotkeys?.[key];
-        const previousDefault = value.hotkeyPlatform ? defaultHotkey(key, original, value.hotkeyPlatform === "macos") : original;
-        return [key, typeof saved === "string" && saved !== previousDefault ? saved : defaultHotkey(key, original)];
-      })) as Preferences["hotkeys"],
+      hotkeys: readHotkeys(value),
     };
   } catch { return defaults; }
 }

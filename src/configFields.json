@@ -4,7 +4,7 @@
   "localKeys": ["kavro-sync-target", "kavro-sync-schedule", "kavro-sync-checkpoint", "kavro-window-bounds", "kavro-ssh-window-bounds"],
   "localPrefixes": ["kavro-sync-checkpoint:"],
   "devicePreferences": {
-    "": ["hotkeys", "hotkeyPlatform", "windowMode", "windowPreset", "windowCustomSize", "rememberOnResize", "networkProxy"],
+    "": ["hotkeys", "hotkeyPlatform", "hotkeyVersion", "windowMode", "windowPreset", "windowCustomSize", "rememberOnResize", "networkProxy"],
     "terminal": ["logDirectory", "logEnabled", "middleClick"],
     "sftp": ["localPath"]
   }

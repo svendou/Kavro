@@ -405,11 +405,26 @@ async fn open_host_window(
         .center()
         .decorations(!cfg!(target_os = "windows"));
     #[cfg(target_os = "windows")]
-    let builder = builder.shadow(false);
+    let builder = builder
+        .shadow(false)
+        .transparent(true)
+        .effects(
+            tauri::window::EffectsBuilder::new()
+                .effect(tauri::window::Effect::Mica)
+                .build(),
+        );
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+        .hidden_title(true)
+        .transparent(true)
+        .effects(
+            tauri::window::EffectsBuilder::new()
+                .effect(tauri::window::Effect::LiquidGlassRegular)
+                .effect(tauri::window::Effect::Sidebar)
+                .state(tauri::window::EffectState::FollowsWindowActiveState)
+                .build(),
+        );
     match builder.build() {
         Ok(_window) => {
             #[cfg(target_os = "windows")]
@@ -423,6 +438,14 @@ async fn open_host_window(
             Err(error.to_string())
         }
     }
+}
+
+#[tauri::command]
+fn window_has_mica() -> bool {
+    #[cfg(target_os = "windows")]
+    return window_chrome::mica_supported();
+    #[cfg(not(target_os = "windows"))]
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -1303,6 +1326,7 @@ fn main() {
             open_host_window,
             apply_window_preset,
             window_bounds,
+            window_has_mica,
             update_mac_shortcuts,
             settings::load_config,
             settings::patch_config,
