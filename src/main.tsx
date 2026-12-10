@@ -1224,7 +1224,7 @@ function App() {
     </header>}
     <div className="app-body" style={{ "--right-width": layout.right + "px" } as CSSProperties}>
       <nav className="rail" aria-label="快捷导航">
-        <div className="rail-main"><IconButton label="资产列表" variant="sidebar" active={showAssets && workspaceView !== "commands"} onClick={() => {
+        <div className="rail-main"><IconButton label="资产列表" active={showAssets && workspaceView !== "commands"} onClick={() => {
           setShowAssets(leftPane === "commands" || !showAssets); setLeftPane("assets");
         }}><PanelLeft size={18} /></IconButton>
           <IconButton label="快捷指令库" variant="sidebar" active={workspaceView === "commands"} onClick={() => {
@@ -1239,7 +1239,7 @@ function App() {
             { label: "新建文件夹", action: () => { showCommands(); setCreateCommandItem("folder"); } },
           ]} />
           <div className="rail-divider" aria-hidden="true" />
-          <IconButton label="终端工作台" active={workspaceView === "terminal"} onClick={() => navigate("terminal")}><SquareTerminal size={20} /></IconButton>
+          <IconButton label="终端工作台" active={workspaceView === "terminal" || workspaceView === "assets"} onClick={() => navigate("terminal")}><SquareTerminal size={20} /></IconButton>
           <IconButton label="Xftp 文件传输" active={workspaceView === "files"} onClick={() => navigate("files")}><FolderOpen size={20} /></IconButton>
           <IconButton label="Docker" active={workspaceView === "docker"} onClick={() => navigate("docker")}><DockerIcon size={21} /></IconButton>
         </div>

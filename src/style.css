@@ -473,11 +473,6 @@ progress::-moz-progress-bar { background: var(--brand); }
 .inspector-tools .docker-toolbar > button { gap: 4px; padding-inline: 5px; white-space: nowrap; }
 .inspector-tools .docker-toolbar > button > svg { flex: none; }
 .inspector-tools .docker-toolbar .panel-actions .icon { display: grid; }
-.inspector-tools .docker-toolbar .panel-actions .icon:hover:enabled {
-  color: var(--text);
-  background: transparent;
-}
-.inspector-tools .docker-toolbar .panel-actions .icon:active:enabled { color: var(--accent); }
 @container (max-width: 244px) {
   .inspector-tools .docker-toolbar > button > svg { display: none; }
 }
@@ -548,6 +543,18 @@ progress::-moz-progress-bar { background: var(--brand); }
 .docker-toolbar { align-items: center; min-height: 40px; }
 .docker-toolbar .panel-actions { margin-left: auto; }
 .docker-toolbar .panel-actions .icon { padding: 0; }
+.docker-toolbar .panel-actions .docker-refresh { display: grid; transition: color .18s ease, background-color .18s ease, transform .16s ease; }
+.docker-refresh:active:enabled { transform: scale(.9); }
+.docker-refresh[aria-busy="true"]:enabled { color: var(--accent); background: var(--surface-selected); }
+.docker-refresh > svg { grid-area: 1 / 1; flex: none; transition: opacity .18s ease; }
+.docker-refresh > svg + svg { opacity: 0; animation: spin .85s linear infinite paused; }
+.docker-refresh[aria-busy="true"] > svg:first-child { opacity: 0; }
+.docker-refresh[aria-busy="true"] > svg + svg { opacity: 1; animation-play-state: running; }
+@media (prefers-reduced-motion: reduce) {
+  .docker-toolbar .panel-actions .docker-refresh, .docker-refresh > svg { transition: none; }
+  .docker-refresh:active:enabled { transform: none; }
+  .docker-refresh > svg + svg { animation: none; }
+}
 .docker-toolbar .inspector-script-tab { padding-inline: 5px; white-space: nowrap; }
 .command-list { overflow: auto; flex: 1; min-height: 0; padding: 6px 7px; }
 .favorite-commands { flex: 1; display: flex; min-height: 0; flex-direction: column; }

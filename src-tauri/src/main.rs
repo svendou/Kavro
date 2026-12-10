@@ -1121,7 +1121,7 @@ async fn docker_list(
     id: String,
     images: bool,
     state: State<'_, Workspace>,
-) -> Reply<Vec<serde_json::Value>> {
+) -> Reply<Option<Vec<serde_json::Value>>> {
     state.remote(&id)?.docker_list(images).await
 }
 

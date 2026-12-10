@@ -13,6 +13,32 @@ use tokio::{net::{lookup_host, TcpStream}, sync::OnceCell};
 
 use crate::{credentials, Reply};
 
+struct RemoteCommandError {
+    message: String,
+    status: Option<u32>,
+}
+
+impl From<String> for RemoteCommandError {
+    fn from(message: String) -> Self {
+        Self { message, status: None }
+    }
+}
+
+impl RemoteCommandError {
+    fn docker_not_found(&self) -> bool {
+        self.status == Some(127)
+            || self.message.lines().any(|line| {
+                let line = line.trim().to_ascii_lowercase();
+                line.ends_with("docker: command not found")
+                    || line.ends_with("docker: not found")
+                    || line.ends_with("command not found: docker")
+                    || line.ends_with("unknown command: docker")
+                    || line.starts_with("'docker' is not recognized")
+                    || line.starts_with("the term 'docker' is not recognized")
+            })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
@@ -479,7 +505,8 @@ impl Remote {
                     Self::execute(channel.channel_mut(), "echo \"$SHELL\""),
                 )
                 .await
-                .map_err(|_| "读取远端 Shell 类型超时".to_owned())??;
+                .map_err(|_| "读取远端 Shell 类型超时".to_owned())?
+                .map_err(|error| error.message)?;
                 let shell = shell
                     .lines()
                     .last()
@@ -522,6 +549,10 @@ impl Remote {
     }
 
     pub async fn exec(&self, command: &str) -> Reply<String> {
+        self.exec_with_status(command).await.map_err(|error| error.message)
+    }
+
+    async fn exec_with_status(&self, command: &str) -> Result<String, RemoteCommandError> {
         let run = async {
             let mut channel = self
                 .handle
@@ -535,7 +566,7 @@ impl Remote {
             .map_err(|_| "远端命令超时".to_owned())?
     }
 
-    async fn execute(channel: &mut SshChannel, command: &str) -> Reply<String> {
+    async fn execute(channel: &mut SshChannel, command: &str) -> Result<String, RemoteCommandError> {
         channel
             .exec(true, command)
             .await
@@ -553,30 +584,37 @@ impl Remote {
             }
             if out.len() + err.len() > 4 * 1024 * 1024 {
                 let _ = channel.close().await;
-                return Err("远端输出超过 4 MiB".into());
+                return Err("远端输出超过 4 MiB".to_owned().into());
             }
         }
         if status == Some(0) {
             return Ok(String::from_utf8_lossy(&out).into_owned());
         }
-        let error = String::from_utf8_lossy(&err);
-        if !error.trim().is_empty() {
-            return Err(error.trim().into());
-        }
-        Err(format!("远端命令执行失败 ({status:?})"))
+        let stderr = String::from_utf8_lossy(&err);
+        let message = if stderr.trim().is_empty() {
+            format!("远端命令执行失败 ({status:?})")
+        } else {
+            stderr.trim().to_owned()
+        };
+        Err(RemoteCommandError { message, status })
     }
 
-    pub async fn docker_list(&self, images: bool) -> Reply<Vec<serde_json::Value>> {
+    pub async fn docker_list(&self, images: bool) -> Reply<Option<Vec<serde_json::Value>>> {
         let command = if images {
             "docker image ls -a --no-trunc --format '{{json .}}'"
         } else {
             "docker container ls -a --no-trunc --format '{{json .}}'"
         };
-        self.exec(command)
-            .await?
+        let output = match self.exec_with_status(command).await {
+            Ok(output) => output,
+            Err(error) if error.docker_not_found() => return Ok(None),
+            Err(error) => return Err(error.message),
+        };
+        output
             .lines()
             .map(|line| serde_json::from_str(line).map_err(|error| error.to_string()))
-            .collect()
+            .collect::<Reply<_>>()
+            .map(Some)
     }
 
     pub async fn docker_image_users(&self, image: &str) -> Reply<Vec<String>> {

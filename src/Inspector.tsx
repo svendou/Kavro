@@ -207,6 +207,7 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
   const data = listings[listKey];
   const pending = Boolean(session && (!data || data.pending || data.invalidated));
   const invalidated = data?.invalidated;
+  const dockerMissing = data?.missing === true;
 
   useEffect(() => {
     if (cacheKey && session) refreshDockerList(cacheKey, session, listKey);
@@ -279,16 +280,20 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
       </>}
       <div className="panel-actions">
         {tools}
-        {images && session && <button className="pill" disabled={acting} onClick={() => void action("prune", "清理 dangling 镜像")}>清理 dangling 镜像</button>}
-        <button className="icon" aria-label="刷新 Docker 列表" title="刷新 Docker 列表" disabled={!session} onClick={() => refresh(true)}><RefreshCw size={15} className={pending && session ? "spin" : ""} /></button>
+        {images && session && <button className="pill" disabled={acting || dockerMissing} onClick={() => void action("prune", "清理 dangling 镜像")}>清理 dangling 镜像</button>}
+        <button type="button" className="icon docker-refresh" aria-label="刷新 Docker 列表" title="刷新 Docker 列表"
+          aria-busy={pending} disabled={!session} onClick={() => refresh(true)}>
+          <RefreshCw size={15} aria-hidden="true" /><RefreshCw size={15} aria-hidden="true" />
+        </button>
       </div>
     </header>
     <div className="docker-body">
-      {session && data?.items?.length && data.error ? <p className="docker-error" role="status">{data.error}</p> : null}
-      {!session || !data?.items?.length ? <div className={"inline-empty" + (!session ? " docker-connect-empty" : "")}>
+      {session && data?.items?.length && data.error && !dockerMissing ? <p className="docker-error" role="status">{data.error}</p> : null}
+      {!session || dockerMissing || !data?.items?.length ? <div className={"inline-empty" + (!session ? " docker-connect-empty" : "")}>
         {session ? <DockerIcon size={22} /> : <Server size={22} />}
-        <span>{!session ? "连接 SSH 主机后自动探测 Docker" : pending && !data?.items ? "正在读取 Docker…" : data?.error ? "无法读取 Docker" : images ? "此主机暂无镜像" : "此主机暂无容器"}</span>
-        {data?.error && session && <span className="docker-error">{data.error}</span>}
+        <span>{!session ? "连接 SSH 主机后自动探测 Docker" : pending && !data?.items ? "正在读取 Docker…" : dockerMissing ? "此主机未找到 Docker" : data?.error ? "无法读取 Docker" : images ? "此主机暂无镜像" : "此主机暂无容器"}</span>
+        {dockerMissing && <small className="muted">请确认 Docker 已安装，并可在当前 SSH 账户中运行。</small>}
+        {data?.error && session && !dockerMissing && <span className="docker-error">{data.error}</span>}
       </div> : data.items.map((item) => {
         const name = item.Names ?? `${item.Repository ?? "<none>"}:${item.Tag ?? "<none>"}`;
         return <div className={"docker-row" + (!compact && !images ? " container-details-row" : "")} key={item.ID + name} onDoubleClick={() => { if (!images && item.State === "running") openContainer(item.ID, name); }}>

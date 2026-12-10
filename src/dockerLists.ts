@@ -7,7 +7,7 @@ export type DockerItem = {
 };
 type ListKind = "containers" | "images";
 type DockerList = {
-  items?: DockerItem[]; checkedAt?: number; error?: string; invalidated?: boolean;
+  items?: DockerItem[]; checkedAt?: number; error?: string; missing?: boolean; invalidated?: boolean;
   session?: string; pending?: boolean; manual?: boolean;
 };
 type DockerLists = Partial<Record<ListKind, DockerList>>;
@@ -44,8 +44,8 @@ export function refreshDockerList(key: string, session: string, kind: ListKind, 
   const sameSession = previous?.session === session;
   if (previous?.pending && sameSession && (!force || previous.manual)) return;
   if (!force && previous?.checkedAt !== undefined && Date.now() - previous.checkedAt < maxAge
-      && (!previous.error || sameSession)) return;
-  const pending = { items: previous?.items, pending: true, session, manual: force };
+      && ((!previous.error && !previous.missing) || sameSession)) return;
+  const pending = { items: previous?.items, missing: previous?.missing, pending: true, session, manual: force };
   publish(key, { ...lists, [kind]: pending });
 
   function finish(result: DockerList) {
@@ -53,8 +53,8 @@ export function refreshDockerList(key: string, session: string, kind: ListKind, 
     if (current[kind] === pending) publish(key, { ...current, [kind]: { ...result, session, checkedAt: Date.now() } });
   }
 
-  void request<DockerItem[]>("docker_list", { id: session, images: kind === "images" }).then(
-    (items) => finish({ items }),
+  void request<DockerItem[] | null>("docker_list", { id: session, images: kind === "images" }).then(
+    (items) => finish(items === null ? { missing: true } : { items }),
     (error) => finish({ items: previous?.items, error: message(error) }),
   );
 }

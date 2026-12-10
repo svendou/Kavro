@@ -15,6 +15,7 @@ import { hasDesktop, message, request } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane } from "./data";
 import { ActionMenu, Modal } from "./ui";
 import { normalizeScript } from "./scriptType";
+import { createPasteEcho } from "./terminalPasteEcho";
 import type { ScriptType } from "./scriptType";
 import { isMac, terminalFonts, terminalTheme } from "./preferences";
 import type { Preferences } from "./preferences";
@@ -103,7 +104,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
   const focusOnOpen = useRef(autoFocus);
   focusOnOpen.current = autoFocus;
   const term = useRef<Terminal | null>(null);
-  const pasteInput = useRef<(text: string, broadcast: boolean, execute?: boolean) => void>(undefined);
+  const pasteInput = useRef<(text: string, broadcast: boolean, execute?: boolean, shortcut?: boolean) => void>(undefined);
   const [editor, setEditor] = useState<{ text: string; language?: ScriptType }>();
   const fillFromEditor = useRef<(text: string, mysql: boolean, signal: AbortSignal) => Promise<void>>(undefined);
 
@@ -191,7 +192,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       terminal.focus();
       const text = tool.text;
       pasteInput.current?.(text.includes("\n") && !terminal.modes.bracketedPasteMode
-        ? "eval " + quoteCommandArgument(text) : text, false, tool.execute);
+        ? "eval " + quoteCommandArgument(text) : text, false, tool.execute, true);
     }
   }, [tool]);
   useEffect(() => { if (find) { findInput.current?.focus(); search(query); } }, [find]);
@@ -286,6 +287,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       scrollback: options.terminal.scrollback,
       theme: terminalTheme(options.terminalPalette),
     });
+    const pasteEcho = createPasteEcho((bytes) => { if (mounted) terminal.write(bytes); });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.loadAddon(new Unicode11Addon());
@@ -565,12 +567,16 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
               const { text } = editorWrite;
               const bracketed = terminal.modes.bracketedPasteMode;
               if (!bracketed && /[\n\t]/.test(text)) {
-                throw new Error("当前程序不支持整块粘贴。MySQL 可选择「MySQL 脚本（source）」，或先在远端打开 Vi 再填入。");
+                throw new Error("当前程序不支持整块粘贴。MySQL 可选择「SQL 脚本」，或先在远端打开 Vi 再填入。");
               }
               if (!bracketed && new TextEncoder().encode(text).length > 4095) {
                 throw new Error("当前程序不支持整块粘贴，单行文本也超过了终端可安全接收的长度。");
               }
               const data = bracketed ? "\x1b[200~" + text + "\x1b[201~" : text;
+              if (bracketed) pasteEcho.expect(text);
+              terminal.clearSelection();
+              command = undefined;
+              refreshPrediction();
               await request(inputCommand, { id: pane.id, data });
             } catch (error) {
               editorWrite.reject(error);
@@ -601,11 +607,12 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     let localInput = false;
     const inputOrigin = onXtermUserInput(terminal, () => { userInput = true; });
     const sshTerminal = !pane.local && !pane.container;
-    function applyPaste(text: string, broadcast: boolean, execute?: boolean) {
+    function applyPaste(text: string, broadcast: boolean, execute?: boolean, shortcut?: boolean) {
       if (!text || !mounted || !opened || ended) return;
       dismissScripts();
       localInput = true;
       try {
+        if (shortcut && terminal.modes.bracketedPasteMode) pasteEcho.expect(text);
         terminal.paste(text);
         if (execute) terminal.input("\r", true);
       } finally {
@@ -638,8 +645,6 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
       queuedEditorInput?.resolve();
       dismissScripts();
       stopLocalEcho();
-      command = undefined;
-      refreshPrediction();
       await new Promise<void>((resolve, reject) => {
         queuedEditorInput = { text: input, signal, resolve, reject };
         if (!transmitting) void flushInput();
@@ -809,8 +814,9 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
             if (outputHintTimer !== undefined) setWaitingForOutput(false);
             recordStartup("firstOutput", startupStarted);
           }
-          if (frame[0] === 0) terminal.write(payload);
-          else terminal.write(payload, () => acknowledge(payload.length));
+          const output = pasteEcho.filter(payload);
+          if (frame[0] === 0) terminal.write(output);
+          else terminal.write(output, () => acknowledge(payload.length));
         } else if (frame[0] === 3) notify(decoder.decode(payload));
         else if (frame[0] === 4) {
           const stage = sshStartupStages[payload[0]];
@@ -819,24 +825,27 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
             setStatus(stage[1]);
           }
         }
-        else if (frame[0] === 2) terminal.write("", () => {
-          if (!mounted) return;
-          ended = true;
-          clearTimeout(outputHintTimer);
-          setWaitingForOutput(false);
-          stopLocalEcho();
-          updateScriptPicker();
-          onStatus(pane.id, false);
-          if (payload[0] === 1 && !pane.local && !pane.container) {
-            onExit(pane.id);
-            return;
-          }
-          setInterrupted(true);
-          setClosed(true);
-          setPrediction(undefined);
-          terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
-          void request(closeCommand, { id: pane.id });
-        });
+        else if (frame[0] === 2) {
+          pasteEcho.clear();
+          terminal.write("", () => {
+            if (!mounted) return;
+            ended = true;
+            clearTimeout(outputHintTimer);
+            setWaitingForOutput(false);
+            stopLocalEcho();
+            updateScriptPicker();
+            onStatus(pane.id, false);
+            if (payload[0] === 1 && !pane.local && !pane.container) {
+              onExit(pane.id);
+              return;
+            }
+            setInterrupted(true);
+            setClosed(true);
+            setPrediction(undefined);
+            terminal.write("\r\n\x1b[90m[会话已结束]\x1b[0m\r\n");
+            void request(closeCommand, { id: pane.id });
+          });
+        }
       };
       return events;
     }
@@ -933,6 +942,7 @@ export function TerminalPane({ pane, autoFocus, preferences, zoom, onPath, onSta
     void open();
     return () => {
       mounted = false;
+      pasteEcho.clear();
       for (const name of timingNames) performance.clearMeasures(name);
       for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.removeEventListener(event, updateSuggestions);
       observer.disconnect();
