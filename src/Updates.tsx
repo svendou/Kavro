@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
@@ -179,7 +178,6 @@ function ReleaseNotes({ body }: { body: string }) {
 
 export function AboutKavro({ updates, connected }: { updates: UpdateState; connected: boolean }) {
   const [platform, setPlatform] = useState("");
-  const [copyStatus, setCopyStatus] = useState("");
   const next = updates.available;
   const version = versionLabel(updates.version);
   useEffect(() => {
@@ -189,14 +187,6 @@ export function AboutKavro({ updates, connected }: { updates: UpdateState; conne
       setPlatform(system + " " + (arch === "x86_64" ? "x64" : arch === "aarch64" ? "ARM64" : arch));
     }).catch(() => undefined);
   }, []);
-  async function copyDiagnostics() {
-    try {
-      await writeText(["Kavro " + version, platform].filter(Boolean).join("\n"));
-      setCopyStatus("诊断信息已复制");
-    } catch (error) {
-      setCopyStatus(message(error));
-    }
-  }
   const updateAction = updates.ready ? { text: "重启更新", run: updates.install }
     : updates.installable && !updates.installFailed ? { text: "更新", run: updates.downloadAvailable }
       : { text: updates.installer ? "下载 " + updates.installer.kind : "完整发布页 ↗", run: () => updates.openRelease(updates.installer?.url) };
@@ -236,11 +226,7 @@ export function AboutKavro({ updates, connected }: { updates: UpdateState; conne
       <ReleaseNotes body={notes} />
     </section>
     <footer className="about-links">
-      <button type="button" className="text-action" disabled={!hasDesktop} onClick={() => void copyDiagnostics()}>复制诊断信息</button>
-      <button type="button" className="text-action" disabled={!hasDesktop} onClick={() => void updates.openRelease("https://github.com/svendou/Kavro/issues")}>反馈问题 ↗</button>
-      <button type="button" className="text-action" disabled={!hasDesktop} onClick={() => void updates.openRelease("https://github.com/svendou/Kavro")}>源代码 ↗</button>
       <span className="muted">© Kavro</span>
-      {copyStatus && <span role="status" className="muted about-copy-status">{copyStatus}</span>}
     </footer>
   </div>;
 }

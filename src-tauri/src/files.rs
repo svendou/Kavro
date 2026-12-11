@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Component, Path, PathBuf},
     collections::HashMap,
-    sync::{Arc, LazyLock, Mutex, Weak, atomic::{AtomicUsize, Ordering}},
+    sync::{Arc, LazyLock, Mutex, Weak, atomic::{AtomicU64, AtomicUsize, Ordering}},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use tauri::ipc::Channel;
@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::Reply;
 
 const FILE_CONCURRENCY: usize = 4;
+const SMALL_FILE_CONCURRENCY: usize = 8;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,11 +43,13 @@ pub struct Progress {
     copied: u64,
     total: u64,
     completed_files: usize,
+    transferred_bytes: u64,
 }
 
 struct TransferProgress {
     events: Channel<Progress>,
     completed_files: AtomicUsize,
+    transferred_bytes: AtomicU64,
 }
 
 impl TransferProgress {
@@ -55,6 +58,7 @@ impl TransferProgress {
             copied,
             total,
             completed_files: self.completed_files.load(Ordering::Relaxed),
+            transferred_bytes: self.transferred_bytes.load(Ordering::Relaxed),
         });
     }
 
@@ -264,6 +268,7 @@ async fn copy(
         }
         writer.write_all(&buffer[..length]).await?;
         copied += length as u64;
+        progress.transferred_bytes.fetch_add(length as u64, Ordering::Relaxed);
         if last.elapsed() >= Duration::from_millis(100) {
             progress.send(copied, total);
             last = Instant::now();
@@ -1166,7 +1171,11 @@ pub async fn transfer(
     progress: Channel<Progress>,
     cancel: &CancellationToken,
 ) -> Reply<usize> {
-    let progress = TransferProgress { events: progress, completed_files: AtomicUsize::new(0) };
+    let progress = TransferProgress {
+        events: progress,
+        completed_files: AtomicUsize::new(0),
+        transferred_bytes: AtomicU64::new(0),
+    };
     let remote_source = (!upload).then_some(sftp);
     let source_dir = if upload { local_dir } else { remote_dir };
     if !transfer_source_is_directory(remote_source, source_dir, name).await? {
@@ -1212,11 +1221,18 @@ pub async fn transfer(
         let remote = next_remote.as_str();
         let progress = &progress;
         let transfer_cancel = &file_cancel;
+        let concurrency = if upload && regular.len() >= SMALL_FILE_CONCURRENCY
+            && regular.iter().all(|entry| entry.bytes.is_some_and(|size| size < 512 * 1024))
+        {
+            SMALL_FILE_CONCURRENCY
+        } else {
+            FILE_CONCURRENCY
+        };
         let mut files = stream::iter(regular)
             .map(|entry| async move {
                 transfer_regular(sftp, fingerprint, local, remote, &entry.name, upload, overwrite, progress, transfer_cancel).await
             })
-            .buffer_unordered(FILE_CONCURRENCY);
+            .buffer_unordered(concurrency);
         let mut failure = None;
         while let Some(result) = files.next().await {
             match result {

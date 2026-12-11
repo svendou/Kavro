@@ -18,6 +18,13 @@ const FileEditor = lazy(() => loadEditor().then(({ FileEditor }) => ({ default: 
 type LocalFile = { name: string; localDir: string };
 type DroppedEntry = { name: string; file: File } | LocalFile;
 type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean; file?: File };
+type TransferConflict = { server: string; name: string; directory: string; upload: boolean; folder: boolean; resolve: (overwrite: boolean) => void };
+type TransferResult = { text: string; error?: boolean; path?: string };
+type TransferOutcome = TransferResult & { at: number };
+type TransferBatch = {
+  server: string; files: string[]; token?: string; name: string; progress?: Progress; rate?: number;
+  completed: number; total?: number; conflict?: TransferConflict; cancelling?: boolean;
+};
 
 export type DockMode = "collapsed" | "split" | "full";
 type DirectoryState = {
@@ -110,8 +117,9 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2
 const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const fileType = (entry: Entry) => entry.dir ? "文件夹" : entry.name.match(/\.([^.]+)$/)?.[1]?.toUpperCase() ?? "文件";
 
-function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDrop, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles, pasteFiles, browse, operationBusy }: {
+function FileBrowser({ remote, serverName, session, enabled, dir, busy, transfer, transferDrop, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles, pasteFiles, browse, operationBusy }: {
   remote: boolean;
+  serverName?: string;
   session: string | null;
   enabled: boolean;
   dir: DirectoryState;
@@ -147,6 +155,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     return () => window.clearTimeout(timer);
   }, [refreshFeedback]);
   const refreshing = dir.pending || refreshFeedback;
+  const manageDisabled = dir.pending || (remote && operationBusy) || dir.data?.path === "此电脑";
   const dropList = useRef<HTMLDivElement>(null);
   const dropHandler = useRef(dropFiles);
   dropHandler.current = dropFiles;
@@ -280,7 +289,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     if (!["Enter", "F2", "Delete"].includes(event.key)) return;
     event.preventDefault();
     if (event.key === "Enter") openEntry(entry);
-    else if (dir.data?.path !== "此电脑") {
+    else if (!manageDisabled) {
       if (event.key === "Delete") manage("delete", groupFor(entry));
       else manage("rename", [entry]);
     }
@@ -459,7 +468,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
   }
   function openEntry(entry: Entry) {
     if (!entry.dir) {
-      if (remote && openFile === "edit") manage("edit", [entry]);
+      if (remote && openFile === "edit") { if (!manageDisabled) manage("edit", [entry]); }
       else if (!busy) transfer([entry]);
       return;
     }
@@ -473,7 +482,8 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     data-file-side={remote ? "remote" : "local"} data-file-operation-busy={operationBusy || dir.pending}
     data-file-directory={!dir.pending && dir.data?.path !== "此电脑" ? dir.data?.path : undefined}>
     <form className="file-toolbar" onSubmit={(event) => { event.preventDefault(); go(input ?? dir.data?.path ?? ""); }}>
-      <span>{remote ? "远端" : "本地"}</span>
+      {remote && serverName ? <span className="file-server" title={serverName} aria-label={"远端服务器 " + serverName}>
+        <i className="status-dot connected" aria-hidden="true" />{serverName}</span> : <span>{remote ? "远端" : "本地"}</span>}
       <div className="file-path">
         {input !== undefined ? <input autoFocus className="mono" aria-label={remote ? "远端路径" : "本地路径"}
           spellCheck={false} value={input} onChange={(event) => setInput(event.target.value)} onBlur={() => setInput(undefined)}
@@ -502,7 +512,7 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       {dir.refreshed && <span className="file-refresh-status" role="status">{remote ? "远端目录已刷新" : "本地目录已刷新"}</span>}
       </div>
       <div className="file-tools" role="group" aria-label="文件操作">
-      <button type="button" className="icon" title="新建目录" aria-label={remote ? "新建远端目录" : "新建本地目录"} disabled={!dir.data || dir.data.path === "此电脑" || dir.pending} onClick={() => manage("create")}><FolderPlus size={15} /></button>
+      <button type="button" className="icon" title="新建目录" aria-label={remote ? "新建远端目录" : "新建本地目录"} disabled={!dir.data || manageDisabled} onClick={() => manage("create")}><FolderPlus size={15} /></button>
       <button type="button" className="icon" title={showHidden ? "隐藏点文件" : "显示点文件"}
         aria-label="显示点文件" aria-pressed={showHidden} disabled={!enabled}
         onClick={() => { setSelection(undefined); setContext(undefined); setShowHidden(!showHidden); }}>
@@ -588,14 +598,14 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       </div>}
       <ActionMenu label="目录操作" contextOnly context={context?.name === "" ? context : undefined}
         onDismiss={() => setContext((current) => current?.name === "" ? undefined : current)} items={[
-          { label: "新建文件", disabled: dir.data?.path === "此电脑", action: () => manage("createFile") },
-          { label: "新建文件夹", disabled: dir.data?.path === "此电脑", action: () => manage("create") },
+          { label: "新建文件", disabled: manageDisabled, action: () => manage("createFile") },
+          { label: "新建文件夹", disabled: manageDisabled, action: () => manage("create") },
           { label: "刷新目录", separated: true, action: () => dir.refresh(true) },
         ]} />
       {dir.error && <p className="inline-error" role="alert">{dir.error}</p>}
       {!dir.error && (dir.navigating || (!entries.length && dir.pending) ? <RowSkeleton label="正在读取目录" /> : !entries.length && <div className="inline-empty">
         <FolderOpen size={22} /><span>{!enabled ? "等待 SSH 连接" : !hasDesktop ? "桌面应用中可浏览文件" : "此目录为空"}</span>
-        {dir.data && <button type="button" className="pill" onClick={() => manage("create")}>新建文件夹</button>}
+        {dir.data && <button type="button" className="pill" disabled={manageDisabled} onClick={() => manage("create")}>新建文件夹</button>}
       </div>)}
       {visibleEntries.map((entry) => <div className={"file-row" + (selected?.names.has(entry.name) ? " selected" : "")} key={entry.name}
         data-hidden-file={entry.name.startsWith(".") || undefined} data-file-name={entry.name} data-file-directory={entry.dir && dir.data && !dir.pending
@@ -626,11 +636,11 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
         </button> : <span />}
         <ActionMenu disabled={dir.data?.path === "此电脑"} label={entry.name + " 操作"} context={context?.name === entry.name ? context : undefined}
           onDismiss={() => setContext((current) => current?.name === entry.name ? undefined : current)} items={[
-          ...(remote && !entry.dir ? [{ label: "在线编辑", action: () => manage("edit", [entry]) }] : []),
+          ...(remote && !entry.dir ? [{ label: "在线编辑", disabled: manageDisabled, action: () => manage("edit", [entry]) }] : []),
           { label: remote ? "下载" : "上传", disabled: busy, action: () => transfer(groupFor(entry)) },
-          { label: "重命名", shortcut: "F2", action: () => manage("rename", [entry]) },
-          ...(remote || !isWindows ? [{ label: "权限", action: () => manage("permissions", [entry]) }] : []),
-          { label: "删除", shortcut: "Delete", separated: true, danger: true, action: () => manage("delete", groupFor(entry)) },
+          { label: "重命名", shortcut: "F2", disabled: manageDisabled, action: () => manage("rename", [entry]) },
+          ...(remote || !isWindows ? [{ label: "权限", disabled: manageDisabled, action: () => manage("permissions", [entry]) }] : []),
+          { label: "删除", shortcut: "Delete", separated: true, danger: true, disabled: manageDisabled, action: () => manage("delete", groupFor(entry)) },
         ]} />
       </div>)}
       {!dir.navigating && entries.length > pageSize && <button className="pill file-more" type="button"
@@ -647,8 +657,23 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
   </section>;
 }
 
-export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, dark, transferStatusHost }: {
-  mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; cwd?: string;
+function TransferStatus({ batch, showProgress }: { batch: TransferBatch; showProgress: boolean }) {
+  const completed = batch.completed + (batch.progress?.completedFiles ?? 0);
+  const total = Math.max(batch.total ?? 0, completed);
+  const percent = total > 1 ? Math.floor(100 * completed / total)
+    : batch.progress?.total ? Math.min(99, Math.floor(100 * batch.progress.copied / batch.progress.total)) : 0;
+  return <>
+    <span className="mono">{batch.cancelling ? "正在取消…" : batch.conflict ? "等待确认"
+      : batch.total === undefined ? batch.name : "已传 " + completed + " / " + total + " 个文件"}</span>
+    {batch.rate !== undefined && <span className="mono">{bytes(batch.rate)}/s</span>}
+    {showProgress && !batch.conflict && <progress aria-label={batch.server + " 传输进度"} max={100}
+      value={batch.total === undefined ? undefined : percent} />}
+  </>;
+}
+
+export function FileDock({ mode, setMode, session, serverId, serverName, cwd, options, refreshFiles, dark, transferStatusHost, onTransferActivity }: {
+  mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; serverId?: string; serverName?: string; cwd?: string;
+  onTransferActivity: (serverId: string, active: boolean) => void;
   options: Preferences["sftp"]; refreshFiles: number; dark: boolean; transferStatusHost: HTMLElement | null;
 }) {
   const [follow, setFollow] = useState(options.follow);
@@ -661,55 +686,75 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   const [changing, setChanging] = useState(false);
   const [deleteProgress, setDeleteProgress] = useState<{ deleted: number; processed: number }>();
   const [actionError, setActionError] = useState("");
-  const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entries: Entry[] }>();
-  const [conflict, setConflict] = useState<{ name: string; directory: string; upload: boolean; folder: boolean; resolve: (overwrite: boolean) => void }>();
-  const [job, setJob] = useState<{ token: string; name: string; progress?: Progress; rate?: number }>();
+  const [manage, setManage] = useState<{ session: string | null; serverId?: string; directory: string; action: FileChange["action"]; entries: Entry[] }>();
+  const [batches, setBatches] = useState(new Map<string, TransferBatch>());
   const [queueOpen, setQueueOpen] = useState(false);
-  const [batch, setBatch] = useState<{ completed: number; total: number }>();
+  const [allServers, setAllServers] = useState(false);
+  const [selectedConflict, setSelectedConflict] = useState<string>();
+  const running = useRef(new Map<string, { cancelled: boolean; token?: string; conflict?: TransferConflict }>());
+  const transferKey = serverId ?? session;
+  const currentBatch = transferKey ? batches.get(transferKey) : undefined;
+  const conflictKey = selectedConflict;
+  const conflict = conflictKey ? batches.get(conflictKey)?.conflict : undefined;
   const readingClipboard = useRef(false);
   const clipboardTarget = useRef<{ session: string; remoteDir: string } | undefined>(undefined);
-  const transferBusy = useRef(false);
   const activeSession = useRef(session);
   activeSession.current = session;
   const pickerBusy = useRef(false);
   const [picking, setPicking] = useState(false);
-  const cancelled = useRef(false);
-  const [result, setResult] = useState<{ text: string; error?: boolean; path?: string }>();
+  const [lastFileFeedback, setFileFeedback] = useState<TransferOutcome & { serverKey: string | null }>();
+  const fileFeedback = lastFileFeedback && (lastFileFeedback.serverKey === transferKey || allServers || mode === "collapsed")
+    ? lastFileFeedback : undefined;
+  const [outcomes, setOutcomes] = useState(new Map<string, TransferOutcome>());
+  function setResult(result: TransferResult) { setFileFeedback({ ...result, at: Date.now(), serverKey: transferKey }); }
   const local = useDirectory(mode !== "collapsed", null, "", options.timeout, options.localPath, refreshFiles);
   const remote = useDirectory(mode !== "collapsed" && Boolean(session), session, follow ? cwd ?? "" : "", options.timeout, "", refreshFiles);
+  function updateBatch(key: string, update: (current: TransferBatch) => TransferBatch) {
+    setBatches((previous) => {
+      const current = previous.get(key);
+      return current ? new Map(previous).set(key, update(current)) : previous;
+    });
+  }
   async function operate(targets: Transfer[]) {
-    if (transferBusy.current || !targets.length) return;
-    transferBusy.current = true;
-    cancelled.current = false;
+    if (!transferKey || running.current.has(transferKey) || !targets.length) return;
+    const key = transferKey;
+    const server = serverName ?? "远端服务器";
+    const task: { cancelled: boolean; token?: string; conflict?: TransferConflict } = { cancelled: false };
+    running.current.set(key, task);
+    onTransferActivity(key, true);
+    const countToken = id();
+    task.token = countToken;
+    setBatches((previous) => new Map(previous).set(key, {
+      server, files: targets.map(({ name }) => name), name: "正在统计文件…", token: countToken, completed: 0,
+    }));
     let attempted = false;
     let transferredFiles = 0;
     let currentFiles = 0;
     let progressTimer: number | undefined;
     let skipped = 0;
     let total = 0;
-    setResult(undefined);
+    setOutcomes((previous) => { const next = new Map(previous); next.delete(key); return next; });
     const { upload, session, localDir, remoteDir } = targets[0];
     try {
-      const countToken = id();
-      setJob({ token: countToken, name: "正在统计文件…" });
       const sources = targets.filter((target) => !target.file).map((target) => ({
         directory: upload ? target.localDir : target.remoteDir, name: target.name,
       }));
       const counts = sources.length ? await request<number[]>("count_transfer_files", {
         id: upload ? null : session, sources, token: countToken,
       }) : [];
-      if (cancelled.current) throw new Error("传输已取消");
+      if (task.cancelled) throw new Error("传输已取消");
       let nextCount = 0;
       const fileCounts = targets.map((target) => target.file ? 1 : counts[nextCount++]);
       total = fileCounts.reduce((sum, count) => sum + count, 0);
-      setBatch({ completed: 0, total });
+      updateBatch(key, (batch) => ({ ...batch, total }));
 
       for (const [index, { file, ...target }] of targets.entries()) {
         currentFiles = 0;
         async function send(overwrite: boolean) {
-          if (cancelled.current) throw new Error("传输已取消");
+          if (task.cancelled) throw new Error("传输已取消");
           const token = id();
-          setJob({ token, name: target.name });
+          task.token = token;
+          updateBatch(key, (batch) => ({ ...batch, token, name: target.name, progress: undefined, rate: undefined, conflict: undefined }));
           const progress = new Channel<Progress>();
           let latest: Progress | undefined;
           let lastSample = { time: performance.now(), copied: 0 };
@@ -721,9 +766,9 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
               progressTimer = undefined;
               if (!latest) return;
               const time = performance.now();
-              const rate = Math.max(0, (latest.copied - lastSample.copied) * 1000 / Math.max(time - lastSample.time, 1));
-              lastSample = { time, copied: latest.copied };
-              setJob((current) => current?.token === token ? { ...current, progress: latest, rate } : current);
+              const rate = Math.max(0, (latest.transferredBytes - lastSample.copied) * 1000 / Math.max(time - lastSample.time, 1));
+              lastSample = { time, copied: latest.transferredBytes };
+              updateBatch(key, (batch) => batch.token === token ? { ...batch, progress: latest, rate } : batch);
             }, 150);
           };
           const args = { ...target, id: target.session, overwrite, progress, token };
@@ -735,11 +780,11 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
             const staged = await request<string>("start_dropped_file", { name: target.name });
             try {
               for (let offset = 0; offset < file.size; offset += 262144) {
-                if (cancelled.current) throw new Error("传输已取消");
+                if (task.cancelled) throw new Error("传输已取消");
                 const chunk = new Uint8Array(await file.slice(offset, offset + 262144).arrayBuffer());
                 await request("append_dropped_file", { token: staged, chunk: Array.from(chunk) });
               }
-              if (cancelled.current) throw new Error("传输已取消");
+              if (task.cancelled) throw new Error("传输已取消");
               attempted = true;
               return await request<number>("transfer_file", { ...args, staged });
             } finally {
@@ -758,34 +803,46 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
           const failure = message(error);
           const folder = failure === "KAVRO_DIRECTORY_EXISTS";
           if (!folder && failure !== "KAVRO_TARGET_EXISTS") throw error;
-          setJob(undefined);
-          const overwrite = await new Promise<boolean>((resolve) => setConflict({
-            name: target.name, directory: target.upload ? target.remoteDir : target.localDir, upload: target.upload, folder, resolve,
-          }));
+          if (task.cancelled) throw new Error("传输已取消");
+          task.token = undefined;
+          const overwrite = await new Promise<boolean>((resolve) => {
+            const conflict = { server, name: target.name, directory: target.upload ? target.remoteDir : target.localDir, upload: target.upload, folder, resolve };
+            task.conflict = conflict;
+            updateBatch(key, (batch) => ({ ...batch, token: undefined, conflict, progress: undefined, rate: undefined }));
+          });
+          task.conflict = undefined;
+          if (task.cancelled) throw new Error("传输已取消");
           if (!overwrite) { skipped += fileCounts[index]; continue; }
           fileCount = await send(true);
         }
         transferredFiles += fileCount;
         total += fileCount - fileCounts[index];
-        setBatch({ completed: transferredFiles, total });
-        setJob(undefined);
+        updateBatch(key, (batch) => ({ ...batch, completed: transferredFiles, total, progress: undefined, rate: undefined, conflict: undefined }));
       }
       const success = (upload ? "已上传 " : "已下载 ") + transferredFiles + " / " + total + " 个文件";
       const omissions = skipped ? "已跳过 " + skipped + " 个文件" : "";
-      setResult({ text: [success, omissions].filter(Boolean).join(" · "), path: upload ? remoteDir : localDir });
+      const outcome = { at: Date.now(), text: [server, success, omissions].filter(Boolean).join(" · "), path: upload ? remoteDir : localDir };
+      setOutcomes((previous) => new Map(previous).set(key, outcome));
     } catch (error) {
       const partial = transferredFiles + currentFiles;
-      setResult({ text: (partial ? "已传 " + partial + " / " + Math.max(total, partial) + " 个文件 · " : "") + message(error), error: true });
+      const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " / " + Math.max(total, partial) + " 个文件 · " : "") + message(error), error: true };
+      setOutcomes((previous) => new Map(previous).set(key, outcome));
     } finally {
       if (attempted) (upload ? remote : local).refresh();
-      transferBusy.current = false;
-      setJob(undefined);
-      setBatch(undefined);
+      running.current.delete(key);
+      onTransferActivity(key, false);
+      setBatches((previous) => {
+        const next = new Map(previous);
+        next.delete(key);
+        return next;
+      });
+      setSelectedConflict((current) => current === key ? undefined : current);
     }
   }
   function finishConflict(overwrite: boolean) {
     conflict?.resolve(overwrite);
-    setConflict(undefined);
+    if (conflictKey) updateBatch(conflictKey, (batch) => ({ ...batch, conflict: undefined }));
+    setSelectedConflict(undefined);
   }
   function uploadDropped(items: DroppedEntry[], remoteDir: string) {
     if (!session || !remote.data || remote.pending) return;
@@ -834,7 +891,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   }
   async function download(entries: Entry[]) {
     const remoteDir = remote.data?.path;
-    if (!session || !remoteDir || remote.pending || transferBusy.current || !entries.length) return;
+    if (!session || !remoteDir || remote.pending || (transferKey && running.current.has(transferKey)) || !entries.length) return;
     const localDir = await pickDirectory("选择下载目录");
     if (!localDir || activeSession.current !== session) return;
     void operate(entries.map(({ name }) => ({ session, localDir, remoteDir, name, upload: false })));
@@ -847,7 +904,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
     void operate(entries.map(({ name }) => ({ session, localDir, remoteDir, name, upload })));
   }
   async function moveEntries(names: string[], directory: string, destination: string, isRemote: boolean) {
-    if (moveBusy.current || transferBusy.current || !names.length) return;
+    if (moveBusy.current || (transferKey && running.current.has(transferKey)) || !names.length) return;
     moveBusy.current = true;
     setMoving(true);
     let completed = 0;
@@ -875,9 +932,10 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   }
   function openAction(isRemote: boolean, action: FileChange["action"] | "edit" | "permissions", entries: Entry[] = []) {
     const entry = entries[0];
+    if (isRemote && transferKey && running.current.has(transferKey)) return;
     const target = isRemote ? remote : local;
     const directory = target.data?.path;
-    if (target.pending || !directory || directory === "此电脑" || (isRemote && !session)) return;
+    if (target.pending || !directory || directory === "此电脑" || (isRemote && (!session || operationBusy))) return;
     setActionError("");
     if (action === "edit") {
       if (!session || !entry) return;
@@ -891,7 +949,7 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       });
     } else if (action === "permissions") {
       if (entry) setPermission({ id: isRemote ? session : null, directory, name: entry.name });
-    } else setManage({ session: isRemote ? session : null, directory, action, entries });
+    } else setManage({ session: isRemote ? session : null, serverId: isRemote ? serverId : undefined, directory, action, entries });
   }
   async function finishChange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -908,9 +966,13 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       if (manage.action === "delete") {
         const progress = new Channel<{ deleted: number; processed: number }>();
         progress.onmessage = setDeleteProgress;
+        if (manage.serverId) onTransferActivity(manage.serverId, true);
         const failures = await request<(string | null)[]>("delete_files", {
           ...target, progress, items: manage.entries.map(({ name, dir }) => ({ name, recursive: dir })),
-        }).finally(() => { progress.onmessage = () => undefined; });
+        }).finally(() => {
+          progress.onmessage = () => undefined;
+          if (manage.serverId) onTransferActivity(manage.serverId, false);
+        });
         directory.refresh();
         const failed = manage.entries.filter((_, index) => failures[index]);
         if (failed.length) {
@@ -933,41 +995,71 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
       setDeleteProgress(undefined);
     }
   }
-  const progress = job?.progress;
-  const filesTransferred = (batch?.completed ?? 0) + (progress?.completedFiles ?? 0);
-  const batchTotal = batch ? Math.max(batch.total, filesTransferred) : 0;
-  const progressValue = batchTotal > 1
-    ? Math.floor(100 * filesTransferred / batchTotal)
-    : progress?.total ? Math.min(99, Math.floor(100 * progress.copied / progress.total)) : 0;
-  const fileCount = batch ? "已传 " + filesTransferred + " / " + batchTotal + " 个文件" : undefined;
-  const operationBusy = Boolean(job || conflict || picking || moving || changing || permission);
+  function cancelBatch(key: string) {
+    const task = running.current.get(key);
+    if (!task) return;
+    task.cancelled = true;
+    updateBatch(key, (batch) => ({ ...batch, cancelling: true, conflict: undefined }));
+    task.conflict?.resolve(false);
+    if (selectedConflict === key) setSelectedConflict(undefined);
+    if (task.token) void request("cancel_transfer", { token: task.token }).catch(() => undefined);
+  }
+  const backgroundCount = batches.size - Number(Boolean(currentBatch));
+  const visibleBatches = [...batches].filter(([key]) => allServers || key === transferKey || mode === "collapsed");
+  const single = visibleBatches.length === 1 ? visibleBatches[0] : undefined;
+  const visibleOutcomes = [...outcomes].filter(([key]) => allServers || key === transferKey || mode === "collapsed");
+  const transferOutcome = visibleOutcomes.at(-1)?.[1];
+  const recent = fileFeedback && (!transferOutcome || fileFeedback.at >= transferOutcome.at) ? fileFeedback : transferOutcome;
+  const total = visibleBatches.reduce((sum, [, batch]) => sum + (batch.total ?? 0), 0);
+  const transferred = visibleBatches.reduce((sum, [, batch]) => sum + batch.completed + (batch.progress?.completedFiles ?? 0), 0);
+  const operationBusy = Boolean(currentBatch || picking || moving || changing || permission || manage);
   const remoteLocked = operationBusy || !session || !remote.data || remote.pending;
   const localLocked = remoteLocked || !local.data || local.pending || local.data.path === "此电脑";
   clipboardTarget.current = mode !== "collapsed" && !remoteLocked && session && remote.data
     ? { session, remoteDir: remote.data.path } : undefined;
+  const queue = <div className={"file-queue" + (mode === "collapsed" ? " file-queue-background" : "")}>
+    <button type="button" className="text-action" aria-expanded={queueOpen} aria-controls={queueOpen ? "sftp-transfer-details" : undefined}
+      onClick={() => setQueueOpen(!queueOpen)}><ChevronRight size={14} />传输队列{batches.size > 0 && " · " + batches.size}</button>
+    <div className="file-queue-summary">
+      {single && !queueOpen ? <>
+        <span className="file-queue-server" title={single[1].server}>{single[1].server}</span>
+        <TransferStatus batch={single[1]} showProgress={true} />
+        {single[1].conflict && <button type="button" className="pill" onClick={() => setSelectedConflict(single[0])}>处理冲突</button>}
+      </> : <span className={recent?.error && !visibleBatches.length ? "inline-error" : undefined} role="status">
+        {visibleBatches.length ? visibleBatches.length + " 台服务器传输中"
+          : backgroundCount ? "其他 " + backgroundCount + " 台服务器传输中" : recent?.text ?? "无活动传输"}
+      </span>}
+      {!queueOpen && visibleBatches.length > 1 && <progress aria-label="进行中任务的传输进度"
+        max={Math.max(1, total, transferred)} value={total > 0 ? transferred : undefined} />}
+    </div>
+    {queueOpen && <div id="sftp-transfer-details" className="file-queue-details">
+      {mode !== "collapsed" && <div className="file-queue-scope">
+        <button className="pill" type="button" aria-pressed={!allServers} onClick={() => setAllServers(false)}>当前服务器</button>
+        <button className="pill" type="button" aria-pressed={allServers} onClick={() => setAllServers(true)}>全部服务器 ({batches.size})</button>
+      </div>}
+      {visibleBatches.map(([key, batch]) => <details key={key} className="file-queue-task" open={visibleBatches.length === 1 || undefined}>
+        <summary>{batch.server} · {batch.name}</summary>
+        <div className="file-queue-summary">
+          <TransferStatus batch={batch} showProgress={true} />
+          {batch.conflict && <button type="button" className="pill" onClick={() => setSelectedConflict(key)}>处理冲突</button>}
+          <button type="button" className="icon" aria-label={"取消传输 · " + batch.server} title="取消传输"
+            disabled={batch.cancelling} onClick={() => cancelBatch(key)}><X size={14} /></button>
+        </div>
+        <ul className="file-queue-items">{batch.files.map((name, index) => <li key={index} title={name}>{name}</li>)}</ul>
+      </details>)}
+      {visibleOutcomes.map(([key, item]) => <p role="status" className={item.error ? "inline-error" : undefined} title={item.path} key={key}>{item.text}</p>)}
+      {fileFeedback && <p role="status" className={fileFeedback.error ? "inline-error" : undefined} title={fileFeedback.path}>{fileFeedback.text}</p>}
+      {!visibleBatches.length && !visibleOutcomes.length && !fileFeedback && <p>暂无传输任务</p>}
+    </div>}
+  </div>;
   return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
-    {transferStatusHost && (job || (mode !== "collapsed" && result)) && createPortal(
-      <div className="status-transfer">
-        <span role="status" className={"filename" + (result?.error ? " inline-error" : "")}
-          title={[job?.name ?? result?.text, result?.path].filter(Boolean).join(" · ")}>
-          {job?.name ?? result?.text}
-        </span>
-        {job && <>
-          {fileCount && <span className="mono file-transfer-count">{fileCount}</span>}
-          <progress aria-label="传输进度" max={100} value={progressValue} />
-          <span className="mono">{Math.round(progressValue)}%</span>
-          <button type="button" className="icon" title="取消传输" aria-label="取消传输" onClick={() => {
-            cancelled.current = true;
-            void request("cancel_transfer", { token: job.token });
-          }}><X size={13} /></button>
-        </>}
-      </div>, transferStatusHost)}
+    {mode === "collapsed" && transferStatusHost && (batches.size > 0 || outcomes.size > 0) && createPortal(queue, transferStatusHost)}
     {mode !== "collapsed" && <>
       <div className={"file-sides " + options.layout}>
         {options.layout !== "remote" && <FileBrowser remote={false} session={session} enabled dir={local} busy={localLocked} operationBusy={operationBusy}
           browse={hasDesktop && !picking ? () => void browseLocal() : undefined} columns={options.localColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => transfer(entries, true)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, true, move)}
           manage={(action, entries) => openAction(false, action, entries)} />}
-        <FileBrowser remote session={session}
+        <FileBrowser remote serverName={session ? serverName : undefined} session={session}
           dropFiles={!remoteLocked ? uploadDropped : undefined} pasteFiles={!remoteLocked ? () => void pasteFiles() : undefined} enabled={Boolean(session)} dir={remote} busy={remoteLocked} operationBusy={operationBusy} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => void download(entries)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, false, move)}
           manage={(action, entries) => openAction(true, action, entries)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
           <button type="button" className={"icon file-follow" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
@@ -977,20 +1069,11 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
           </button>
         </div>} />
       </div>
-      <div className="file-queue">
-        <button type="button" className="text-action" aria-expanded={queueOpen} aria-controls="sftp-transfer-details"
-          onClick={() => setQueueOpen(!queueOpen)}><ChevronRight size={14} />传输队列</button>
-        <span className="mono">{fileCount ?? (batch ? "正在准备" : "无活动传输")}</span>
-        {job?.rate !== undefined && <span className="mono">{bytes(job.rate)}/s</span>}
-        {job && <progress aria-label="传输进度" max={100} value={progressValue} />}
-        <div id="sftp-transfer-details" className="file-queue-details" hidden={!queueOpen}>
-          {job?.name ?? result?.text ?? "暂无传输任务"}
-        </div>
-      </div>
+      {queue}
     </>}
     {conflict && <Modal title={conflict.folder ? "确认合并文件夹" : "确认替换"} dismiss={() => finishConflict(false)}>
       <div className="dialog-content file-conflict">
-        <p>{conflict.upload ? "远端" : "本地"}目录中已存在「{conflict.name}」。{conflict.folder ? "合并将覆盖目标中的同名文件，并保留其他文件。" : "要替换现有项目吗？"}</p>
+        <p>{conflict.server} · {conflict.upload ? "远端" : "本地"}目录中已存在「{conflict.name}」。{conflict.folder ? "合并将覆盖目标中的同名文件，并保留其他文件。" : "要替换现有项目吗？"}</p>
         <code>{conflict.directory}</code>
       </div>
       <footer className="dialog-actions">

@@ -404,7 +404,7 @@ export function FolderIcon() {
   return <Folder className="folder-icon" size={16} aria-hidden="true" />;
 }
 
-export type MenuItem = { label: string; shortcut?: string; separated?: boolean; action: () => void; danger?: boolean; disabled?: boolean };
+export type MenuItem = { id?: string; label: string; selected?: boolean; shortcut?: string; separated?: boolean; action: () => void; danger?: boolean; disabled?: boolean };
 
 export function menuKeyPosition(event: ReactKeyboardEvent<HTMLButtonElement>) {
   if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
@@ -413,9 +413,9 @@ export function menuKeyPosition(event: ReactKeyboardEvent<HTMLButtonElement>) {
   return { x: left, y: bottom, opener: event.currentTarget };
 }
 
-export function ActionMenu({ label, items, disabled, context, contextOnly, restoreFocus, onDismiss }: {
+export function ActionMenu({ label, items, disabled, context, contextOnly, restoreFocus, onDismiss, triggerIcon }: {
   label: string; items: MenuItem[]; disabled?: boolean; context?: { x: number; y: number };
-  contextOnly?: boolean; restoreFocus?: () => void; onDismiss?: () => void;
+  contextOnly?: boolean; restoreFocus?: () => void; onDismiss?: () => void; triggerIcon?: ReactNode;
 }) {
   const [at, setAt] = useState<{ x: number; y: number }>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -449,11 +449,14 @@ export function ActionMenu({ label, items, disabled, context, contextOnly, resto
     }
     document.addEventListener("pointerdown", outside);
     window.addEventListener("resize", dismiss);
-    window.addEventListener("scroll", dismiss, true);
+    function scroll(event: Event) {
+      if (!(event.target instanceof Node) || !menu.current?.contains(event.target)) dismiss();
+    }
+    window.addEventListener("scroll", scroll, true);
     return () => {
       document.removeEventListener("pointerdown", outside);
       window.removeEventListener("resize", dismiss);
-      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("scroll", scroll, true);
     };
   }, [at, onDismiss]);
   const x = at ? Math.max(6, Math.min(at.x, window.innerWidth - 176)) : 0;
@@ -465,7 +468,7 @@ export function ActionMenu({ label, items, disabled, context, contextOnly, resto
         const rect = trigger.current?.getBoundingClientRect();
         if (at) close();
         else if (rect) setAt({ x: rect.right - 168, y: rect.bottom + 3 });
-      }}><MoreHorizontal size={17} /></button>}
+      }}>{triggerIcon ?? <MoreHorizontal size={17} />}</button>}
     {at && createPortal(<div ref={menu} id={menuId} role="menu" aria-label={label} className="action-menu" style={{ transform: "translate3d(" + x + "px, " + y + "px, 0)" }}
       onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
       onKeyDown={(event) => {
@@ -480,9 +483,10 @@ export function ActionMenu({ label, items, disabled, context, contextOnly, resto
         const index = options.indexOf(document.activeElement as HTMLButtonElement);
         options[(index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length]?.focus();
       }}>
-      {items.map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? "danger" : undefined} data-separated={item.separated || undefined}
+      {items.map((item) => <button key={item.id ?? item.label} type="button" role={item.selected === undefined ? "menuitem" : "menuitemradio"}
+        aria-checked={item.selected} className={item.danger ? "danger" : undefined} data-separated={item.separated || undefined}
         disabled={item.disabled} onClick={() => { close(true); item.action(); }}><span>{item.label}</span>
-        {item.shortcut && <kbd className="mono">{item.shortcut}</kbd>}</button>)}
+        {item.shortcut && <kbd className="mono">{item.shortcut}</kbd>}{item.selected && <Check size={14} aria-hidden="true" />}</button>)}
     </div>, document.body)}
   </>;
 }

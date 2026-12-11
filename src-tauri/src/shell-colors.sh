@@ -6,14 +6,20 @@ if [[ -z ${NO_COLOR:-} ]]; then
     fi
   done
   unset kavro_tool
-  if [[ ${BASH_ALIASES[ls]-} == 'ls --color=auto' ]]; then
-    # Debian-style startup often sets the stock GNU palette. Preserve custom palettes.
-    if [[ ! ${LS_COLORS+x} ]] || { [[ -n $LS_COLORS ]] &&
-      [[ $(command dircolors -b 2>/dev/null) == "LS_COLORS='$LS_COLORS';"$'\nexport LS_COLORS' ]]; }; then
-      export LS_COLORS='di=34:ln=36:ex=32:ow=38;5;114;48;5;22:tw=38;5;114;48;5;22:pi=33:so=35:bd=33:cd=33:or=01;31'
+
+  if [[ ${kavro_follow_file_colors:-} == 1 ]]; then
+    # Ordinary and writable directories use ANSI blue. Keep custom command flags.
+    if command ls --color=auto --version >/dev/null 2>&1; then
+      export LS_COLORS='no=0:fi=0:di=34:ln=36:ex=32:ow=34:tw=34:st=34:pi=33:so=35:bd=33:cd=33:or=31:mi=31'
+    elif [[ $OSTYPE == darwin* || $OSTYPE == freebsd* ]] && command ls -G -d . >/dev/null 2>&1; then
+      export LSCOLORS=exgxfxdxcxDxDxBxbeexex
+      if [[ $(type -t ls) == file ]]; then
+        alias ls='ls -G'
+      fi
     fi
   fi
 fi
+unset kavro_follow_file_colors
 
 if [[ $(type -t docker) == file && -z ${NO_COLOR:-} ]]; then
   docker() {

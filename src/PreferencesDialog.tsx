@@ -108,7 +108,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
   const paletteId = activeTerminalPalette(value, dark);
   const palette = terminalTheme(paletteId);
   const scheme = palettes[paletteId];
-  const directoryHighlight = "directoryHighlight" in scheme ? scheme.directoryHighlight : undefined;
+  const directoryHighlight = !value.terminal.followFileColors && "directoryHighlight" in scheme ? scheme.directoryHighlight : undefined;
   const ansiRows = [
     [palette.black, palette.red, palette.green, palette.yellow, palette.blue, palette.magenta, palette.cyan, palette.white],
     [palette.brightBlack, palette.brightRed, palette.brightGreen, palette.brightYellow, palette.brightBlue,
@@ -158,6 +158,13 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
                 onChange={(event) => update({ ...value, lightTerminal: event.target.checked })} />
               浅色界面使用浅色终端
             </label>
+            <label className="settings-switch">
+              <input type="checkbox" role="switch" checked={value.terminal.followFileColors} disabled={!value.terminal.enhanced}
+                aria-describedby="file-color-scope" onChange={(event) =>
+                  update({ ...value, terminal: { ...value.terminal, followFileColors: event.target.checked } })} />
+              SSH 文件配色跟随终端主题
+            </label>
+            <p className="muted" id="file-color-scope">适用于启用 Bash 终端增强的 SSH 会话。更改此开关后重新连接。</p>
             <div className="settings-field"><span>字体</span><SelectField label="终端字体" value={value.terminalFont}
               change={(terminalFont) => update({ ...value, terminalFont })}
               options={(Object.keys(terminalFonts) as (keyof typeof terminalFonts)[])
@@ -172,7 +179,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
               <span><span style={{ color: palette.blue }}>src/</span>{"  "}
                 <span>README.md</span>{"  "}
                 <span style={{ color: palette.green }}>deploy.sh</span>{"  "}
-                <span style={{ color: directoryHighlight?.foreground ?? palette.green, background: directoryHighlight?.background }}>共享/</span>
+                <span style={{ color: directoryHighlight?.foreground ?? palette.blue, background: directoryHighlight?.background }}>共享/</span>
               </span>
               <span><strong style={{ color: palette.cyan, fontWeight: terminalBoldWeight }}>dev@server:~$</strong>{" "}
                 <span style={{ background: palette.selectionBackground }}>cd src</span>

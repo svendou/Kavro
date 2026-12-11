@@ -145,8 +145,8 @@ export function Telemetry({ session, expanded, compact, compactTarget, toggle, c
   ] : [];
   const diskDetail = capacities.length ? ["根分区", ...capacities.map(({ label, value }) => label + " " + value)].join("\n") : undefined;
   if (!expanded && !compact) return null;
-  const panel = <div className={"monitor-dock" + (expanded ? " expanded" : "")}>
-    {compact && <div className="monitor-strip" aria-label="主机监控摘要">
+  const summary = compact && <div className="monitor-dock">
+    <div className="monitor-strip" aria-label="主机监控摘要">
       {session && !unsupported ? <>
       <MetricChip open={toggle} label="CPU 核心数" value={metrics?.cpuCores ? String(metrics.cpuCores) : "—"} tone="cores"
         detail={metrics?.cpuCores ? metrics.cpuCores + " 个 CPU 逻辑核心" : undefined} />
@@ -157,8 +157,11 @@ export function Telemetry({ session, expanded, compact, compactTarget, toggle, c
       <MetricChip open={toggle} label="内存" value={percent(ram)} tone="memory" level={ram} detail={ramDetail && `内存用量 ${ramDetail}`} />
       <MetricChip open={toggle} label="磁盘" value={percent(disk)} tone="storage" level={disk} detail={diskDetail} />
       </> : <button type="button" className="monitor-offline text-action" onClick={toggle}>无遥测数据</button>}
-    </div>}
-    {expanded && <aside className="inspector monitor-panel" id="host-monitor" aria-label={session ? "主机监控和工具" : "右侧工具"}>
+    </div>
+  </div>;
+  return <>
+    {summary && (compactTarget ? createPortal(summary, compactTarget) : summary)}
+    {expanded && <div className="monitor-dock expanded"><aside className="inspector monitor-panel" id="host-monitor" aria-label={session ? "主机监控和工具" : "右侧工具"}>
       {session ? <section className="island telemetry">
         <header className="panel-header"><div className="panel-title"><Activity size={16} /><h2>主机监控</h2></div>
           <div className="panel-actions"><span className={metrics ? "live" : "quiet"}><i />{metrics ? "实时" : unsupported ? "不支持" : error ? "采样失败" : "采样中"}</span>
@@ -187,9 +190,8 @@ export function Telemetry({ session, expanded, compact, compactTarget, toggle, c
         <IconButton label="收起右侧工具" onClick={toggle}><X size={16} /></IconButton>
       </header>}
       {children}
-    </aside>}
-  </div>;
-  return compact && compactTarget ? createPortal(panel, compactTarget) : panel;
+    </aside></div>}
+  </>;
 }
 
 const containerActions = [
@@ -340,9 +342,9 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
         </label>}
         {images && session && <>
           <button type="button" className="pill primary" disabled={acting || dockerMissing} onClick={openPull}>拉取镜像</button>
-          <button type="button" className="pill" disabled={acting || dockerMissing} onClick={() => void action("prune", "清理悬空镜像")}>清理悬空镜像</button>
+          <button type="button" className="pill docker-glass-action" disabled={acting || dockerMissing} onClick={() => void action("prune", "清理悬空镜像")}>清理悬空镜像</button>
         </>}
-        <button type="button" className="icon docker-refresh" aria-label="刷新 Docker 列表" title="刷新 Docker 列表"
+        <button type="button" className="icon docker-refresh docker-glass-action" aria-label="刷新 Docker 列表" title="刷新 Docker 列表"
           aria-busy={pending} disabled={!session} onClick={refresh}>
           <RefreshCw size={15} aria-hidden="true" />
         </button>

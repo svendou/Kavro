@@ -242,7 +242,7 @@ export const shortcuts = [
 
 export type MouseAction = "none" | "menu" | "copy" | "paste";
 export const terminalDefaults = {
-  copyOnSelect: true, autoReconnect: false, enhanced: true, compactPrompt: true, history: true, gpuAcceleration: false, localEcho: false,
+  copyOnSelect: true, autoReconnect: false, enhanced: true, followFileColors: true, compactPrompt: true, history: true, gpuAcceleration: false, localEcho: false,
   bell: false, ctrlV: false, smartCopy: false, plainLogs: true, cursorBlink: true, cursorStyle: "bar" as "bar" | "block" | "underline", scrollback: 5000, preserveClear: false,
   logEnabled: false, logDirectory: "",
   middleClick: (isLinux ? "paste" : "none") as MouseAction, rightClick: "paste" as MouseAction,
@@ -386,7 +386,7 @@ export function readPreferences(): Preferences {
       updatePolicy: value.updatePolicy === "notify" || value.updatePolicy === "off" ? value.updatePolicy : defaults.updatePolicy,
       wheelZoom: value.wheelZoom !== false,
       suggest: value.suggest !== false,
-      terminal: { ...terminalDefaults, ...terminal, compactPrompt: typeof terminal.compactPrompt === "boolean" ? terminal.compactPrompt : terminalDefaults.compactPrompt, gpuAcceleration: terminal.gpuAcceleration === true, scrollback: bounded(value.terminal?.scrollback, 5000, 50000),
+      terminal: { ...terminalDefaults, ...terminal, followFileColors: typeof terminal.followFileColors === "boolean" ? terminal.followFileColors : terminalDefaults.followFileColors, compactPrompt: typeof terminal.compactPrompt === "boolean" ? terminal.compactPrompt : terminalDefaults.compactPrompt, gpuAcceleration: terminal.gpuAcceleration === true, scrollback: bounded(value.terminal?.scrollback, 5000, 50000),
         logEnabled: value.terminal?.logEnabled ?? Boolean(value.terminal?.logDirectory?.trim()),
         logDirectory: typeof value.terminal?.logDirectory === "string" ? value.terminal.logDirectory : "" },
       ssh: {

@@ -146,6 +146,7 @@ pub struct OpenOptions<'a> {
     pub size: (u16, u16),
     pub container: Option<String>,
     pub enhanced: bool,
+    pub follow_file_colors: bool,
     pub compact_prompt: bool,
     pub log_directory: Reply<Option<std::path::PathBuf>>,
     pub plain_logs: bool,
@@ -164,6 +165,7 @@ pub async fn open_ssh(
         size: (cols, rows),
         container,
         enhanced,
+        follow_file_colors,
         compact_prompt,
         log_directory,
         plain_logs,
@@ -212,10 +214,11 @@ pub async fn open_ssh(
                 .map_err(|error| error.to_string())?;
         } else if use_bash {
             let compact_prompt = if compact_prompt { "kavro_compact_prompt=1\n" } else { "" };
+            let file_colors = if follow_file_colors { "kavro_follow_file_colors=1\n" } else { "" };
             channel
                 .exec(
                     true,
-                    format!("exec bash --rcfile /dev/fd/3 -i 3<<'KAVRO_BASH_RC'\n{BASH_CWD_SETUP}{compact_prompt}{}\nKAVRO_BASH_RC\n", include_str!("shell-colors.sh")),
+                    format!("exec bash --rcfile /dev/fd/3 -i 3<<'KAVRO_BASH_RC'\n{BASH_CWD_SETUP}{compact_prompt}{file_colors}{}\nKAVRO_BASH_RC\n", include_str!("shell-colors.sh")),
                 )
                 .await
                 .map_err(|error| error.to_string())?;

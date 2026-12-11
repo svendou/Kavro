@@ -937,6 +937,7 @@ export function TerminalPane({ pane, visible, autoFocus, preferences, dark, zoom
       const args = {
         id: pane.id, cols: terminal.cols, rows: terminal.rows,
         enhanced: options.terminal.enhanced,
+        followFileColors: options.terminal.followFileColors,
         compactPrompt: options.terminal.compactPrompt,
         logDirectory: options.terminal.logEnabled ? options.terminal.logDirectory : null,
         plainLogs: options.terminal.plainLogs,

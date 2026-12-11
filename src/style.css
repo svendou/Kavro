@@ -133,7 +133,10 @@ code, kbd, .mono { font-family: var(--font-code); font-variant-numeric: tabular-
 .panel-toggles .icon { border-radius: 50%; }
 .panel-toggles .icon.selected { background: transparent; border-color: transparent; }
 .panel-toggles .icon[aria-pressed="true"] svg { filter: drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 35%, transparent)); }
-.title-tabs { flex: 0 1 auto; min-width: 0; align-self: stretch; display: flex; }
+.title-tabs { flex: 0 1 auto; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 2px; }
+.title-tabs > .menu-trigger { width: 24px; }
+.action-menu[aria-label="查看全部会话"] button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title-tabs > .tab-list { flex: 1 1 auto; min-width: 0; }
 .title-tabs .tab-list { position: relative; padding-inline: 2px; scrollbar-width: none; }
 .title-tabs .tab { position: relative; max-width: 154px; }
 .title-tabs .tab.active { background: transparent; border-color: transparent; }
@@ -172,23 +175,13 @@ code, kbd, .mono { font-family: var(--font-code); font-variant-numeric: tabular-
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
-.workspace-connection, .workspace-location, .workspace-file-actions, .status-transfer {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  white-space: nowrap;
-}
-.workspace-connection > :first-child { display: flex; align-items: center; gap: 5px; }
-.workspace-location { justify-content: flex-end; }
-.workspace-transfer { min-width: 0; }
+.workspace-file-actions { grid-column: 2; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.workspace-status > .status-monitor { grid-column: 3; justify-self: end; }
+.workspace-transfer { position: relative; min-width: 0; }
 .workspace-transfer:empty { display: none; }
-.status-transfer { max-width: min(44vw, 440px); }
-.status-transfer .filename { min-width: 0; }
-.status-transfer progress { width: 56px; flex: none; }
-.status-transfer .icon { width: 22px; height: 22px; }
 .status-xftp {
   height: 24px;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1636,8 +1629,7 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--brand), v
 .about-note-card .current-notes { max-height: min(32dvh, 200px); overflow: auto; }
 .about-actions { justify-content: flex-end; }
 .about-available { justify-self: start; }
-.about-copy-status { flex-basis: 100%; }
-.about-links > .muted:first-of-type { margin-inline-start: auto; }
+.about-links { justify-content: flex-end; }
 
 .docker-search {
   display: flex;
@@ -1746,10 +1738,76 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--brand), v
   color: var(--muted);
   font-size: 11px;
 }
-.file-queue > button { display: flex; align-items: center; gap: 4px; padding-inline: 0; }
+.file-dock > .file-queue { max-height: 60%; overflow: auto; }
+.file-queue > .file-queue-summary { margin-inline-start: auto; }
+.file-queue > button { display: flex; align-items: center; gap: 4px; padding-inline: 0; white-space: nowrap; }
 .file-queue > button[aria-expanded="true"] svg { rotate: 90deg; }
-.file-queue > progress { width: min(18vw, 150px); }
-.file-queue-details { flex-basis: 100%; overflow-wrap: anywhere; }
+.file-queue-summary { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; }
+.file-queue-summary > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-queue-server { max-width: 16ch; color: var(--text); }
+.file-queue-summary > progress { width: clamp(48px, 11vw, 150px); flex: none; }
+.file-queue-details {
+  flex-basis: 100%;
+  max-height: min(24dvh, 180px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 8px;
+  border: 1px solid var(--glass-rim);
+  border-radius: 10px;
+  background: var(--surface-glass);
+  box-shadow: var(--glass-bevel);
+}
+.file-queue-details > p { margin: 4px 0 0; }
+.file-queue-scope { display: flex; flex-wrap: wrap; gap: 4px; margin-block-end: 4px; }
+.file-queue-scope button[aria-pressed="true"] { background: var(--surface-selected); color: var(--accent); }
+.file-queue-task { padding: 4px; }
+.file-queue-task > summary { cursor: pointer; }
+.file-queue-items { margin: 4px 0; padding-inline-start: 20px; max-height: 72px; overflow: auto; }
+.file-queue-background { flex-wrap: nowrap; max-width: min(38vw, 400px); }
+.file-queue-background .file-queue-details {
+  position: absolute;
+  z-index: 9;
+  inset: auto 0 calc(100% + 8px) auto;
+  width: min(360px, 84vw);
+  box-shadow: var(--glass-bevel), var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+.file-toolbar > .file-server {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(17ch, 36%);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 3px 8px;
+  border: 1px solid var(--glass-rim);
+  border-radius: 9999px;
+  background: var(--surface-glass);
+  box-shadow: var(--glass-bevel);
+  color: var(--text);
+}
+.file-server > .status-dot.connected { width: 6px; height: 6px; }
+.transfer-active { flex: none; color: var(--accent); animation: file-activity 1.5s ease-in-out infinite alternate; }
+@keyframes file-activity { from { opacity: .48; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .transfer-active { animation: none; } }
+.docker-toolbar .panel-actions .docker-glass-action {
+  min-height: 30px;
+  border-radius: 9999px;
+  border-color: var(--glass-rim);
+  background: var(--surface-glass);
+  box-shadow: var(--glass-bevel);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+.docker-toolbar .panel-actions .docker-glass-action:hover:enabled,
+.docker-toolbar .panel-actions .docker-glass-action[aria-busy="true"]:enabled {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--glass-sheen), var(--surface-selected);
+}
+.docker-refresh.docker-glass-action { width: 30px; }
 .status-monitor:empty { display: none; }
 .status-monitor > .monitor-dock:not(.expanded) {
   position: static;
@@ -1765,7 +1823,6 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--brand), v
 .status-monitor .monitor-offline { writing-mode: horizontal-tb; white-space: nowrap; }
 @media (max-width: 960px) {
   .status-monitor .metric-chip:nth-child(-n + 3) { display: none; }
-  .workspace-location:has(.status-monitor:not(:empty)) > .filename { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tab-list { scroll-behavior: auto; }
