@@ -37,7 +37,7 @@ import { AssetsOverview, useAssetLatency } from "./AssetsOverview";
 import { PreferencesDialog } from "./PreferencesDialog";
 import { activeTerminalPalette, availableTerminalShortcut, clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalShortcut } from "./preferences";
 import type { Preferences } from "./preferences";
-import { useUpdates } from "./Updates";
+import { UpdateNotice, useUpdates } from "./Updates";
 import { commitConfig, initConfig, updateConfig } from "./settings";
 import { localCalendarDate, rollExpiry } from "./expiry";
 import type { ExpiryRenewal } from "./expiry";
@@ -1291,6 +1291,7 @@ function App() {
   </>;
 
   const tabList = useRef<HTMLDivElement>(null);
+  const [terminalSpace, setTerminalSpace] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     const list = tabList.current;
     if (!list) return;
@@ -1415,7 +1416,7 @@ function App() {
         <Activity size={16} />
       </IconButton>}
       <div className="app-actions">
-        {updates.available && <button type="button" className="pill update-badge" onClick={() => setSettingsOpen("about")}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
+        {updates.available && <button type="button" className="pill update-badge" onClick={updates.showAvailable}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
         {customTitleBar && desktopWindow && <div className="window-buttons">
           <IconButton label="最小化" onClick={() => windowAction(() => desktopWindow.minimize())}><Minus size={15} /></IconButton>
           <IconButton label="最大化或还原" onClick={() => windowAction(() => desktopWindow.toggleMaximize())}><Maximize2 size={13} /></IconButton>
@@ -1437,7 +1438,7 @@ function App() {
           moveHost={moveHost} collapse={() => setShowLeftPane(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
-          <div className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
+          <div ref={setTerminalSpace} className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
             inert={dock === "full"} aria-hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区" data-terminal={page === "terminal" && Boolean(tab)}
               style={{
@@ -1512,10 +1513,9 @@ function App() {
               </div>
               {page === "docker" && <Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
-                tools={dockerHosts.length > 1 && dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id}
-                  options={dockerHosts.map(({ id, name }) => ({ value: id, label: name }))} change={setActive} /></div>
-                  : dockerHost ? <span className="docker-host filename" title={dockerHost.name}>{dockerHost.name}</span>
-                    : <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>} />}
+                tools={dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id} variant="connected-host"
+                  options={dockerHosts.map(({ id, name }) => ({ value: id, label: name, title: name }))} change={setActive} /></div>
+                  : <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>} />}
             </section>
           </div>
           {dock !== "full" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={160} max={600} reverse
@@ -1530,8 +1530,8 @@ function App() {
           <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={session} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} transferStatusHost={transferStatusHost} cwd={session ? paths[session] : undefined} /></div>
         </main>
       </div>
-      {!home && <Telemetry session={monitorSession} expanded={layout.showMetrics}
-        compact={monitorSummaryVisible} toggle={toggleMetrics}>
+      {!home && <Telemetry session={monitorSession} expanded={layout.showMetrics} compact={monitorSummaryVisible}
+        compactTarget={dock === "full" ? null : terminalSpace} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
           {inspector === "containers" && <div className="inspector-content">
@@ -1636,7 +1636,8 @@ function App() {
     </Modal>}
     {settingsOpen && <PreferencesDialog key={settingsOpen} initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
       windowSizing={windowSizing} automaticSync={automaticSync} dark={dark} close={() => setSettingsOpen(false)}
-      updates={updates} connected={Object.values(online).some(Boolean)} />}
+      updates={updates} />}
+    <UpdateNotice updates={updates} connected={Object.values(online).some(Boolean)} />
     {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
       close={() => setImportOpen(undefined)} save={(rows) => {
         const createdAt = new Date().toISOString();

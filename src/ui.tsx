@@ -216,10 +216,11 @@ const selectViewportGutter = 6;
 
 type SelectOption<Choice extends string> = { value: Choice; label: string; group?: string; title?: string; depth?: number };
 
-export function SelectField<Choice extends string>({ label, options, value, change, modalFocus, disabled, selectedLabel, fitOptions }: {
+export function SelectField<Choice extends string>({ label, options, value, change, modalFocus, disabled, selectedLabel, fitOptions, variant }: {
   label: string; options: SelectOption<Choice>[]; value: Choice; change: (value: Choice) => void;
-  modalFocus?: boolean; disabled?: boolean; selectedLabel?: string; fitOptions?: boolean;
+  modalFocus?: boolean; disabled?: boolean; selectedLabel?: string; fitOptions?: boolean; variant?: "connected-host";
 }) {
+  const connectedHost = variant === "connected-host";
   const [popup, setPopup] = useState<{ host: HTMLElement; left: number; width: number; top?: number; bottom?: number; maxHeight: number }>();
   const [active, setActive] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -274,9 +275,10 @@ export function SelectField<Choice extends string>({ label, options, value, chan
     const dialog = button.closest("dialog");
     finishDialogEntrance(dialog);
     const rect = button.getBoundingClientRect();
-    const roomAbove = rect.top - 10;
-    const roomBelow = window.innerHeight - rect.bottom - 10;
-    const desiredHeight = Math.min(280, options.length * 32 + (groups.size - Number(groups.has(undefined))) * 25 + 10);
+    const gap = connectedHost ? 6 : 4;
+    const roomAbove = rect.top - gap - selectViewportGutter;
+    const roomBelow = window.innerHeight - rect.bottom - gap - selectViewportGutter;
+    const desiredHeight = Math.min(280, options.length * 32 + (groups.size - Number(groups.has(undefined))) * 25 + 14);
     const above = roomBelow < desiredHeight && roomAbove > roomBelow;
     const width = Math.min(Math.max(rect.width, 140), window.innerWidth - selectViewportGutter * 2);
     typing.current = { text: "", time: 0 };
@@ -284,7 +286,7 @@ export function SelectField<Choice extends string>({ label, options, value, chan
     setPopup({
       host: dialog ?? document.body, width,
       left: rect.left,
-      ...(above ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
+      ...(above ? { bottom: window.innerHeight - rect.top + gap } : { top: rect.bottom + gap }),
       maxHeight: Math.min(280, Math.max(above ? roomAbove : roomBelow, 0)),
     });
   }
@@ -343,7 +345,8 @@ export function SelectField<Choice extends string>({ label, options, value, chan
       style={option.depth ? { paddingInlineStart: 7 + 12 * Math.min(option.depth, 5) } : undefined}
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => choose(index)}>
-      <span>{option.label}</span>{(fitOptions || option.value === value) && <Check size={14} aria-hidden="true" />}
+      {connectedHost && <i className="status-dot connected" aria-hidden="true" />}
+      <span>{option.label}</span>{(connectedHost || fitOptions || option.value === value) && <Check size={14} aria-hidden="true" />}
     </div>;
   }
   return <div className="select-field">
@@ -352,8 +355,11 @@ export function SelectField<Choice extends string>({ label, options, value, chan
       aria-activedescendant={popup && options[active] ? listId + "-" + active : undefined}
       title={options[selected]?.title} data-modal-focus={modalFocus || undefined} disabled={disabled || !options.length}
       onClick={() => popup ? setPopup(undefined) : openList(Math.max(0, selected))}
-      onKeyDown={handleKey}><span>{selectedLabel ?? options[selected]?.label ?? "请选择"}</span><ChevronDown size={14} aria-hidden="true" /></button>
-    {popup && createPortal(<div className={fitOptions ? "select-options fit-options" : "select-options"} ref={list} id={listId} role="listbox" aria-label={label}
+      onKeyDown={handleKey}>
+      {connectedHost && <i className="status-dot connected" aria-hidden="true" />}
+      <span>{selectedLabel ?? options[selected]?.label ?? "请选择"}</span><ChevronDown size={14} aria-hidden="true" />
+    </button>
+    {popup && createPortal(<div className={"select-options" + (fitOptions ? " fit-options" : "") + (connectedHost ? " host-options" : "")} ref={list} id={listId} role="listbox" aria-label={label}
       style={{ left: popup.left, width: fitOptions ? undefined : popup.width,
         maxWidth: fitOptions ? window.innerWidth - selectViewportGutter * 2 : undefined,
         top: popup.top, bottom: popup.bottom, maxHeight: popup.maxHeight }}>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Activity, ArrowDownToLine, ArrowUpToLine, Cpu, MemoryStick, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
 import { bytes, message, request } from "./data";
 import type { Host } from "./data";
@@ -86,8 +87,8 @@ function MetricChip({ label, value, detail, tone, level, open }: {
   </button>;
 }
 
-export function Telemetry({ session, expanded, compact, toggle, children }: {
-  session: string | null; expanded: boolean; compact: boolean; toggle: () => void; children: ReactNode;
+export function Telemetry({ session, expanded, compact, compactTarget, toggle, children }: {
+  session: string | null; expanded: boolean; compact: boolean; compactTarget: HTMLElement | null; toggle: () => void; children: ReactNode;
 }) {
   const [result, setResult] = useState<{ session: string; metrics?: Metrics; points: NetworkPoint[]; unsupported?: boolean; error?: string }>();
   useEffect(() => {
@@ -143,7 +144,7 @@ export function Telemetry({ session, expanded, compact, toggle, children }: {
   ] : [];
   const diskDetail = capacities.length ? ["根分区", ...capacities.map(({ label, value }) => label + " " + value)].join("\n") : undefined;
   if (!expanded && !compact) return null;
-  return <div className={"monitor-dock" + (expanded ? " expanded" : "")}>
+  const panel = <div className={"monitor-dock" + (expanded ? " expanded" : "")}>
     {compact && <div className="monitor-strip" aria-label="主机监控摘要">
       {session && !unsupported ? <>
       <MetricChip open={toggle} label="CPU 核心数" value={metrics?.cpuCores ? String(metrics.cpuCores) : "—"} tone="cores"
@@ -187,6 +188,7 @@ export function Telemetry({ session, expanded, compact, toggle, children }: {
       {children}
     </aside>}
   </div>;
+  return compact && compactTarget ? createPortal(panel, compactTarget) : panel;
 }
 
 const containerActions = [

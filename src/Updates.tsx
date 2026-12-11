@@ -6,7 +6,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { bytes, hasDesktop, message, request } from "./data";
 import { finishConfigWrites } from "./settings";
-import notes from "../RELEASE_NOTES.md?raw";
+import { Modal } from "./ui";
 
 const releases = "https://github.com/svendou/Kavro/releases/latest";
 
@@ -16,9 +16,11 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   const [ready, setReady] = useState(false);
   const [installFailed, setInstallFailed] = useState(false);
   const [pending, setPending] = useState(false);
-  const [installable, setInstallable] = useState(true);
+  const [checking, setChecking] = useState(false);
+  const [installable, setInstallable] = useState(false);
   const [installer, setInstaller] = useState<{ kind: string; url: string }>();
   const [status, setStatus] = useState("");
+  const [notice, setNotice] = useState<"latest" | "available" | "check-error" | "release-error">();
   const [progress, setProgress] = useState<{ received: number; total?: number }>();
   const busy = useRef(false);
   const resource = useRef<Update | undefined>(undefined);
@@ -43,7 +45,7 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   async function downloadAvailable() {
     if (!available || busy.current || ready) return;
     if (resourceProxy.current !== proxy) {
-      await checkForUpdate(true, true);
+      await checkForUpdate(false, true);
       return;
     }
     busy.current = true;
@@ -57,12 +59,13 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
     if (!hasDesktop || busy.current) return;
     busy.current = true;
     setPending(true);
-    if (manual) setStatus("正在检查…");
+    if (manual) setChecking(true);
     try {
       const next = await check({ timeout: 15000, proxy: proxy || undefined });
       if (next && downloaded.current && next.version === downloaded.current.version) {
         await next.close().catch(() => undefined);
         setStatus("更新已就绪");
+        if (manual) setNotice("available");
         return;
       }
       await resource.current?.close().catch(() => undefined);
@@ -74,7 +77,8 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
       setReady(false);
       setInstallFailed(false);
       if (!next) {
-        setStatus(manual ? "当前已是最新版本" : "");
+        setStatus("");
+        if (manual) setNotice("latest");
       } else {
         const supported = await request<boolean>("can_install_update");
         setInstallable(supported);
@@ -88,12 +92,15 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
           } else {
             setStatus("请在发布页选择对应安装包。");
           }
-        } else if (downloadNow || policy === "download") await download(next);
-        else setStatus("有新版本可下载");
+        } else if (downloadNow || (!manual && policy === "download")) await download(next);
+        else setStatus("");
+        if (manual) setNotice("available");
       }
     } catch (error) {
-      setStatus(manual || resource.current ? "更新检查或下载失败 · " + message(error) : "");
+      setStatus(manual || resource.current ? (manual ? "检查更新失败 · " : "更新检查或下载失败 · ") + message(error) : "");
+      if (manual) setNotice("check-error");
     } finally {
+      setChecking(false);
       busy.current = false;
       setPending(false);
       setProgress(undefined);
@@ -103,7 +110,6 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   useEffect(() => {
     if (!hasDesktop) return;
     void getVersion().then(setVersion).catch(() => undefined);
-    void request<boolean>("can_install_update").then(setInstallable).catch(() => setInstallable(false));
     if (!automatic || policy === "off") return;
     const first = setTimeout(() => void checkForUpdate(false), 3000);
     const repeat = setInterval(() => void checkForUpdate(false), 4 * 60 * 60 * 1000);
@@ -130,16 +136,25 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
       setPending(false);
     }
   }
-  async function openRelease(url = releases) {
-    try { await openUrl(url); } catch (error) { setStatus(message(error)); }
+  function showAvailable() {
+    if (available) setNotice("available");
   }
-  return { version, available, ready, pending, status, progress, installable, installFailed, installer, checkForUpdate, downloadAvailable, install, openRelease };
+  function closeNotice() { setNotice(undefined); }
+  async function openRelease(url = releases) {
+    try {
+      await openUrl(url);
+    } catch (error) {
+      setStatus("无法打开链接 · " + message(error));
+      setNotice((current) => current ?? "release-error");
+    }
+  }
+  return { version, available, ready, pending, checking, status, progress, installable, installFailed, installer, checkForUpdate, downloadAvailable, install, openRelease, notice, showAvailable, closeNotice };
 }
 
 export type UpdateState = ReturnType<typeof useUpdates>;
 const versionLabel = (value: string) => value ? "v" + value.replace(/^v/i, "") : "";
 
-export function UpdateStatus({ updates, connected }: { updates: UpdateState; connected: boolean }) {
+function UpdateStatus({ updates, connected }: { updates: UpdateState; connected: boolean }) {
   const progress = updates.progress;
   const percent = progress?.total ? Math.min(100, Math.floor(progress.received * 100 / progress.total)) : undefined;
   return <>
@@ -153,33 +168,50 @@ export function UpdateStatus({ updates, connected }: { updates: UpdateState; con
   </>;
 }
 
-export function UpdateButtons({ updates, releaseLink }: { updates: UpdateState; releaseLink?: boolean }) {
-  return <>
-    {(releaseLink || (updates.available && !updates.installable && !updates.installer) || updates.installFailed) &&
-      <button type="button" className="pill" disabled={!hasDesktop} onClick={() => void updates.openRelease()}>发布页</button>}
-    {updates.installer && <button type="button" className="pill primary" onClick={() => void updates.openRelease(updates.installer?.url)}>下载 {updates.installer.kind}</button>}
-    <button type="button" className="pill" disabled={!hasDesktop || updates.pending} onClick={() => void updates.checkForUpdate()}>检查更新</button>
-    {updates.available && updates.installable && !updates.installFailed && !updates.ready && !updates.progress && <button type="button" className="pill primary"
-      disabled={updates.pending} onClick={() => void updates.downloadAvailable()}>下载更新</button>}
-    {updates.ready && <button type="button" className="pill primary" disabled={updates.pending} onClick={() => void updates.install()}>重启更新</button>}
-  </>;
+export function AboutUpdateActions({ updates }: { updates: UpdateState }) {
+  return <div className="about-update-actions">
+    <button type="button" className="pill" disabled={!hasDesktop} onClick={() => void updates.openRelease()}>发布页</button>
+    <button type="button" className="pill" disabled={!hasDesktop || updates.pending}
+      onClick={() => void updates.checkForUpdate()}>{updates.checking ? "正在检查…" : "检查更新"}</button>
+  </div>;
 }
 
-export function Updates({ updates, connected }: { updates: UpdateState; connected: boolean }) {
-  const [showCurrent, setShowCurrent] = useState(false);
-  const displayed = updates.available && !showCurrent ? updates.available.body ?? "" : notes;
-  const entries = displayed.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-  return <div className="settings-update">
-    <div className="update-versions"><strong>当前版本 {versionLabel(updates.version)}</strong>
-      {updates.available && <strong>可用版本 {versionLabel(updates.available.version)}</strong>}
+export function CurrentVersion({ version }: { version: string }) {
+  return <div className="update-versions"><strong>当前版本 {versionLabel(version)}</strong></div>;
+}
+
+export function UpdateNotice({ updates, connected }: { updates: UpdateState; connected: boolean }) {
+  const { available, notice, pending, ready, installer, installable, installFailed } = updates;
+  if (!notice) return null;
+  const next = notice === "available" ? available : undefined;
+  if (notice === "available" && !next) return null;
+  const entries = next?.body?.split(/\r?\n/).map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#")) ?? [];
+  const dismiss = updates.closeNotice;
+  let action = { label: "确定", run: dismiss };
+  if (next) {
+    if (ready) action = { label: "重启更新", run: () => void updates.install() };
+    else if (installable && !installFailed) action = { label: "更新", run: () => void updates.downloadAvailable() };
+    else if (installer) action = { label: "下载 " + installer.kind, run: () => void updates.openRelease(installer.url) };
+    else action = { label: "发布页", run: () => void updates.openRelease() };
+  }
+
+  return <Modal title={next ? "发现新版本" : notice === "release-error" ? "无法打开发布页" : "检查更新"} dismiss={dismiss}>
+    <div className="dialog-content update-notice">
+      {notice === "latest" && <p>当前已是最新版本 {versionLabel(updates.version)}。</p>}
+      {next && <p><strong>{versionLabel(updates.version)} → {versionLabel(next.version)}</strong></p>}
+      {notice !== "latest" && <UpdateStatus updates={updates} connected={connected} />}
+      {next && (entries.length ? <ul className="current-notes" aria-label="新版改动" tabIndex={0}>
+        {entries.map((line, index) => <li key={index}>{line.replace(/^[-*]\s+/, "").replaceAll(String.fromCharCode(96), "")}</li>)}
+      </ul> : <p className="muted">发布页提供新版改动。</p>)}
     </div>
-    <UpdateStatus updates={updates} connected={connected} />
-    <div className="sync-method"><UpdateButtons updates={updates} releaseLink /></div>
-    {updates.available && <div className="update-notes-tabs">
-      <button type="button" className={!showCurrent ? "pill selected" : "pill"} aria-pressed={!showCurrent} onClick={() => setShowCurrent(false)}>新版改动</button>
-      <button type="button" className={showCurrent ? "pill selected" : "pill"} aria-pressed={showCurrent} onClick={() => setShowCurrent(true)}>当前版本改动</button>
-    </div>}
-    {entries.length ? <ul className="current-notes">{entries.map((line, index) =>
-      <li key={index}>{line.replace(/^[-*]\s+/, "").replaceAll("`", "")}</li>)}</ul> : <p className="muted">发布说明可在发布页查看。</p>}
-  </div>;
+    <footer className="dialog-actions">
+      <span className="spacer" />
+      {(next && installer || notice === "check-error") && <button type="button" className="pill" disabled={pending}
+        onClick={() => void updates.openRelease()}>发布页</button>}
+      {next && <button type="button" className="pill" onClick={dismiss} data-modal-focus>{pending ? "关闭" : "取消"}</button>}
+      <button type="button" className="pill primary" disabled={Boolean(next && pending)} onClick={action.run}
+        data-modal-focus={!next || undefined}>{action.label}</button>
+    </footer>
+  </Modal>;
 }

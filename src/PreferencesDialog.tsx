@@ -6,7 +6,7 @@ import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, 
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField } from "./ui";
 import { GitHubSync } from "./GitHubSync";
-import { Updates } from "./Updates";
+import { AboutUpdateActions, CurrentVersion } from "./Updates";
 import type { UpdateState } from "./Updates";
 import type { AutomaticSync } from "./automaticSync";
 import { message, request } from "./data";
@@ -49,10 +49,10 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, updates, connected, initialPage = "theme" }: {
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, updates, initialPage = "theme" }: {
   value: Preferences; dark: boolean; update: (next: Preferences) => void; close: () => void;
   windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; initialPage?: SettingsPage;
-  updates: UpdateState; connected: boolean;
+  updates: UpdateState;
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const viewport = useRef<HTMLDivElement>(null);
@@ -341,7 +341,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         {page === "network" && <NetworkSettings value={value.networkProxy}
           save={(networkProxy) => update({ ...value, networkProxy })} />}
         {page === "sync" && <GitHubSync proxy={value.networkProxy} openImport={openImport} automaticSync={automaticSync} />}
-        {page === "about" && <Updates updates={updates} connected={connected} />}
+        {page === "about" && <CurrentVersion version={updates.version} />}
         {page === "config" && <>
           <SettingSection title="软件更新">
             <div className="settings-field">
@@ -373,9 +373,12 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
           </SettingSection>
         </>}
         </div>
-        <footer className="settings-footer">
+        {page === "about" && <footer className="settings-footer about-actions">
+          <AboutUpdateActions updates={updates} />
+        </footer>}
+        {page !== "about" && <footer className="settings-footer">
           <button type="button" className="pill" onClick={close}>完成</button>
-        </footer>
+        </footer>}
       </section>
     </div>
   </Modal>;
