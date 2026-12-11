@@ -12,7 +12,7 @@ import { ActionMenu, Modal } from "./ui";
 import { normalizeScript } from "./scriptType";
 import { createPasteEcho } from "./terminalPasteEcho";
 import type { ScriptType } from "./scriptType";
-import { isMac, terminalBoldWeight, terminalFonts, terminalFontWeight, terminalLineHeight, terminalTheme } from "./preferences";
+import { isMac, terminalBaseColor, terminalBoldWeight, terminalFonts, terminalFontWeight, terminalLineHeight, terminalTheme } from "./preferences";
 import type { Preferences } from "./preferences";
 import { createXtermEngine, enableXtermGpu, onXtermUserInput } from "./terminalEngine";
 import type { TerminalSearch } from "./terminalEngine";
@@ -43,6 +43,11 @@ function playBell() {
   } catch { /* Audio availability depends on the host WebView. */ }
 }
 
+function terminalRenderTheme(palette: Preferences["terminalPalette"], reduceTransparency: boolean) {
+  const base = terminalBaseColor(palette);
+  return { ...terminalTheme(palette), background: reduceTransparency ? base : base + "33" };
+}
+
 const recentCommands = new Map<string, string[]>();
 const repeatableCommands = /^(?:pwd|ls(?: -[a-zA-Z]+)?|df(?: -h)?|free(?: -h)?|git (?:status|log --oneline)|docker (?:ps(?: -a)?|images))$/;
 const commonCommands = ["ls -la", "pwd", "df -h", "du -sh ", "free -h", "docker ps", "docker logs ", "git status", "git pull", "systemctl status ", "journalctl -u "];
@@ -67,6 +72,7 @@ type CursorOverlay = { text: string; left: number; top: number; rowHeight: numbe
 
 type Props = {
   pane: Pane;
+  connectionName: string;
   visible: boolean;
   autoFocus: boolean;
   preferences: Preferences;
@@ -89,7 +95,7 @@ type Props = {
   tool?: TerminalTool;
 };
 
-export function TerminalPane({ pane, visible, autoFocus, preferences, dark, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
+export function TerminalPane({ pane, connectionName, visible, autoFocus, preferences, dark, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef(autoFocus);
   focusOnOpen.current = autoFocus;
@@ -183,9 +189,19 @@ export function TerminalPane({ pane, visible, autoFocus, preferences, dark, zoom
   }, [tool]);
   useEffect(() => { if (find) { findInput.current?.focus(); search(query); } }, [find]);
   const [status, setStatus] = useState(pane.local ? "正在启动本地终端…" : "正在准备 SSH 终端…");
+  const [shellReady, setShellReady] = useState(false);
   const [waitingForOutput, setWaitingForOutput] = useState(false);
+  const hasSshConnectCard = hasDesktop && !pane.local && !pane.container;
+  const connecting = hasSshConnectCard && !shellReady && !closed;
+  const leaving = hasSshConnectCard && shellReady && !status && !closed;
   useEffect(() => {
-    if (term.current) term.current.options.theme = terminalTheme(preferences.terminalPalette);
+    const transparency = matchMedia("(prefers-reduced-transparency: reduce)");
+    const applyTheme = () => {
+      if (term.current) term.current.options.theme = terminalRenderTheme(preferences.terminalPalette, transparency.matches);
+    };
+    applyTheme();
+    transparency.addEventListener("change", applyTheme);
+    return () => transparency.removeEventListener("change", applyTheme);
   }, [preferences.terminalPalette]);
   useEffect(() => {
     const terminal = term.current;
@@ -262,7 +278,7 @@ export function TerminalPane({ pane, visible, autoFocus, preferences, dark, zoom
       letterSpacing: 0,
       lineHeight: terminalLineHeight,
       scrollback: options.terminal.scrollback,
-      theme: terminalTheme(options.terminalPalette),
+      theme: terminalRenderTheme(options.terminalPalette, matchMedia("(prefers-reduced-transparency: reduce)").matches),
     }, (uri) => void openUrl(uri).catch((error) => notify(message(error))));
     const pasteEcho = createPasteEcho((bytes) => { if (mounted) terminal.write(bytes); });
     term.current = terminal;
@@ -953,6 +969,7 @@ export function TerminalPane({ pane, visible, autoFocus, preferences, dark, zoom
             startupPhase = undefined;
             receivedOutput = false;
             receivedPrompt = false;
+            setShellReady(false);
             setStatus("正在连接 SSH 主机…");
             response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
             if (response.type === "connected") {
@@ -997,6 +1014,7 @@ export function TerminalPane({ pane, visible, autoFocus, preferences, dark, zoom
         sendResize(terminal.cols, terminal.rows);
         setStatus("");
         if (!ended) {
+          setShellReady(true);
           if (!pane.local && !receivedOutput) {
             outputHintTimer = setTimeout(() => setWaitingForOutput(true), 180);
           }
@@ -1190,7 +1208,14 @@ export function TerminalPane({ pane, visible, autoFocus, preferences, dark, zoom
           }} />
       </Suspense>}
       {!status && waitingForOutput && <span className="terminal-startup-hint" role="status">Shell 已启动，等待远端输出…</span>}
-      {(status || (closed && reconnect)) && <div className="terminal-status" role="status">
+      {(connecting || leaving) && <div className="ssh-connect-card" data-leaving={leaving || undefined}
+        role={connecting ? "status" : undefined} aria-hidden={leaving || undefined}>
+        <span className="ssh-connect-mark" aria-hidden="true"><TerminalSquare size={19} /></span>
+        <strong className="ssh-connect-host" title={connectionName}>{connectionName}</strong>
+        <span className="ssh-connect-stage">{leaving ? "连接成功" : status}</span>
+        <div className="ssh-connect-track" aria-hidden="true" />
+      </div>}
+      {!connecting && (status || (closed && reconnect)) && <div className="terminal-status" role="status">
         {status.startsWith("正在") ? <LoaderCircle className="spin" size={17} /> : <TerminalSquare size={17} />}
         <span>{retrying ? "将在 " + retryIn + " 秒后进行第 " + (retry + 1) + "/5 次重连" : status || "SSH 会话已断开"}</span>
         {retrying && <button type="button" className="pill" onClick={() => setCancelledRetry(true)}>取消重试</button>}

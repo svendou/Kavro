@@ -49,10 +49,10 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, updates, connected, initialPage = "theme" }: {
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, updates, initialPage = "theme" }: {
   value: Preferences; dark: boolean; update: (next: Preferences) => void; close: () => void;
   windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; initialPage?: SettingsPage;
-  updates: UpdateState; connected: boolean;
+  updates: UpdateState;
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const settingsTabs = useRef<HTMLElement>(null);
@@ -350,7 +350,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         {page === "network" && <NetworkSettings value={value.networkProxy}
           save={(networkProxy) => update({ ...value, networkProxy })} />}
         {page === "sync" && <GitHubSync proxy={value.networkProxy} openImport={openImport} automaticSync={automaticSync} />}
-        {page === "about" && <AboutKavro updates={updates} connected={connected} />}
+        {page === "about" && <AboutKavro updates={updates} />}
         {page === "config" && <>
           <SettingSection title="软件更新">
             <div className="settings-field">

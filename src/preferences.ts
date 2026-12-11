@@ -178,6 +178,10 @@ export const palettes = {
 export const terminalLineHeight = 1.4;
 export const terminalBoldWeight = 600;
 
+export function terminalBaseColor(name: keyof typeof palettes) {
+  return palettes[name].terminal.background.slice(0, 7);
+}
+
 export function terminalTheme(name: keyof typeof palettes): ITheme {
   const palette = palettes[name];
   const colors: ITheme = palette.terminal;

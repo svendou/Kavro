@@ -35,7 +35,7 @@ import { quoteCommandArgument } from "./commandParameters";
 import { SshImport } from "./SshImport";
 import { AssetsOverview, useAssetLatency } from "./AssetsOverview";
 import { PreferencesDialog } from "./PreferencesDialog";
-import { activeTerminalPalette, availableTerminalShortcut, clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalShortcut } from "./preferences";
+import { activeTerminalPalette, terminalBaseColor, availableTerminalShortcut, clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalShortcut } from "./preferences";
 import type { Preferences } from "./preferences";
 import { UpdateNotice, useUpdates } from "./Updates";
 import { commitConfig, initConfig, updateConfig } from "./settings";
@@ -1298,15 +1298,15 @@ function App() {
     ];
   }
 
-  const inspectorTabs = <>
+  const inspectorTabs = <div className="inspector-tabs glass-control" role="group" aria-label="右侧工具">
     <button type="button" className={inspector === "containers" ? "selected" : ""} aria-pressed={inspector === "containers"}
       onClick={() => setInspector("containers")}><DockerIcon size={14} />容器</button>
     <button type="button" className={inspector === "commands" ? "selected" : ""} aria-pressed={inspector === "commands"}
       onClick={() => setInspector("commands")}><Zap size={14} />收藏指令</button>
-    <button type="button" className={"inspector-script-tab" + (inspector === "scripts" ? " selected" : "")}
+    <button type="button" className={inspector === "scripts" ? "selected" : ""}
       aria-label="收藏脚本" title="收藏脚本" aria-pressed={inspector === "scripts"}
       onClick={() => setInspector("scripts")}><ScriptIcon />脚本</button>
-  </>;
+  </div>;
 
   const tabList = useRef<HTMLDivElement>(null);
   const [terminalSpace, setTerminalSpace] = useState<HTMLDivElement | null>(null);
@@ -1453,7 +1453,7 @@ function App() {
           onClick={() => setSettingsOpen("theme")}><Settings size={17} /></IconButton>
       </div>
       <div className="app-actions">
-        {updates.available && <button type="button" className="pill update-badge" onClick={() => { updates.showAvailable(); setSettingsOpen("about"); }}>{updates.ready ? "重启更新" : "更新"} <span className="mono">v{updates.available.version.replace(/^v/i, "")}</span></button>}
+        {updates.available && <button type="button" className="pill update-badge" onClick={updates.showAvailable}>{updates.ready ? "重启更新" : "更新"} <span className="mono">v{updates.available.version.replace(/^v/i, "")}</span></button>}
         {customTitleBar && desktopWindow && <div className="window-buttons">
           <IconButton label="最小化" onClick={() => windowAction(() => desktopWindow.minimize())}><Minus size={15} /></IconButton>
           <IconButton label="最大化或还原" onClick={() => windowAction(() => desktopWindow.toggleMaximize())}><Maximize2 size={13} /></IconButton>
@@ -1477,9 +1477,10 @@ function App() {
         <main className="workbench">
           <div ref={setTerminalSpace} className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
             inert={dock === "full"} aria-hidden={dock === "full"}>
-            <section className="island terminal-island" aria-label="终端工作区" data-terminal={page === "terminal" && Boolean(tab)}
+            <section className="island terminal-island" aria-label="终端工作区" data-terminal={page === "terminal" && Boolean(tab)} data-terminal-palette={terminalPalette}
               style={{
                 "--terminal-bg": palettes[terminalPalette].terminal.background,
+                "--terminal-base": terminalBaseColor(terminalPalette),
                 "--terminal-fg": palettes[terminalPalette].terminal.foreground,
                 "--terminal-accent": palettes[terminalPalette].terminal.cursor,
                 "--terminal-toolbar-fg": terminalPalette === "solarizedLight"
@@ -1528,7 +1529,7 @@ function App() {
                     {pane.waitingForSource ? <div className="terminal-pane"><p className="terminal-status" role="status">
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
                     </p></div> : <TerminalPane pane={pane} visible={page === "terminal" && dock !== "full" && entry.id === active}
-                      autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} preferences={terminalPreferences} dark={dark} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
+                      autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} connectionName={entry.name} preferences={terminalPreferences} dark={dark} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined} onScriptPick={openScript}
                       registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
@@ -1582,7 +1583,7 @@ function App() {
     <footer className="workspace-status">
       <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
         disabled={!hasDesktop} onClick={toggleFiles}>
-        <Files size={14} />Xftp 文件传输<ChevronUp size={12} />
+        <Files size={14} />文件传输<ChevronUp size={12} />
       </button>
       <div className="workspace-monitor-actions">
         <div className="status-monitor" ref={setStatusMonitor} />
@@ -1664,8 +1665,8 @@ function App() {
     </Modal>}
     {settingsOpen && <PreferencesDialog key={settingsOpen} initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
       windowSizing={windowSizing} automaticSync={automaticSync} dark={dark} close={() => setSettingsOpen(false)}
-      updates={updates} connected={Object.values(online).some(Boolean)} />}
-    {!settingsOpen && <UpdateNotice updates={updates} />}
+      updates={updates} />}
+    <UpdateNotice updates={updates} connected={Object.values(online).some(Boolean)} />
     {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
       close={() => setImportOpen(undefined)} save={(rows) => {
         const createdAt = new Date().toISOString();

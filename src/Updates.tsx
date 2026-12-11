@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -6,6 +6,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { bytes, hasDesktop, message, request } from "./data";
 import { finishConfigWrites } from "./settings";
+import { Modal } from "./ui";
 import notes from "../RELEASE_NOTES.md?raw";
 
 const releases = "https://github.com/svendou/Kavro/releases/latest";
@@ -20,10 +21,11 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
   const [installable, setInstallable] = useState(false);
   const [installer, setInstaller] = useState<{ kind: string; url: string }>();
   const [status, setStatus] = useState("");
-  const [notice, setNotice] = useState<"latest" | "available" | "check-error" | "release-error">();
+  const [notice, setNotice] = useState<"latest" | "available" | "automatic-available" | "check-error" | "release-error">();
   const [progress, setProgress] = useState<{ received: number; total?: number }>();
   const busy = useRef(false);
   const resource = useRef<Update | undefined>(undefined);
+  const announcedVersion = useRef<string | undefined>(undefined);
   const resourceProxy = useRef(proxy);
   const downloaded = useRef<Update | undefined>(undefined);
 
@@ -92,9 +94,12 @@ export function useUpdates(automatic: boolean, policy: "download" | "notify" | "
           } else {
             setStatus("请在发布页选择对应安装包。");
           }
-        } else if (downloadNow || (!manual && policy === "download")) await download(next);
-        else setStatus("");
-        if (manual) setNotice("available");
+        } else setStatus("");
+        if (manual || (!downloadNow && announcedVersion.current !== next.version)) {
+          announcedVersion.current = next.version;
+          setNotice(manual ? "available" : "automatic-available");
+        }
+        if (supported && (downloadNow || (!manual && policy === "download"))) await download(next);
       }
     } catch (error) {
       setStatus(manual || resource.current ? (manual ? "检查更新失败 · " : "更新检查或下载失败 · ") + message(error) : "");
@@ -176,7 +181,7 @@ function ReleaseNotes({ body }: { body: string }) {
   </ul>;
 }
 
-export function AboutKavro({ updates, connected }: { updates: UpdateState; connected: boolean }) {
+export function AboutKavro({ updates }: { updates: UpdateState }) {
   const [platform, setPlatform] = useState("");
   const next = updates.available;
   const version = versionLabel(updates.version);
@@ -187,10 +192,6 @@ export function AboutKavro({ updates, connected }: { updates: UpdateState; conne
       setPlatform(system + " " + (arch === "x86_64" ? "x64" : arch === "aarch64" ? "ARM64" : arch));
     }).catch(() => undefined);
   }, []);
-  const updateAction = updates.ready ? { text: "重启更新", run: updates.install }
-    : updates.installable && !updates.installFailed ? { text: "更新", run: updates.downloadAvailable }
-      : { text: updates.installer ? "下载 " + updates.installer.kind : "完整发布页 ↗", run: () => updates.openRelease(updates.installer?.url) };
-
   return <div className="about-kavro">
     <section className="about-hero">
       <img src="/kavro.png" alt="" width={52} height={52} />
@@ -199,24 +200,13 @@ export function AboutKavro({ updates, connected }: { updates: UpdateState; conne
         {platform && <span className="muted mono">{platform}</span>}
       </div>
       <div className="about-check">
-        <button type="button" className={"pill primary" + (updates.notice === "latest" && !updates.checking ? " about-latest" : "")}
-          aria-label="检查更新" disabled={!hasDesktop || updates.pending} onClick={() => void updates.checkForUpdate()}>
-          <span aria-live="polite">{updates.checking ? "正在检查…" : updates.notice === "latest" ? "✓ 已是最新版本" : "检查更新"}</span>
+        <button type="button" className="pill primary" aria-label="检查更新"
+          disabled={!hasDesktop || updates.pending} onClick={() => void updates.checkForUpdate()}>
+          {updates.checking ? "正在检查…" : "检查更新"}
         </button>
       </div>
     </section>
-    {updates.notice && updates.notice !== "latest" && <section className="about-note-card" aria-label="更新状态">
-      {updates.notice === "available" && next && <h3>发现新版本 <span className="mono">{versionLabel(next.version)}</span></h3>}
-      <UpdateStatus updates={updates} connected={connected} />
-      {updates.notice === "available" && next && <>
-        {next.body && <ReleaseNotes body={next.body} />}
-        <div className="about-actions">
-          <button type="button" className="pill" onClick={updates.closeNotice}>{updates.pending ? "收起" : "稍后"}</button>
-          <button type="button" className="pill primary" disabled={updates.pending} onClick={() => void updateAction.run()}>{updateAction.text}</button>
-        </div>
-      </>}
-    </section>}
-    {updates.notice !== "available" && next && <button type="button" className="pill about-available" onClick={updates.showAvailable}>
+    {next && <button type="button" className="pill about-available" onClick={updates.showAvailable}>
       {updates.ready ? "更新已就绪" : "有新版本"} <span className="mono">{versionLabel(next.version)}</span>
     </button>}
     <section className="about-note-card" aria-label="当前版本更新日志">
@@ -231,9 +221,37 @@ export function AboutKavro({ updates, connected }: { updates: UpdateState; conne
   </div>;
 }
 
-export function UpdateNotice({ updates }: { updates: UpdateState }) {
-  if (updates.notice !== "check-error" && updates.notice !== "release-error") return null;
-  return <div className="toast" role="status">{updates.status}
-    <button type="button" className="text-action" onClick={updates.closeNotice}>关闭</button>
-  </div>;
+export function UpdateNotice({ updates, connected }: { updates: UpdateState; connected: boolean }) {
+  const titleId = useId();
+  const notice = updates.notice;
+  if (!notice) return null;
+  const passive = notice === "automatic-available";
+  const available = notice === "available" || passive;
+  const next = available ? updates.available : undefined;
+  if (available && !next) return null;
+  const latest = notice === "latest";
+  const title = next ? "发现新版本 " + versionLabel(next.version)
+    : latest ? "当前已是最新版本" : notice === "check-error" ? "检查更新失败" : "无法打开发布页";
+  const action = updates.ready ? { text: "重启更新", run: updates.install }
+    : updates.installable && !updates.installFailed ? { text: "更新", run: updates.downloadAvailable }
+      : { text: updates.installer ? "下载 " + updates.installer.kind : "完整发布页", run: () => updates.openRelease(updates.installer?.url) };
+  const content = <>
+    <div className="dialog-content update-details">
+      {latest ? <p>当前版本 <span className="mono">{versionLabel(updates.version)}</span></p>
+        : <UpdateStatus updates={updates} connected={Boolean(next) && connected} />}
+      {next?.body && <ReleaseNotes body={next.body} />}
+    </div>
+    <footer className="dialog-actions">
+      <button type="button" className={next ? "pill" : "pill primary"} data-modal-focus onClick={updates.closeNotice}>
+        {next ? updates.pending ? "收起" : "稍后" : "确定"}
+      </button>
+      {next && <button type="button" className="pill primary" disabled={updates.pending}
+        onClick={() => void action.run()}>{action.text}</button>}
+    </footer>
+  </>;
+  if (passive) return <section className="modal medium update-announcement" role="dialog" aria-labelledby={titleId}>
+    <header className="panel-header"><h2 id={titleId} role="status">{title}</h2></header>
+    {content}
+  </section>;
+  return <Modal title={title} size="medium" dismiss={updates.closeNotice}>{content}</Modal>;
 }
