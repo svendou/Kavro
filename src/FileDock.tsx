@@ -671,10 +671,10 @@ function TransferStatus({ batch, showProgress }: { batch: TransferBatch; showPro
   </>;
 }
 
-export function FileDock({ mode, setMode, session, serverId, serverName, cwd, options, refreshFiles, dark, transferStatusHost, onTransferActivity }: {
+export function FileDock({ mode, setMode, session, serverId, serverName, cwd, options, refreshFiles, dark, onTransferActivity }: {
   mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; serverId?: string; serverName?: string; cwd?: string;
   onTransferActivity: (serverId: string, active: boolean) => void;
-  options: Preferences["sftp"]; refreshFiles: number; dark: boolean; transferStatusHost: HTMLElement | null;
+  options: Preferences["sftp"]; refreshFiles: number; dark: boolean;
 }) {
   const [follow, setFollow] = useState(options.follow);
   useEffect(() => setFollow(options.follow), [options.follow]);
@@ -1005,9 +1005,9 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
     if (task.token) void request("cancel_transfer", { token: task.token }).catch(() => undefined);
   }
   const backgroundCount = batches.size - Number(Boolean(currentBatch));
-  const visibleBatches = [...batches].filter(([key]) => allServers || key === transferKey || mode === "collapsed");
+  const visibleBatches = [...batches].filter(([key]) => allServers || key === transferKey);
   const single = visibleBatches.length === 1 ? visibleBatches[0] : undefined;
-  const visibleOutcomes = [...outcomes].filter(([key]) => allServers || key === transferKey || mode === "collapsed");
+  const visibleOutcomes = [...outcomes].filter(([key]) => allServers || key === transferKey);
   const transferOutcome = visibleOutcomes.at(-1)?.[1];
   const recent = fileFeedback && (!transferOutcome || fileFeedback.at >= transferOutcome.at) ? fileFeedback : transferOutcome;
   const total = visibleBatches.reduce((sum, [, batch]) => sum + (batch.total ?? 0), 0);
@@ -1017,7 +1017,7 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
   const localLocked = remoteLocked || !local.data || local.pending || local.data.path === "此电脑";
   clipboardTarget.current = mode !== "collapsed" && !remoteLocked && session && remote.data
     ? { session, remoteDir: remote.data.path } : undefined;
-  const queue = <div className={"file-queue" + (mode === "collapsed" ? " file-queue-background" : "")}>
+  const queue = <div className="file-queue">
     <button type="button" className="text-action" aria-expanded={queueOpen} aria-controls={queueOpen ? "sftp-transfer-details" : undefined}
       onClick={() => setQueueOpen(!queueOpen)}><ChevronRight size={14} />传输队列{batches.size > 0 && " · " + batches.size}</button>
     <div className="file-queue-summary">
@@ -1033,10 +1033,10 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
         max={Math.max(1, total, transferred)} value={total > 0 ? transferred : undefined} />}
     </div>
     {queueOpen && <div id="sftp-transfer-details" className="file-queue-details">
-      {mode !== "collapsed" && <div className="file-queue-scope">
+      <div className="file-queue-scope">
         <button className="pill" type="button" aria-pressed={!allServers} onClick={() => setAllServers(false)}>当前服务器</button>
         <button className="pill" type="button" aria-pressed={allServers} onClick={() => setAllServers(true)}>全部服务器 ({batches.size})</button>
-      </div>}
+      </div>
       {visibleBatches.map(([key, batch]) => <details key={key} className="file-queue-task" open={visibleBatches.length === 1 || undefined}>
         <summary>{batch.server} · {batch.name}</summary>
         <div className="file-queue-summary">
@@ -1053,7 +1053,6 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
     </div>}
   </div>;
   return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
-    {mode === "collapsed" && transferStatusHost && (batches.size > 0 || outcomes.size > 0) && createPortal(queue, transferStatusHost)}
     {mode !== "collapsed" && <>
       <div className={"file-sides " + options.layout}>
         {options.layout !== "remote" && <FileBrowser remote={false} session={session} enabled dir={local} busy={localLocked} operationBusy={operationBusy}

@@ -436,7 +436,6 @@ function App() {
   const [remoteDock, setRemoteDock] = useState<DockMode>("collapsed");
   const [localDock, setLocalDock] = useState<DockMode>("collapsed");
   const [refreshFiles, setRefreshFiles] = useState(0);
-  const [transferStatusHost, setTransferStatusHost] = useState<HTMLDivElement | null>(null);
   const [transferring, setTransferring] = useState<ReadonlySet<string>>(new Set());
   const onTransferActivity = useCallback((serverId: string, active: boolean) => {
     setTransferring((current) => {
@@ -585,9 +584,16 @@ function App() {
   const monitorSession = page === "docker" ? dockerSession : terminalMonitorSession ?? null;
   const fileSession = page === "docker" ? dockerSession : session;
   const fileTab = page === "docker" ? dockerHost : tab;
-  const monitorSummaryAvailable = !home && Boolean(monitorSession);
   const monitorInStatusBar = page === "docker" || dock !== "collapsed";
-  const monitorSummaryVisible = monitorSummaryAvailable && (monitorInStatusBar || (!layout.showMetrics && layout.showMonitorSummary));
+  const monitorSummaryVisible = !home && Boolean(monitorSession)
+    && (page === "docker" || (layout.showMonitorSummary && (monitorInStatusBar || !layout.showMetrics)));
+  const monitorControl = <span className="monitor-control">
+    <IconButton label={layout.showMetrics ? "收起主机监控" : "主机监控摘要"} disabled={!monitorSession}
+      active={Boolean(monitorSession) && (layout.showMetrics || monitorSummaryVisible)}
+      onClick={() => setLayout((current) => current.showMetrics
+        ? { ...current, showMetrics: false }
+        : { ...current, showMonitorSummary: !current.showMonitorSummary })}><Activity size={16} /></IconButton>
+  </span>;
   const selectedSessionTab = page === "docker" ? dockerHost?.id : home ? undefined : active;
   useEffect(() => {
     if (desktopWindow) void desktopWindow.setTitle(tab ? tab.name + " — Kavro" : "Kavro").catch(() => undefined);
@@ -1476,6 +1482,8 @@ function App() {
                 "--terminal-bg": palettes[terminalPalette].terminal.background,
                 "--terminal-fg": palettes[terminalPalette].terminal.foreground,
                 "--terminal-accent": palettes[terminalPalette].terminal.cursor,
+                "--terminal-toolbar-fg": terminalPalette === "solarizedLight"
+                  ? palettes.solarizedLight.terminal.cursor : palettes[terminalPalette].terminal.foreground,
               } as CSSProperties}>
               <AssetsOverview shown={home} hosts={hosts} folders={folders} connected={connected} connect={pickHost} actions={hostActions}
                 latency={assetLatency} searchRef={assetSearch} add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder} moveHost={moveHost}
@@ -1504,12 +1512,7 @@ function App() {
                     onClick={() => editTerminalText()}><TextEditorIcon /></IconButton>
                   <IconButton label="左右分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("row")}><SplitSquareHorizontal size={16} /></IconButton>
                   <IconButton label="上下分屏" disabled={!tab || Boolean(tab.host && !session)} onClick={() => split("column")}><SplitSquareVertical size={16} /></IconButton>
-                  {monitorSession && !monitorInStatusBar && <span className="monitor-control">
-                    {monitorSummaryAvailable && !layout.showMetrics
-                      ? <IconButton label={monitorSummaryVisible ? "隐藏监控摘要" : "显示监控摘要"} active={monitorSummaryVisible}
-                          onClick={() => setLayout((current) => ({ ...current, showMonitorSummary: !current.showMonitorSummary }))}><Activity size={16} /></IconButton>
-                      : <IconButton label="主机监控" active={layout.showMetrics} onClick={toggleMetrics}><Activity size={16} /></IconButton>}
-                  </span>}
+                  {dock !== "full" && monitorControl}
                 </div>
               </div>
               <div className={page === "terminal" ? "terminals" : "terminals terminal-suspended"}
@@ -1560,7 +1563,7 @@ function App() {
             }} />}
           <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={fileSession} serverId={fileTab?.host?.id}
             serverName={fileTab?.host?.name ?? fileTab?.name} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} onTransferActivity={onTransferActivity}
-            transferStatusHost={transferStatusHost} cwd={fileSession ? paths[fileSession] : undefined} /></div>
+            cwd={fileSession ? paths[fileSession] : undefined} /></div>
         </main>
       </div>
       {!home && <Telemetry session={monitorSession} expanded={layout.showMetrics} compact={monitorSummaryVisible}
@@ -1577,14 +1580,14 @@ function App() {
       </Telemetry>}
     </div>
     <footer className="workspace-status">
-      <div className="workspace-file-actions">
-        <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
-          disabled={!hasDesktop} onClick={toggleFiles}>
-          <Files size={14} />Xftp 文件传输<ChevronUp size={12} />
-        </button>
-        <div className="workspace-transfer" ref={setTransferStatusHost} />
+      <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
+        disabled={!hasDesktop} onClick={toggleFiles}>
+        <Files size={14} />Xftp 文件传输<ChevronUp size={12} />
+      </button>
+      <div className="workspace-monitor-actions">
+        <div className="status-monitor" ref={setStatusMonitor} />
+        {page === "terminal" && tab && dock === "full" && monitorControl}
       </div>
-      <div className="status-monitor" ref={setStatusMonitor} />
     </footer>
     {paletteOpen && <CommandPalette hosts={hosts} dismiss={() => setPaletteOpen(false)} connect={pickHost}
       openCommand={(command) => setPaletteCommand({ command, session })} />}
