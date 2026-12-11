@@ -3,7 +3,7 @@ import type { Host } from "./data";
 
 export type DockerItem = {
   ID: string; Names?: string; Image?: string; Ports?: string; State?: string;
-  Status?: string; Repository?: string; Tag?: string; Size?: string;
+  Status?: string; Repository?: string; Tag?: string; Size?: string; CreatedAt?: string; Used?: boolean;
 };
 type ListKind = "containers" | "images";
 type DockerList = {

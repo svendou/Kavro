@@ -370,11 +370,41 @@ export function SelectField<Choice extends string>({ label, options, value, chan
   </div>;
 }
 
+export function useSlidingIndicator(
+  group: { current: HTMLElement | null },
+  selected: string | boolean,
+) {
+  useLayoutEffect(() => {
+    const element = group.current;
+    const item = element?.querySelector<HTMLElement>("button.selected");
+    if (!element || !item) return;
+    function update() {
+      if (!element || !item) return;
+      element.style.setProperty("--slide-x", item.offsetLeft + "px");
+      element.style.setProperty("--slide-y", item.offsetTop + "px");
+      element.style.setProperty("--slide-width", item.offsetWidth + "px");
+      element.style.setProperty("--slide-height", item.offsetHeight + "px");
+      element.setAttribute("data-indicator", "");
+    }
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    observer.observe(item);
+    return () => observer.disconnect();
+  }, [group, selected]);
+}
+
+export function RowSkeleton({ label }: { label: string }) {
+  return <div className="row-skeleton" role="status" aria-label={label}>
+    {Array.from({ length: 4 }, (_, index) => <span key={index} aria-hidden="true" />)}
+  </div>;
+}
+
 export function FolderIcon() {
   return <Folder className="folder-icon" size={16} aria-hidden="true" />;
 }
 
-export type MenuItem = { label: string; action: () => void; danger?: boolean; disabled?: boolean };
+export type MenuItem = { label: string; shortcut?: string; separated?: boolean; action: () => void; danger?: boolean; disabled?: boolean };
 
 export function menuKeyPosition(event: ReactKeyboardEvent<HTMLButtonElement>) {
   if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
@@ -450,8 +480,9 @@ export function ActionMenu({ label, items, disabled, context, contextOnly, resto
         const index = options.indexOf(document.activeElement as HTMLButtonElement);
         options[(index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length]?.focus();
       }}>
-      {items.map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? "danger" : undefined}
-        disabled={item.disabled} onClick={() => { close(true); item.action(); }}>{item.label}</button>)}
+      {items.map((item) => <button key={item.label} type="button" role="menuitem" className={item.danger ? "danger" : undefined} data-separated={item.separated || undefined}
+        disabled={item.disabled} onClick={() => { close(true); item.action(); }}><span>{item.label}</span>
+        {item.shortcut && <kbd className="mono">{item.shortcut}</kbd>}</button>)}
     </div>, document.body)}
   </>;
 }

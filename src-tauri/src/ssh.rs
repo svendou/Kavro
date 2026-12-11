@@ -556,6 +556,10 @@ impl Remote {
     }
 
     async fn exec_with_status(&self, command: &str) -> Result<String, RemoteCommandError> {
+        self.exec_with_timeout(command, Duration::from_secs(30)).await
+    }
+
+    async fn exec_with_timeout(&self, command: &str, timeout: Duration) -> Result<String, RemoteCommandError> {
         let run = async {
             let mut channel = self
                 .handle
@@ -564,7 +568,7 @@ impl Remote {
                 .map_err(|error| error.to_string())?;
             Self::execute(&mut channel, command).await
         };
-        tokio::time::timeout(Duration::from_secs(30), run)
+        tokio::time::timeout(timeout, run)
             .await
             .map_err(|_| "远端命令超时".to_owned())?
     }
@@ -613,11 +617,38 @@ impl Remote {
             Err(error) if error.docker_not_found() => return Ok(None),
             Err(error) => return Err(error.message),
         };
-        output
-            .lines()
-            .map(|line| serde_json::from_str(line).map_err(|error| error.to_string()))
-            .collect::<Reply<_>>()
-            .map(Some)
+        let mut items = output.lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).map_err(|error| error.to_string()))
+            .collect::<Reply<Vec<_>>>()?;
+        if images && !items.is_empty() {
+            let script = r#"ids=$(docker container ls -aq --no-trunc) || exit
+if [ -n "$ids" ]; then printf '%s\n' "$ids" | xargs docker container inspect --format '{{.Image}}' --; fi"#;
+            if let Ok(output) = self.exec(&format!("sh -c {}", crate::docker::quote(script))).await {
+                let used = output.lines().collect::<std::collections::HashSet<_>>();
+                for item in &mut items {
+                    if let Some(id) = item.get("ID").and_then(serde_json::Value::as_str) {
+                        let in_use = used.contains(id);
+                        item["Used"] = in_use.into();
+                    }
+                }
+            }
+        }
+        Ok(Some(items))
+    }
+
+    pub async fn docker_pull(&self, reference: &str) -> Reply<()> {
+        let reference = reference.trim();
+        if reference.len() > 512
+            || !reference.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '[')
+            || !reference.bytes().all(|ch| ch.is_ascii_alphanumeric() || b"._/:@-[]".contains(&ch))
+        {
+            return Err("输入有效的镜像名称、标签或摘要".into());
+        }
+        let command = format!("docker image pull -- {}", crate::docker::quote(reference));
+        self.exec_with_timeout(&command, Duration::from_secs(900))
+            .await
+            .map(|_| ())
+            .map_err(|error| error.message)
     }
 
     pub async fn docker_image_users(&self, image: &str) -> Reply<Vec<String>> {

@@ -584,6 +584,11 @@ async fn pick_local_path(
 }
 
 #[tauri::command]
+fn runtime_platform() -> (&'static str, &'static str) {
+    (std::env::consts::OS, std::env::consts::ARCH)
+}
+
+#[tauri::command]
 fn can_install_update() -> bool {
     !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_some()
 }
@@ -1165,6 +1170,11 @@ async fn docker_list(
 }
 
 #[tauri::command]
+async fn docker_pull(id: String, reference: String, state: State<'_, Workspace>) -> Reply<()> {
+    state.remote(&id)?.docker_pull(&reference).await
+}
+
+#[tauri::command]
 fn docker_run_preview(image: String, options: docker::RunOptions) -> Reply<String> {
     docker::run_command(&image, options)
 }
@@ -1363,6 +1373,7 @@ fn main() {
             github::github_write,
             github::github_device_start,
             github::github_device_poll,
+            runtime_platform,
             can_install_update,
             linux_install_package,
             pick_local_path,
@@ -1404,6 +1415,7 @@ fn main() {
             save_remote_text,
             host_metrics,
             docker_list,
+            docker_pull,
             logs::docker_logs,
             logs::follow_docker_logs,
             logs::stop_docker_logs,

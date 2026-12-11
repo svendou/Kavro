@@ -53,7 +53,7 @@ export function CommandPalette({ hosts, dismiss, connect, openCommand }: {
         {results.map(({ key, name, icon: Icon, detail }, index) => <div key={key} role="option"
           id={resultsId + "-" + index} aria-selected={index === active} className="command-palette-option"
           onMouseDown={(event) => event.preventDefault()} onClick={() => choose(index)}>
-          <Icon size={16} aria-hidden="true" /><strong>{name}</strong><span>{detail}</span>
+          <Icon size={16} aria-hidden="true" /><strong>{name}</strong><span className={key.startsWith("host-") ? "mono" : undefined}>{detail}</span>
         </div>)}
       </div>
       {!results.length && <p className="muted" role="status">没有匹配的主机或快捷指令</p>}

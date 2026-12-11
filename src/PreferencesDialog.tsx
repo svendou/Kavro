@@ -4,9 +4,9 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AppWindow, Check, Copy, SlidersHorizontal, CircleHelp, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal, Monitor, Moon, Sun } from "lucide-react";
 import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalBoldWeight, terminalFonts, terminalFontWeight, terminalLineHeight, terminalSizeLimits, terminalTheme, terminalShortcut, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
-import { IconButton, Modal, SelectField } from "./ui";
+import { IconButton, Modal, SelectField, useSlidingIndicator } from "./ui";
 import { GitHubSync } from "./GitHubSync";
-import { AboutUpdateActions, CurrentVersion } from "./Updates";
+import { AboutKavro } from "./Updates";
 import type { UpdateState } from "./Updates";
 import type { AutomaticSync } from "./automaticSync";
 import { message, request } from "./data";
@@ -49,12 +49,14 @@ function SettingSection({ title, children }: { title: string; children: ReactNod
 
 type WindowSizing = { bounds?: WindowBounds; resetBounds: () => void };
 
-export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, updates, initialPage = "theme" }: {
+export function PreferencesDialog({ value, update, close, windowSizing, openImport, automaticSync, dark, updates, connected, initialPage = "theme" }: {
   value: Preferences; dark: boolean; update: (next: Preferences) => void; close: () => void;
   windowSizing: WindowSizing; openImport: () => void; automaticSync: AutomaticSync; initialPage?: SettingsPage;
-  updates: UpdateState;
+  updates: UpdateState; connected: boolean;
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
+  const settingsTabs = useRef<HTMLElement>(null);
+  useSlidingIndicator(settingsTabs, page);
   const viewport = useRef<HTMLDivElement>(null);
   useEffect(() => { if (viewport.current) viewport.current.scrollTop = 0; }, [page]);
   const [capture, setCapture] = useState<Shortcut>();
@@ -115,7 +117,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
 
   return <Modal title="设置" movable dismiss={close} dismissOnBackdrop={!moving}>
     <div className="settings-layout">
-      <nav className="settings-tabs" aria-label="设置分类">
+      <nav className="settings-tabs sliding-control" ref={settingsTabs} aria-label="设置分类">
         {settingsCategories.map(({ label, pages }) => <div className={"settings-nav-group" + (!label ? " settings-nav-about" : "")} key={label}>
           {label && <span>{label}</span>}
           {pages.map(({ id, label: name, icon: Icon }) => <button type="button" key={id}
@@ -129,9 +131,9 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
             group: settingsCategories.find(({ pages }) => pages.some((item) => item.id === id))?.label || undefined }))} />
       </div>
       <section className="settings-pane" aria-labelledby="settings-page-title">
-        <header className="settings-page-header">
+        {page !== "about" && <header className="settings-page-header">
           <h2 id="settings-page-title">{selected.label}</h2>
-        </header>
+        </header>}
         <div className="settings-content" ref={viewport}>
         {page === "theme" && <>
           <SettingSection title="应用主题">
@@ -341,7 +343,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         {page === "network" && <NetworkSettings value={value.networkProxy}
           save={(networkProxy) => update({ ...value, networkProxy })} />}
         {page === "sync" && <GitHubSync proxy={value.networkProxy} openImport={openImport} automaticSync={automaticSync} />}
-        {page === "about" && <CurrentVersion version={updates.version} />}
+        {page === "about" && <AboutKavro updates={updates} connected={connected} />}
         {page === "config" && <>
           <SettingSection title="软件更新">
             <div className="settings-field">
@@ -373,9 +375,6 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
           </SettingSection>
         </>}
         </div>
-        {page === "about" && <footer className="settings-footer about-actions">
-          <AboutUpdateActions updates={updates} />
-        </footer>}
         {page !== "about" && <footer className="settings-footer">
           <button type="button" className="pill" onClick={close}>完成</button>
         </footer>}

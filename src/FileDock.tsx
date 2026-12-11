@@ -3,13 +3,13 @@ import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } fr
 import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, File, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2, X } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, Archive, ChevronRight, Eye, EyeOff, File, Pencil, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2, X } from "lucide-react";
 import { bytes, hasDesktop, nativeDropPoint, isWindows, id, message, request } from "./data";
 import type { Directory, Entry, Progress } from "./data";
 import { isMac } from "./preferences";
 import type { Preferences } from "./preferences";
 import type { EditFile } from "./FileEditor";
-import { ActionMenu, FolderIcon, Modal } from "./ui";
+import { ActionMenu, FolderIcon, Modal, RowSkeleton } from "./ui";
 import { FilePermissions } from "./FilePermissions";
 
 const loadEditor = () => import("./FileEditor");
@@ -21,15 +21,14 @@ type Transfer = { session: string; localDir: string; remoteDir: string; name: st
 
 export type DockMode = "collapsed" | "split" | "full";
 type DirectoryState = {
-  data?: Directory; pending: boolean; refreshed: boolean; error?: string;
+  data?: Directory; pending: boolean; navigating: boolean; refreshed: boolean; error?: string;
   navigate: (path: string) => void; refresh: (manual?: boolean) => void;
 };
 
 function useDirectory(active: boolean, id: string | null, followPath: string, timeout: number, startPath: string, refreshFiles: number): DirectoryState {
   const [query, setQuery] = useState({ id, path: "", revision: 0, manual: false });
-  const [data, setData] = useState<{ id: string | null; dir: Directory }>();
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
+  const [data, setData] = useState<{ id: string | null; path: string; dir: Directory }>();
+  const [finished, setFinished] = useState<{ key: string; error?: string }>();
   const [refreshed, setRefreshed] = useState(false);
   const lastRefresh = useRef<number | undefined>(undefined);
   const activeId = useRef(id);
@@ -40,25 +39,27 @@ function useDirectory(active: boolean, id: string | null, followPath: string, ti
     return () => window.clearTimeout(timer);
   }, [refreshed]);
   const path = (query.id === id ? query.path : "") || startPath;
+  const loadKey = JSON.stringify([id, path, query.revision, timeout, refreshFiles]);
+  const pending = active && hasDesktop && finished?.key !== loadKey;
+  const error = finished?.key === loadKey ? finished.error : undefined;
   useEffect(() => {
     if (!active || !hasDesktop) return;
     let current = true;
-    setPending(true);
     setRefreshed(false);
-    setError(undefined);
     const manual = query.id === id && query.manual && query.revision !== lastRefresh.current;
     void request<Directory>("list_files", { id, path, timeout }).then((dir) => {
       if (!current) return;
-      setData({ id, dir });
+      setData({ id, path, dir });
+      setFinished({ key: loadKey });
       if (manual) {
         lastRefresh.current = query.revision;
         setRefreshed(true);
       }
     }).catch((err) => {
-      if (current) setError(message(err));
-    }).finally(() => { if (current) setPending(false); });
+      if (current) setFinished({ key: loadKey, error: message(err) });
+    });
     return () => { current = false; };
-  }, [id, active, path, query.id, query.manual, query.revision, timeout, refreshFiles]);
+  }, [id, active, path, query.id, query.manual, query.revision, timeout, loadKey]);
   useEffect(() => {
     if (id && followPath) setQuery((query) => query.id === id && query.path === followPath
       ? query : { id, path: followPath, revision: query.revision + 1, manual: false });
@@ -67,6 +68,7 @@ function useDirectory(active: boolean, id: string | null, followPath: string, ti
   return {
     data: dir,
     pending: active && pending,
+    navigating: pending && (data?.id !== id || data?.path !== path),
     refreshed: active && !pending && refreshed,
     error: active ? error : undefined,
     navigate: (path) => setQuery((query) => ({ id, path, revision: query.revision + 1, manual: false })),
@@ -87,6 +89,22 @@ const selectionModifier = (event: { ctrlKey: boolean; metaKey: boolean }) => isM
 function childPath(base: string, entry: string, remote: boolean) {
   const separator = !remote && base.includes("\\") ? "\\" : "/";
   return base.endsWith(separator) ? base + entry : base + separator + entry;
+}
+function filePathParts(path: string, windows: boolean) {
+  if (!path) return [];
+  if (path === "此电脑") return [{ name: path, path }];
+  const separator = windows ? "\\" : "/";
+  const normalized = windows ? path.replaceAll("/", separator) : path;
+  const root = windows
+    ? normalized.match(/^(?:\\\\\?\\UNC\\[^\\]+\\[^\\]+|\\\\(?:\?\\)?[^\\]+\\[^\\]+|(?:\\\\\?\\)?[A-Za-z]:)\\?/i)?.[0] ?? ""
+    : normalized.startsWith("/") ? "/" : "";
+  let parent = root;
+  const parts = root ? [{ name: root.length === 3 && root[1] === ":" ? root.slice(0, 2) : root, path: root }] : [];
+  for (const name of normalized.slice(root.length).split(separator).filter(Boolean)) {
+    parent += (parent && !parent.endsWith(separator) ? separator : "") + name;
+    parts.push({ name, path: parent });
+  }
+  return parts;
 }
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -112,6 +130,11 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
   browse?: () => void;
 }) {
   const [input, setInput] = useState<string>();
+  const crumbs = useRef<HTMLDivElement>(null);
+  const editingPath = input !== undefined;
+  useEffect(() => { if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth; }, [dir.data?.path, editingPath]);
+  const [showHidden, setShowHidden] = useState(hiddenFiles);
+  useEffect(() => setShowHidden(hiddenFiles), [hiddenFiles]);
   const [selection, setSelection] = useState<{ scope: string; anchor: string; names: Set<string> }>();
   const [selectionBox, setSelectionBox] = useState<SelectionBox>();
   const [dragPreview, setDragPreview] = useState<FileDragPreview>();
@@ -167,16 +190,16 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     setPageSize(150);
     if (dropList.current) dropList.current.scrollTop = 0;
   }, [dir.data?.path, sort]);
-  const entries = useMemo(() => (dir.data?.entries ?? []).filter((entry) => hiddenFiles || !entry.name.startsWith(".")).sort((a, b) => {
+  const entries = useMemo(() => (dir.data?.entries ?? []).filter((entry) => showHidden || !entry.name.startsWith(".")).sort((a, b) => {
     if (a.dir !== b.dir) return a.dir ? -1 : 1;
     const delta = sort.column === "name" ? nameOrder.compare(a.name, b.name)
       : sort.column === "type" ? nameOrder.compare(fileType(a), fileType(b)) : (a[sort.column] ?? -1) - (b[sort.column] ?? -1);
     return (sort.descending ? -delta : delta) || nameOrder.compare(a.name, b.name);
-  }), [dir.data?.entries, hiddenFiles, sort]);
+  }), [dir.data?.entries, showHidden, sort]);
   const scope = JSON.stringify([remote ? session : null, dir.data?.path]);
   const selected = selection?.scope === scope ? selection : undefined;
-  const visibleEntries = entries.slice(0, pageSize);
-  const parent = dir.data?.parent;
+  const visibleEntries = dir.navigating ? [] : entries.slice(0, pageSize);
+  const parent = dir.navigating ? undefined : dir.data?.parent;
   const parentDestination = !dir.pending && parent !== "此电脑" ? parent : undefined;
   const latestDrag = useRef({ scope, busy, transferDrop });
   latestDrag.current = { scope, busy, transferDrop };
@@ -246,6 +269,14 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       }
       return;
     }
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      if (dir.pending || dir.data?.path === "此电脑") return;
+      event.preventDefault();
+      const bounds = event.currentTarget.getBoundingClientRect();
+      if (!selected?.names.has(entry.name)) select(entry.name, false, false);
+      setContext({ name: entry.name, x: bounds.left, y: bounds.bottom });
+      return;
+    }
     if (!["Enter", "F2", "Delete"].includes(event.key)) return;
     event.preventDefault();
     if (event.key === "Enter") openEntry(entry);
@@ -282,9 +313,16 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     let target: HTMLElement | undefined;
     function hover(next?: HTMLElement) {
       if (next === target) return;
-      target?.classList.remove("drop-target");
+      if (target) {
+        target.classList.remove("drop-target");
+        delete target.dataset.dropHint;
+      }
       target = next;
-      target?.classList.add("drop-target");
+      if (target) {
+        target.classList.add("drop-target");
+        const sameSide = target.closest("[data-file-side]") === list.closest("[data-file-side]");
+        target.dataset.dropHint = sameSide ? "松开以移动" : remote ? "松开以下载" : "松开以上传";
+      }
     }
     function destination(pointer: globalThis.PointerEvent) {
       if (!dragNames.length || latestDrag.current.scope !== scope) return;
@@ -425,7 +463,9 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
       else if (!busy) transfer([entry]);
       return;
     }
-    const base = dir.data!.path;
+    if (!dir.data || dir.pending) return;
+    dropList.current?.focus({ preventScroll: true });
+    const base = dir.data.path;
     if (!remote && base === "此电脑") { go(entry.name); return; }
     go(childPath(base, entry.name, remote));
   }
@@ -434,12 +474,24 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
     data-file-directory={!dir.pending && dir.data?.path !== "此电脑" ? dir.data?.path : undefined}>
     <form className="file-toolbar" onSubmit={(event) => { event.preventDefault(); go(input ?? dir.data?.path ?? ""); }}>
       <span>{remote ? "远端" : "本地"}</span>
-      <input aria-label={remote ? "远端路径" : "本地路径"} spellCheck={false} disabled={!enabled} placeholder={remote ? "连接 SSH 后可用" : "~"} value={input ?? dir.data?.path ?? ""} onChange={(event) => setInput(event.target.value)} onBlur={() => setInput(undefined)} />
+      <div className="file-path">
+        {input !== undefined ? <input autoFocus className="mono" aria-label={remote ? "远端路径" : "本地路径"}
+          spellCheck={false} value={input} onChange={(event) => setInput(event.target.value)} onBlur={() => setInput(undefined)}
+          onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setInput(undefined); } }} />
+          : <div className="file-path-display"><div className="file-path-parts mono" ref={crumbs}>
+            {filePathParts(dir.data?.path ?? "", !remote && isWindows).map(({ name, path }) => <button type="button" key={path}
+              title={path} disabled={!enabled || dir.pending} onClick={() => go(path)}>{name}</button>)}
+            <button type="button" className="file-path-space" tabIndex={-1} aria-hidden="true"
+              disabled={!enabled} onClick={() => setInput(dir.data?.path ?? "")}>{!dir.data && (remote ? "连接 SSH 后可用" : "~")}</button>
+          </div><button type="button" className="file-path-edit icon" aria-label={remote ? "编辑远端路径" : "编辑本地路径"}
+            disabled={!enabled} onClick={() => setInput(dir.data?.path ?? "")}><Pencil size={13} /></button></div>}
+      </div>
+      <div className="file-tools" role="group" aria-label="目录导航">
       {!remote && <button type="button" className="icon" title="浏览本地文件夹" aria-label="浏览本地文件夹"
         disabled={!browse} onClick={browse}><FolderOpen size={15} /></button>}
       <button type="button" className="icon" title="上一级" aria-label="上一级" disabled={!dir.data?.parent} onClick={() => go(dir.data!.parent!)}><ArrowUp size={15} /></button>
       <button type="button" className="icon file-refresh" title="刷新目录" aria-label="刷新目录"
-        aria-busy={refreshing} data-refreshed={!refreshing && dir.refreshed} disabled={!enabled}
+        aria-busy={refreshing} data-refresh-feedback={refreshFeedback} data-refreshed={!refreshing && dir.refreshed} disabled={!enabled}
         onClick={() => {
           if (refreshing) return;
           setRefreshFeedback(true);
@@ -448,19 +500,41 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
         <RefreshCw size={15} />
       </button>
       {dir.refreshed && <span className="file-refresh-status" role="status">{remote ? "远端目录已刷新" : "本地目录已刷新"}</span>}
+      </div>
+      <div className="file-tools" role="group" aria-label="文件操作">
       <button type="button" className="icon" title="新建目录" aria-label={remote ? "新建远端目录" : "新建本地目录"} disabled={!dir.data || dir.data.path === "此电脑" || dir.pending} onClick={() => manage("create")}><FolderPlus size={15} /></button>
+      <button type="button" className="icon" title={showHidden ? "隐藏点文件" : "显示点文件"}
+        aria-label="显示点文件" aria-pressed={showHidden} disabled={!enabled}
+        onClick={() => { setSelection(undefined); setContext(undefined); setShowHidden(!showHidden); }}>
+        {showHidden ? <Eye size={15} /> : <EyeOff size={15} />}
+      </button>
+      </div>
       {actions}
     </form>
     <div ref={dropList} data-file-directory={!dir.pending && dir.data?.path !== "此电脑" ? dir.data?.path : undefined}
-      className={"file-list" + (dropHover ? " drop-target" : "")} tabIndex={enabled ? 0 : undefined}
+      className={"file-list" + (dropHover ? " drop-target" : "")} data-drop-hint={dropHover ? "松开以上传" : undefined} tabIndex={enabled ? 0 : undefined}
       aria-label={remote ? "远端文件列表" : "本地文件列表"}
-      aria-keyshortcuts={remote ? "Shift+F10 " + (isMac ? "Meta+V" : "Control+V") : "Shift+F10"}
+      aria-keyshortcuts={"ArrowUp ArrowDown Backspace Shift+F10" + (remote ? " " + (isMac ? "Meta+V" : "Control+V") : "")}
       onKeyDown={(event) => {
         if (pasteFiles && selectionModifier(event) && !event.altKey && !event.shiftKey
           && !event.nativeEvent.isComposing && event.key.toLowerCase() === "v") {
           event.preventDefault();
           event.stopPropagation();
           if (!event.repeat) pasteFiles();
+          return;
+        }
+        if (event.key === "Backspace" && parent && !dir.pending && !event.nativeEvent.isComposing && !selectionModifier(event) && !event.altKey) {
+          event.preventDefault();
+          go(parent);
+          event.currentTarget.focus();
+          return;
+        }
+        if (event.target === event.currentTarget && (event.key === "ArrowDown" || event.key === "ArrowUp") && visibleEntries.length) {
+          event.preventDefault();
+          const index = event.key === "ArrowDown" ? 0 : visibleEntries.length - 1;
+          const entry = visibleEntries[index];
+          dropList.current?.querySelectorAll<HTMLButtonElement>("[data-file-name] > .file-name")[index]?.focus();
+          select(entry.name, false, false);
           return;
         }
         if (event.target !== event.currentTarget || !dir.data || dir.pending
@@ -516,12 +590,15 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
         onDismiss={() => setContext((current) => current?.name === "" ? undefined : current)} items={[
           { label: "新建文件", disabled: dir.data?.path === "此电脑", action: () => manage("createFile") },
           { label: "新建文件夹", disabled: dir.data?.path === "此电脑", action: () => manage("create") },
-          { label: "刷新目录", action: () => dir.refresh(true) },
+          { label: "刷新目录", separated: true, action: () => dir.refresh(true) },
         ]} />
       {dir.error && <p className="inline-error" role="alert">{dir.error}</p>}
-      {!entries.length && !dir.error && <div className="inline-empty"><FolderOpen size={22} /><span>{!enabled ? "等待 SSH 连接" : !hasDesktop ? "桌面应用中可浏览文件" : dir.pending ? "正在读取目录…" : "此目录为空"}</span></div>}
+      {!dir.error && (dir.navigating || (!entries.length && dir.pending) ? <RowSkeleton label="正在读取目录" /> : !entries.length && <div className="inline-empty">
+        <FolderOpen size={22} /><span>{!enabled ? "等待 SSH 连接" : !hasDesktop ? "桌面应用中可浏览文件" : "此目录为空"}</span>
+        {dir.data && <button type="button" className="pill" onClick={() => manage("create")}>新建文件夹</button>}
+      </div>)}
       {visibleEntries.map((entry) => <div className={"file-row" + (selected?.names.has(entry.name) ? " selected" : "")} key={entry.name}
-        data-file-name={entry.name} data-file-directory={entry.dir && dir.data && !dir.pending
+        data-hidden-file={entry.name.startsWith(".") || undefined} data-file-name={entry.name} data-file-directory={entry.dir && dir.data && !dir.pending
           ? dir.data.path === "此电脑" ? entry.name : childPath(dir.data.path, entry.name, remote) : undefined}
         onClick={(event) => selectRow(event, entry)}
         onContextMenu={(event) => {
@@ -531,13 +608,14 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
           setContext({ name: entry.name, x: event.clientX, y: event.clientY });
         }}>
         <button type="button" className="file-name" title={entry.name}
-          aria-pressed={selected?.names.has(entry.name) ?? false}
+          aria-pressed={selected?.names.has(entry.name) ?? false} aria-keyshortcuts="Enter F2 Delete Shift+F10"
           onDoubleClick={(event) => { if (!event.shiftKey && !selectionModifier(event)) openEntry(entry); }}
           onKeyDown={(event) => fileKey(event, entry)}>
           {entry.dir ? <FolderIcon /> : /\.(sh|bash|zsh|fish|ps1|bat|cmd|py|rb|pl)$/i.test(entry.name) ? <FileCode2 size={15} className="file-script" />
             : /\.(log|out|txt|md)$/i.test(entry.name) ? <FileText size={15} className="file-text" />
             : /\.(conf|cfg|ya?ml|json|toml|ini|env)(\.|$)/i.test(entry.name) || entry.name === "Dockerfile"
-              ? <FileCode2 size={15} className="file-config" /> : <File size={15} className="file-generic" />}
+              ? <FileCode2 size={15} className="file-config" /> : /\.(zip|tar|gz|xz|bz2|7z|rar|zst)$/i.test(entry.name)
+                ? <Archive size={15} className="file-archive" /> : <File size={15} className="file-generic" />}
           <span>{entry.name}</span>
         </button>
         {columns.includes("bytes") && <span className="mono file-bytes">{entry.bytes !== null ? bytes(entry.bytes) : "—"}</span>}
@@ -550,12 +628,12 @@ function FileBrowser({ remote, session, enabled, dir, busy, transfer, transferDr
           onDismiss={() => setContext((current) => current?.name === entry.name ? undefined : current)} items={[
           ...(remote && !entry.dir ? [{ label: "在线编辑", action: () => manage("edit", [entry]) }] : []),
           { label: remote ? "下载" : "上传", disabled: busy, action: () => transfer(groupFor(entry)) },
-          { label: "重命名", action: () => manage("rename", [entry]) },
+          { label: "重命名", shortcut: "F2", action: () => manage("rename", [entry]) },
           ...(remote || !isWindows ? [{ label: "权限", action: () => manage("permissions", [entry]) }] : []),
-          { label: "删除", danger: true, action: () => manage("delete", groupFor(entry)) },
+          { label: "删除", shortcut: "Delete", separated: true, danger: true, action: () => manage("delete", groupFor(entry)) },
         ]} />
       </div>)}
-      {entries.length > pageSize && <button className="pill file-more" type="button"
+      {!dir.navigating && entries.length > pageSize && <button className="pill file-more" type="button"
         onClick={() => setPageSize((size) => size + 150)}>显示更多 · {entries.length - pageSize} 项</button>}
     </div>
     {dragPreview && createPortal(<div className="file-drag-preview" aria-hidden="true"
@@ -585,7 +663,8 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   const [actionError, setActionError] = useState("");
   const [manage, setManage] = useState<{ session: string | null; directory: string; action: FileChange["action"]; entries: Entry[] }>();
   const [conflict, setConflict] = useState<{ name: string; directory: string; upload: boolean; folder: boolean; resolve: (overwrite: boolean) => void }>();
-  const [job, setJob] = useState<{ token: string; name: string; progress?: Progress }>();
+  const [job, setJob] = useState<{ token: string; name: string; progress?: Progress; rate?: number }>();
+  const [queueOpen, setQueueOpen] = useState(false);
   const [batch, setBatch] = useState<{ completed: number; total: number }>();
   const readingClipboard = useRef(false);
   const clipboardTarget = useRef<{ session: string; remoteDir: string } | undefined>(undefined);
@@ -633,13 +712,18 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
           setJob({ token, name: target.name });
           const progress = new Channel<Progress>();
           let latest: Progress | undefined;
+          let lastSample = { time: performance.now(), copied: 0 };
           progress.onmessage = (value) => {
             currentFiles = Math.max(currentFiles, value.completedFiles);
             latest = value;
             if (progressTimer !== undefined) return;
             progressTimer = window.setTimeout(() => {
               progressTimer = undefined;
-              setJob((current) => current?.token === token && latest ? { ...current, progress: latest } : current);
+              if (!latest) return;
+              const time = performance.now();
+              const rate = Math.max(0, (latest.copied - lastSample.copied) * 1000 / Math.max(time - lastSample.time, 1));
+              lastSample = { time, copied: latest.copied };
+              setJob((current) => current?.token === token ? { ...current, progress: latest, rate } : current);
             }, 150);
           };
           const args = { ...target, id: target.session, overwrite, progress, token };
@@ -791,8 +875,9 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
   }
   function openAction(isRemote: boolean, action: FileChange["action"] | "edit" | "permissions", entries: Entry[] = []) {
     const entry = entries[0];
-    const directory = (isRemote ? remote : local).data?.path;
-    if (!directory || directory === "此电脑" || (isRemote && !session)) return;
+    const target = isRemote ? remote : local;
+    const directory = target.data?.path;
+    if (target.pending || !directory || directory === "此电脑" || (isRemote && !session)) return;
     setActionError("");
     if (action === "edit") {
       if (!session || !entry) return;
@@ -885,12 +970,22 @@ export function FileDock({ mode, setMode, session, cwd, options, refreshFiles, d
         <FileBrowser remote session={session}
           dropFiles={!remoteLocked ? uploadDropped : undefined} pasteFiles={!remoteLocked ? () => void pasteFiles() : undefined} enabled={Boolean(session)} dir={remote} busy={remoteLocked} operationBusy={operationBusy} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => void download(entries)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, false, move)}
           manage={(action, entries) => openAction(true, action, entries)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
-          <button type="button" className={"icon" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
+          <button type="button" className={"icon file-follow" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
           <button type="button" className="icon" title="收起文件面板" aria-label="收起文件面板" onClick={() => setMode("collapsed")}><Minus size={16} /></button>
           <button type="button" className="icon" title={mode === "full" ? "还原文件面板" : "放大文件面板"} aria-label={mode === "full" ? "还原文件面板" : "放大文件面板"} onClick={() => setMode(mode === "full" ? "split" : "full")}>
             {mode === "full" ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
           </button>
         </div>} />
+      </div>
+      <div className="file-queue">
+        <button type="button" className="text-action" aria-expanded={queueOpen} aria-controls="sftp-transfer-details"
+          onClick={() => setQueueOpen(!queueOpen)}><ChevronRight size={14} />传输队列</button>
+        <span className="mono">{fileCount ?? (batch ? "正在准备" : "无活动传输")}</span>
+        {job?.rate !== undefined && <span className="mono">{bytes(job.rate)}/s</span>}
+        {job && <progress aria-label="传输进度" max={100} value={progressValue} />}
+        <div id="sftp-transfer-details" className="file-queue-details" hidden={!queueOpen}>
+          {job?.name ?? result?.text ?? "暂无传输任务"}
+        </div>
       </div>
     </>}
     {conflict && <Modal title={conflict.folder ? "确认合并文件夹" : "确认替换"} dismiss={() => finishConflict(false)}>

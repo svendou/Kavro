@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { createPortal } from "react-dom";
-import { Activity, ArrowDownToLine, ArrowUpToLine, Cpu, MemoryStick, HardDrive, Layers, Network, RefreshCw, Server, X } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowUpToLine, Copy, Cpu, MemoryStick, HardDrive, Layers, Network, Play, RefreshCw, Search, Server, Trash2, X } from "lucide-react";
 import { bytes, message, request } from "./data";
 import type { Host } from "./data";
 import { dockerListKey, invalidateDockerLists, readDockerLists, refreshDockerList, subscribeDockerLists } from "./dockerLists";
 import type { DockerItem } from "./dockerLists";
 import { updateConfig } from "./settings";
-import { ActionMenu, DockerIcon, IconButton, Modal } from "./ui";
+import { ActionMenu, DockerIcon, IconButton, Modal, RowSkeleton, useSlidingIndicator } from "./ui";
 import { DockerRun, readLaunchTemplates } from "./DockerRun";
 import type { LaunchForm, LaunchTarget } from "./DockerRun";
 
@@ -205,6 +206,12 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
   notify: (text: string) => void;
 }) {
   const [images, setImages] = useState(!compact);
+  const [query, setQuery] = useState("");
+  const [pullSession, setPullSession] = useState<string>();
+  const [rowMenu, setRowMenu] = useState<{ key: string; x: number; y: number }>();
+  const [pullError, setPullError] = useState("");
+  const tabs = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(tabs, images);
   const [launch, setLaunch] = useState<LaunchTarget>();
   const [templates, setTemplates] = useState(readLaunchTemplates);
   function saveTemplate(value: LaunchForm) {
@@ -225,6 +232,10 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
   const pending = Boolean(session && (!data || data.pending || data.invalidated));
   const invalidated = data?.invalidated;
   const dockerMissing = data?.missing === true;
+  const search = query.trim().toLowerCase();
+  const items = (data?.items ?? []).filter((item) => !images || !search ||
+    [item.Repository, item.Tag, item.ID, `${item.Repository ?? ""}:${item.Tag ?? ""}`]
+      .some((part) => part?.toLowerCase().includes(search)));
 
   useEffect(() => {
     if (cacheKey && session) refreshDockerList(cacheKey, session, listKey);
@@ -248,7 +259,7 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
     setActing(true);
     try {
       const output = await request<string>("docker_action", { id: target, action: key, object, force, volumes });
-      if (["inspect", "image-inspect", "image-history", "prune"].includes(key) && output.trim()) {
+      if (["inspect", "image-inspect", "image-history"].includes(key) && output.trim()) {
         showOutput(label + " · " + name, output);
       } else notify(label + "完成");
       if (!["inspect", "image-inspect", "image-history"].includes(key)) refreshAfterChange();
@@ -289,21 +300,48 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
       setActing(false);
     }
   }
+  async function pull(reference: string, target: string) {
+    if (acting || !reference.trim()) return;
+    setActing(true);
+    setPullError("");
+    try {
+      await request("docker_pull", { id: target, reference });
+      refreshAfterChange();
+      setPullSession(undefined);
+      notify("镜像已拉取");
+    } catch (error) {
+      setPullError(message(error));
+    } finally {
+      setActing(false);
+    }
+  }
+  function openPull() {
+    if (!session || acting) return;
+    setPullError("");
+    setPullSession(session);
+  }
+
   const selected = confirmation?.session === session ? confirmation : undefined;
   const destructive = selected && ["remove", "image-remove", "prune"].includes(selected.key);
   const canForce = selected && ["remove", "image-remove"].includes(selected.key);
   const requiresForce = selected && ((selected.refs?.length ?? 0) > 0 || (selected.key === "remove" && selected.running));
   return <section className={compact ? "island docker compact" : "island docker"}>
     <header className="docker-tabs docker-toolbar">
-      {compact ? compactHeader : <>
+      {compact ? compactHeader : <div className="docker-view-tabs sliding-control" ref={tabs} aria-label="Docker 视图">
         <button className={images ? "selected" : ""} aria-pressed={images} onClick={() => setImages(true)}><Layers size={16} />镜像
           {listings.images?.items && !listings.images.error && <span className="tab-count">{listings.images.items.length}</span>}</button>
         <button className={!images ? "selected" : ""} aria-pressed={!images} onClick={() => setImages(false)}><DockerIcon />容器
           {listings.containers?.items && !listings.containers.error && <span className="tab-count">{listings.containers.items.length}</span>}</button>
-      </>}
+      </div>}
       <div className="panel-actions">
         {tools}
-        {images && session && <button className="pill" disabled={acting || dockerMissing} onClick={() => void action("prune", "清理 dangling 镜像")}>清理 dangling 镜像</button>}
+        {images && <label className="docker-search"><Search size={15} />
+          <input aria-label="搜索镜像" placeholder="搜索镜像" value={query} onChange={(event) => setQuery(event.target.value)} />
+        </label>}
+        {images && session && <>
+          <button type="button" className="pill primary" disabled={acting || dockerMissing} onClick={openPull}>拉取镜像</button>
+          <button type="button" className="pill" disabled={acting || dockerMissing} onClick={() => void action("prune", "清理悬空镜像")}>清理悬空镜像</button>
+        </>}
         <button type="button" className="icon docker-refresh" aria-label="刷新 Docker 列表" title="刷新 Docker 列表"
           aria-busy={pending} disabled={!session} onClick={refresh}>
           <RefreshCw size={15} aria-hidden="true" />
@@ -312,32 +350,88 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
     </header>
     <div className="docker-body">
       {session && data?.items?.length && data.error && !dockerMissing ? <p className="docker-error" role="status">{data.error}</p> : null}
-      {!session || dockerMissing || !data?.items?.length ? <div className={"inline-empty" + (!session ? " docker-connect-empty" : "")}>
+      {session && pending && !data?.items?.length && !dockerMissing ? <RowSkeleton label="正在读取 Docker 列表" />
+        : !session || dockerMissing || !items.length ? <div className={"inline-empty" + (!session ? " docker-connect-empty" : "")}>
         {session ? <DockerIcon size={22} /> : <Server size={22} />}
-        <span>{!session ? "连接 SSH 主机后自动探测 Docker" : pending && !data?.items ? "正在读取 Docker…" : dockerMissing ? "此主机未找到 Docker" : data?.error ? "无法读取 Docker" : images ? "此主机暂无镜像" : "此主机暂无容器"}</span>
+        <span>{!session ? "连接 SSH 主机后自动探测 Docker" : pending && !data?.items ? "正在读取 Docker…" : dockerMissing ? "此主机未找到 Docker" : data?.error ? "无法读取 Docker" : search && images ? "没有匹配的镜像" : images ? "此主机暂无镜像" : "此主机暂无容器"}</span>
         {dockerMissing && <small className="muted">请确认 Docker 已安装，并可在当前 SSH 账户中运行。</small>}
         {data?.error && session && !dockerMissing && <span className="docker-error">{data.error}</span>}
-      </div> : data.items.map((item) => {
+        {session && !dockerMissing && !data?.error && (search && images
+          ? <button type="button" className="pill" onClick={() => setQuery("")}>清空搜索</button>
+          : <button type="button" className="pill primary" disabled={acting} onClick={images ? openPull : () => {
+            if (compact && cacheKey) refreshDockerList(cacheKey, session, listKey, true);
+            else setImages(true);
+          }}>{images ? "拉取镜像" : compact ? "刷新容器" : "查看镜像"}</button>)}
+      </div> : <div className={images ? "docker-image-list" : undefined}>
+      {images && <div className="docker-image-columns muted">
+        <span>镜像 / 标签</span><span>状态</span><span>镜像 ID</span><span>大小</span><span>创建时间</span><span>操作</span>
+      </div>}
+      {items.map((item) => {
         const name = item.Names ?? `${item.Repository ?? "<none>"}:${item.Tag ?? "<none>"}`;
-        return <div className={"docker-row" + (!compact && !images ? " container-details-row" : "")} key={item.ID + name} onDoubleClick={() => { if (!images && item.State === "running") openContainer(item.ID, name); }}>
-          <span className={item.State === "running" ? "docker-symbol running" : "docker-symbol"}>{images ? <Layers size={16} /> : <DockerIcon />}</span>
-          <div className="docker-name"><strong title={name}>{name}{images && (templates[name] || templates[item.ID]) && <small className="template-badge">预设</small>}</strong><span className="muted mono">{item.Status || item.Size || item.ID.slice(0, 12)}</span></div>
+        const rowKey = item.ID + name;
+        return <div className={"docker-row" + (images ? " docker-image-row" : !compact ? " container-details-row" : "")}
+          key={rowKey} onContextMenu={(event) => {
+            event.preventDefault();
+            setRowMenu({ key: rowKey, x: event.clientX, y: event.clientY });
+          }} onDoubleClick={() => { if (!images && item.State === "running") openContainer(item.ID, name); }}>
+          {images ? <>
+            <div className="docker-image-name" title={name}><Layers size={15} aria-hidden="true" />
+              <strong>{!item.Repository || item.Repository === "<none>" ? "悬空镜像" : item.Repository}</strong>
+              {item.Tag && item.Tag !== "<none>" && <span className="mono docker-tag">{item.Tag}</span>}
+              {(templates[name] || templates[item.ID]) && <small className="template-badge">预设</small>}
+            </div>
+            <span className="docker-image-state"><i className={item.Used ? "status-dot connected" : "status-dot"} />
+              {item.Used === undefined ? "未知" : item.Used ? "使用中" : "闲置"}</span>
+            <button type="button" className="text-action mono docker-image-id" title={item.ID + " · 点击复制"}
+              onClick={() => void writeText(item.ID).then(() => notify("镜像 ID 已复制")).catch((error) => notify(message(error)))}>
+              {item.ID.replace(/^sha256:/, "").slice(0, 12)}<Copy size={13} aria-hidden="true" />
+            </button>
+            <span className="mono">{item.Size ?? "—"}</span>
+            <time className="mono" title={item.CreatedAt}>{item.CreatedAt?.slice(0, 16) ?? "—"}</time>
+          </> : <>
+            <span className={item.State === "running" ? "docker-symbol running" : "docker-symbol"}><DockerIcon /></span>
+            <div className="docker-name"><strong title={name}>{name}</strong><span className="muted mono">{item.Status || item.ID.slice(0, 12)}</span></div>
+          </>}
           {!compact && !images && <div className="container-details">
             {item.Image && <span className="mono" title={item.Image}>{item.Image}</span>}
             {item.Ports && <div className="container-ports" aria-label="端口映射">
               {item.Ports.split(/,\s*/).map((port, index) => <span className="mono" key={port + index} title={port}>{port}</span>)}
             </div>}
           </div>}
+          <div className="docker-row-actions">
+          {images && <>
+            <IconButton label={"运行容器 · " + name} disabled={acting} onClick={() => void action("run", "运行容器", item)}><Play size={14} /></IconButton>
+            <IconButton label={"删除镜像 · " + name} disabled={acting} onClick={() => void action("image-remove", "删除镜像", item)}><Trash2 size={14} /></IconButton>
+          </>}
           <ActionMenu label={name + " 操作"} disabled={acting}
+            context={rowMenu?.key === rowKey ? rowMenu : undefined} onDismiss={() => setRowMenu(undefined)}
             items={(images ? imageActions : containerActions).map(([key, label]) => ({
-              label, danger: key.endsWith("remove"),
+              label, separated: ["inspect", "image-inspect", "start", "image-remove", "remove"].includes(key), danger: key.endsWith("remove"),
               disabled: (key === "shell" || key === "stop" || key === "restart") && item.State !== "running"
                 || key === "start" && item.State === "running",
               action: () => void action(key, label, item),
             }))} />
+          </div>
         </div>;
       })}
+      </div>}
     </div>
+    {pullSession && pullSession === session && <Modal title="拉取镜像" dismiss={() => { if (!acting) setPullSession(undefined); }}>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        void pull(String(new FormData(event.currentTarget).get("reference") ?? ""), pullSession);
+      }}>
+        <div className="dialog-content">
+          <label className="file-name-input">镜像引用<input name="reference" className="mono" required maxLength={512} autoComplete="off"
+            placeholder="mysql:8.4" disabled={acting} data-modal-focus /></label>
+          {pullError && <p className="inline-error" role="alert">{pullError}</p>}
+        </div>
+        <footer className="dialog-actions">
+          <button type="button" className="pill" disabled={acting} onClick={() => setPullSession(undefined)}>取消</button>
+          <button type="submit" className="pill primary" disabled={acting}>{acting ? "正在拉取…" : "拉取镜像"}</button>
+        </footer>
+      </form>
+    </Modal>}
     {launch && launch.session === session && <DockerRun target={launch} template={templates[launch.templateKey]}
       saveTemplate={saveTemplate} close={() => setLaunch(undefined)} launched={() => {
         setLaunch(undefined);

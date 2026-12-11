@@ -1161,7 +1161,8 @@ function App() {
       const panelShortcut = (shortcut: "assets" | "files" | "monitor" | "palette") => {
         const binding = bindings[shortcut];
         const alternate = terminalShortcut(shortcut, binding);
-        if (fromTerminal && alternate) return chord === availableTerminalShortcut(shortcut, bindings);
+        if (fromTerminal && alternate) return (shortcut === "palette" && chord === binding)
+          || chord === availableTerminalShortcut(shortcut, bindings);
         return chord === binding;
       };
       const zoomModifier = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
@@ -1272,11 +1273,11 @@ function App() {
         const address = host.hostname.includes(":") && !host.hostname.startsWith("[") ? "[" + host.hostname + "]" : host.hostname;
         void writeText(host.username + "@" + address + ":" + host.port).then(() => notify("已复制连接地址")).catch((error) => notify(message(error)));
       } },
-      { label: "编辑主机", action: () => setHostDialog(host) },
+      { label: "编辑主机", separated: true, action: () => setHostDialog(host) },
       { label: "移动到文件夹", action: () => setMoveDialog({ host, group: host.group }) },
       { label: "复制主机配置", action: () => saveHost({ ...host, id: id(), name: host.name + " 副本", createdAt: undefined }) },
       { label: "清除已保存凭据", action: () => void forgetHost(host) },
-      { label: "移除主机", danger: true, action: () => { setRemovalError(""); setRemoval(host); } },
+      { label: "移除主机", separated: true, danger: true, action: () => { setRemovalError(""); setRemoval(host); } },
     ];
   }
 
@@ -1292,6 +1293,21 @@ function App() {
 
   const tabList = useRef<HTMLDivElement>(null);
   const [terminalSpace, setTerminalSpace] = useState<HTMLDivElement | null>(null);
+  const [statusMonitor, setStatusMonitor] = useState<HTMLDivElement | null>(null);
+  const hasSessionTabs = tabs.length > 0;
+  useEffect(() => {
+    const list = tabList.current;
+    if (!list) return;
+    function scrollTabs(event: WheelEvent) {
+      if (!list || list.scrollWidth <= list.clientWidth || !event.deltaY || event.deltaX || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      const units = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? list.clientWidth : 1;
+      list.scrollBy({ left: event.deltaY * units, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    }
+    list.addEventListener("wheel", scrollTabs, { passive: false });
+    return () => list.removeEventListener("wheel", scrollTabs);
+  }, [hasSessionTabs]);
   useLayoutEffect(() => {
     const list = tabList.current;
     if (!list) return;
@@ -1310,7 +1326,7 @@ function App() {
     return () => observer.disconnect();
   }, [active, activeView, tabs]);
 
-  const sessionTabs = tabs.length > 0 && (
+  const sessionTabs = hasSessionTabs && (
     <div className="title-tabs">
       <div ref={tabList} role="tablist" aria-label="工作区标签" className="tab-list" onKeyDown={(event) => {
         if (!(event.target instanceof HTMLButtonElement) || event.target.getAttribute("role") !== "tab"
@@ -1346,7 +1362,8 @@ function App() {
               const bounds = event.currentTarget.getBoundingClientRect();
               setTabContext({ id: entry.id, x: bounds.left, y: bounds.bottom });
             }
-          }} aria-selected={entry.id === active && activeView === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}>{entry.container ? <DockerIcon size={15} /> : entry.host ? <Server size={15} /> : <SquareTerminal size={15} />}
+          }} aria-selected={entry.id === active && activeView === "terminal"} title={entry.name} onClick={() => pickTab(entry.id)}
+            onDoubleClick={() => setRenameTab(entry)}>{entry.container ? <DockerIcon size={15} /> : entry.host ? <Server size={15} /> : <SquareTerminal size={15} />}
             <span>{entry.name}</span><i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
               aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} /></button>
           <IconButton label={`关闭 ${entry.name}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
@@ -1416,7 +1433,7 @@ function App() {
         <Activity size={16} />
       </IconButton>}
       <div className="app-actions">
-        {updates.available && <button type="button" className="pill update-badge" onClick={updates.showAvailable}>{updates.ready ? "重启更新" : "更新"} v{updates.available.version.replace(/^v/i, "")}</button>}
+        {updates.available && <button type="button" className="pill update-badge" onClick={() => { updates.showAvailable(); setSettingsOpen("about"); }}>{updates.ready ? "重启更新" : "更新"} <span className="mono">v{updates.available.version.replace(/^v/i, "")}</span></button>}
         {customTitleBar && desktopWindow && <div className="window-buttons">
           <IconButton label="最小化" onClick={() => windowAction(() => desktopWindow.minimize())}><Minus size={15} /></IconButton>
           <IconButton label="最大化或还原" onClick={() => windowAction(() => desktopWindow.toggleMaximize())}><Maximize2 size={13} /></IconButton>
@@ -1424,7 +1441,7 @@ function App() {
         </div>}
       </div>
     </header>
-    <div className={monitorSummaryVisible ? "app-body with-monitor-summary" : "app-body"}
+    <div className={monitorSummaryVisible && dock === "collapsed" ? "app-body with-monitor-summary" : "app-body"}
       style={{ "--right-width": layout.right + "px" } as CSSProperties}>
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
@@ -1531,7 +1548,7 @@ function App() {
         </main>
       </div>
       {!home && <Telemetry session={monitorSession} expanded={layout.showMetrics} compact={monitorSummaryVisible}
-        compactTarget={dock === "full" ? null : terminalSpace} toggle={toggleMetrics}>
+        compactTarget={dock === "collapsed" ? terminalSpace : statusMonitor} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
           {inspector === "containers" && <div className="inspector-content">
@@ -1557,6 +1574,7 @@ function App() {
         <div className="workspace-transfer" ref={setTransferStatusHost} />
       </div>
       <div className="workspace-location">
+        <div className="status-monitor" ref={setStatusMonitor} />
         {statusPath && <span className="filename mono" title={statusPath}>{statusPath}</span>}
         <span className="mono">UTF-8</span>
       </div>
@@ -1636,8 +1654,8 @@ function App() {
     </Modal>}
     {settingsOpen && <PreferencesDialog key={settingsOpen} initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
       windowSizing={windowSizing} automaticSync={automaticSync} dark={dark} close={() => setSettingsOpen(false)}
-      updates={updates} />}
-    <UpdateNotice updates={updates} connected={Object.values(online).some(Boolean)} />
+      updates={updates} connected={Object.values(online).some(Boolean)} />}
+    {!settingsOpen && <UpdateNotice updates={updates} />}
     {importOpen && <SshImport external={importOpen === "external"} existing={hosts} ssh={preferences.ssh}
       close={() => setImportOpen(undefined)} save={(rows) => {
         const createdAt = new Date().toISOString();
