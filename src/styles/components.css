@@ -425,7 +425,7 @@
 .update-announcement {
   position: fixed;
   z-index: 11;
-  inset: auto 16px 44px auto;
+  inset: auto 16px 16px auto;
   overflow: auto;
 }
 body:has(dialog[open]) .update-announcement { visibility: hidden; }
@@ -490,16 +490,16 @@ body:has(dialog[open]) .update-announcement { visibility: hidden; }
   border-radius: calc(var(--panel-radius) - 1px) calc(var(--panel-radius) - 1px) 0 0;
 }
 .monitor-panel > .inspector-tools {
-  border-block-start: 1px solid var(--glass-rim);
+  border-block-start: 1px solid var(--edge);
   border-radius: 0 0 calc(var(--panel-radius) - 1px) calc(var(--panel-radius) - 1px);
 }
 .monitor-panel .docker.compact { background: transparent; }
-.monitor-panel .inspector-tools { background: var(--surface-subtle); }
+.monitor-panel .inspector-tools { background: transparent; }
 .metrics :is(.metric, .network-panel, .disk) {
-  border: 1px solid var(--glass-rim);
-  border-radius: var(--popup-radius);
-  background: var(--surface-subtle);
-  box-shadow: var(--glass-bevel);
+  border: 0;
+  border-radius: var(--panel-radius);
+  background: var(--surface-card);
+  box-shadow: var(--glass-card-bevel);
 }
 .monitor-panel > .resizer.x { position: absolute; z-index: 5; inset: 0 auto 0 -1px; height: 100%; }
 .metric-chip { --tone: var(--accent); position: relative; display: grid; justify-items: center; gap: 3px; width: 100%; font-size: 10px; color: var(--muted); white-space: nowrap; }
@@ -596,15 +596,12 @@ body:has(dialog[open]) .update-announcement { visibility: hidden; }
   box-shadow: var(--glass-bevel);
 }
 .terminal-island[data-terminal="true"] > .terminal-toolbar {
-  background: color-mix(in srgb, var(--terminal-base) 72%, transparent);
-  border-block-end: 1px solid color-mix(in srgb, var(--terminal-fg) 12%, transparent);
+  background: color-mix(in srgb, var(--terminal-base) 56%, transparent);
+  border-block-end: 1px solid color-mix(in srgb, var(--terminal-fg) 6%, transparent);
 }
 @media (prefers-reduced-transparency: reduce) {
   .terminal-island { --terminal-bg: var(--terminal-base); }
   .terminal-island[data-terminal="true"] > .terminal-toolbar { background: var(--terminal-base); }
-}
-.with-monitor-summary .terminal-island[data-terminal="true"] > .terminals:not(.terminal-suspended) {
-  margin-inline-end: calc(var(--summary-gutter) + 6px);
 }
 
 .terminal-space > .monitor-dock { inset-inline-end: 8px; }

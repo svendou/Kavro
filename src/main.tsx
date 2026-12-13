@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Activity, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, ChevronUp, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -584,12 +584,8 @@ function App() {
   const monitorSession = page === "docker" ? dockerSession : terminalMonitorSession ?? null;
   const fileSession = page === "docker" ? dockerSession : session;
   const fileTab = page === "docker" ? dockerHost : tab;
-  const statusTab = home ? undefined : fileTab;
-  const statusOnline = Boolean(statusTab && online[statusTab.focusedPaneId]) || Boolean(!home && fileSession);
-  const statusName = statusTab?.name ?? "未选择会话";
-  const monitorInStatusBar = page === "docker" || dock !== "collapsed";
   const monitorSummaryVisible = !home && Boolean(monitorSession)
-    && (page === "docker" || (layout.showMonitorSummary && (monitorInStatusBar || !layout.showMetrics)));
+    && (page === "docker" || (layout.showMonitorSummary && !layout.showMetrics));
   const monitorControl = <span className="monitor-control">
     <IconButton label={layout.showMetrics ? "收起主机监控" : "主机监控摘要"} disabled={!monitorSession}
       active={Boolean(monitorSession) && (layout.showMetrics || monitorSummaryVisible)}
@@ -1312,8 +1308,7 @@ function App() {
   </div>;
 
   const tabList = useRef<HTMLDivElement>(null);
-  const [terminalSpace, setTerminalSpace] = useState<HTMLDivElement | null>(null);
-  const [statusMonitor, setStatusMonitor] = useState<HTMLDivElement | null>(null);
+  const [headerMonitor, setHeaderMonitor] = useState<HTMLDivElement | null>(null);
   const hasSessionTabs = tabs.length > 0;
   useEffect(() => {
     const list = tabList.current;
@@ -1436,7 +1431,10 @@ function App() {
       </nav>
       {sessionTabs}
       <div className="title-drag" data-tauri-drag-region />
+      <div className="header-monitor" ref={setHeaderMonitor} />
       <div className="panel-toggles" aria-label="工作区面板">
+        <IconButton label="文件传输" active={dock !== "collapsed"} disabled={!hasDesktop}
+          onClick={toggleFiles}><Files size={16} /></IconButton>
         <IconButton label="命令面板" onClick={() => setPaletteOpen(true)}><CommandIcon size={16} /></IconButton>
         <IconButton label="快捷指令库" active={workspaceView === "commands" && showLeftPane} onClick={toggleCommands} onContextMenu={(event) => {
           event.preventDefault();
@@ -1464,7 +1462,7 @@ function App() {
         </div>}
       </div>
     </header>
-    <div className={monitorSummaryVisible && !monitorInStatusBar ? "app-body with-monitor-summary" : "app-body"}
+    <div className="app-body"
       style={{ "--right-width": layout.right + "px" } as CSSProperties}>
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
@@ -1478,7 +1476,7 @@ function App() {
           moveHost={moveHost} collapse={() => setShowLeftPane(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
-          <div ref={setTerminalSpace} className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
+          <div className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
             inert={dock === "full"} aria-hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区" data-terminal={page === "terminal" && Boolean(tab)}
               style={{
@@ -1570,7 +1568,7 @@ function App() {
         </main>
       </div>
       {!home && <Telemetry session={monitorSession} expanded={layout.showMetrics} compact={monitorSummaryVisible}
-        compactTarget={monitorInStatusBar ? statusMonitor : terminalSpace} toggle={toggleMetrics}>
+        compactTarget={headerMonitor} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
           {inspector === "containers" && <div className="inspector-content">
@@ -1582,21 +1580,6 @@ function App() {
         </section>
       </Telemetry>}
     </div>
-    <footer className="workspace-status">
-      <div className="workspace-connection" title={statusTab ? statusName : undefined}>
-        {statusTab && <i className={statusOnline ? "status-dot connected" : "status-dot"} aria-hidden="true" />}
-        <span>{statusName}</span>
-        {statusTab && <span className="workspace-connection-state">{statusOnline ? "已连接" : "未连接"}</span>}
-      </div>
-      <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
-        disabled={!hasDesktop} onClick={toggleFiles}>
-        <Files size={14} />文件传输<ChevronUp size={12} />
-      </button>
-      <div className="workspace-monitor-actions">
-        <div className="status-monitor" ref={setStatusMonitor} />
-        {page === "terminal" && tab && dock === "full" && monitorControl}
-      </div>
-    </footer>
     {paletteOpen && <CommandPalette hosts={hosts} dismiss={() => setPaletteOpen(false)} connect={pickHost}
       openCommand={(command) => setPaletteCommand({ command, session })} />}
     {paletteCommand && <ShortcutDialog command={paletteCommand.command}

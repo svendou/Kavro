@@ -57,7 +57,6 @@ function NetworkChart({ points }: { points: NetworkPoint[] }) {
     <defs>{[[rxGradient, "var(--monitor-rx)"], [txGradient, "var(--monitor-tx)"]].map(([key, color]) => <linearGradient key={key} id={key} x2="0" y2="1">
       <stop stopColor={color} stopOpacity=".35" /><stop offset="1" stopColor={color} stopOpacity="0" />
     </linearGradient>)}</defs>
-    <path d="M0 49 H234 M0 25 H234" stroke="var(--edge)" vectorEffect="non-scaling-stroke" />
     {points.length > 1 && ([[curve("rx"), rxGradient, "var(--monitor-rx)"], [curve("tx"), txGradient, "var(--monitor-tx)"]] as const).map(([path, gradient, color]) =>
       <g key={gradient}><path d={path + ` L234 ${height} H${234 - (points.length - 1) * 10} Z`} fill={`url(#${gradient})`} />
         <path d={path} fill="none" stroke={color} vectorEffect="non-scaling-stroke" strokeWidth="1.5" /></g>)}

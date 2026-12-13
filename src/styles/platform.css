@@ -1,4 +1,4 @@
-.window-buttons { display: flex; height: 42px; margin-inline-start: 12px; }
+.window-buttons { display: flex; height: 44px; margin-inline-start: 10px; }
 .window-buttons .icon { width: 43px; height: 100%; border: 0; border-radius: 0; }
 .window-buttons .icon:last-child:hover { background: #a42b3e; color: #fff; }
 .app-header.mac-title { padding-left: 78px; -webkit-font-smoothing: antialiased; }

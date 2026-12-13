@@ -50,7 +50,7 @@
 .modal :is(.select-trigger, .pill:not(.primary)):hover:enabled { background: var(--recess-hover); }
 :is(.asset-filter, .docker-search, .file-path > input, .file-path-display):hover { background: var(--recess-hover); }
 .select-options [aria-selected="true"] { color: var(--accent); background: var(--surface-selected); }
-.toast { bottom: 38px; }
+.toast { bottom: 16px; }
 .sync-method .pill { white-space: normal; }
 .file-columns, .file-row { font-variant-numeric: tabular-nums; }
 @supports (corner-shape: squircle) {
@@ -135,7 +135,7 @@
   .workspace-nav .icon-caption { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace-nav::before, .title-tabs .tab-list::before, .status-xftp, .status-xftp > svg:last-child,
+  .workspace-nav::before, .title-tabs .tab-list::before,
   .metric-mini-ring circle + circle, .desk > .assets .group-caret { transition: none; }
   .monitor-dock:not(.expanded), .dock-space.split > .file-dock, .asset-list .folder-children { animation: none; }
 }
@@ -378,9 +378,9 @@
 @media (prefers-reduced-motion: reduce) { .transfer-active { animation: none; } }
 .docker-toolbar .panel-actions .docker-glass-action {
   min-height: 30px;
-  border-radius: var(--control-radius);
+  border-radius: var(--pill-radius);
   border-color: var(--glass-rim);
-  background: var(--glass-fill);
+  background: var(--surface-glass);
   box-shadow: var(--glass-bevel);
 }
 .docker-toolbar .panel-actions .docker-glass-action:hover:enabled,
@@ -390,21 +390,38 @@
   background: var(--surface-selected);
 }
 .docker-refresh.docker-glass-action { width: 30px; }
-.status-monitor:empty { display: none; }
-.status-monitor > .monitor-dock:not(.expanded) {
+.header-monitor > .monitor-dock:not(.expanded) {
   position: static;
   width: auto;
   translate: none;
   animation: none;
 }
-.status-monitor .monitor-strip { flex-direction: row; gap: 4px; padding: 2px 4px; border-radius: var(--pill-radius); }
-.status-monitor .metric-chip { display: flex; gap: 2px; align-items: center; width: auto; }
-.status-monitor .metric-indicator { width: 14px; height: 14px; }
-.status-monitor .metric-mini-ring { display: none; }
-.status-monitor .metric-tooltip { inset: auto 0 calc(100% + 8px) auto; transform: none; }
-.status-monitor .monitor-offline { writing-mode: horizontal-tb; white-space: nowrap; }
-@media (max-width: 960px) {
-  .status-monitor .metric-chip:nth-child(-n + 3) { display: none; }
+.header-monitor .monitor-strip {
+  flex-direction: row;
+  gap: 6px;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: var(--pill-radius);
+  box-shadow: var(--glass-bevel);
+}
+.header-monitor .metric-chip {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  width: auto;
+  padding: 3px 5px;
+  border-radius: var(--pill-radius);
+}
+.header-monitor .metric-indicator { width: 14px; height: 14px; color: var(--muted); }
+.header-monitor .metric-chip.cpu .metric-indicator { color: var(--accent); }
+.header-monitor .metric-mini-ring { display: none; }
+.header-monitor .metric-tooltip { inset: calc(100% + 8px) 0 auto auto; transform: none; }
+.header-monitor .monitor-offline { writing-mode: horizontal-tb; white-space: nowrap; }
+@media (max-width: 1120px) {
+  .header-monitor .metric-chip:nth-child(-n + 3) { display: none; }
+}
+@media (max-width: 820px) {
+  .header-monitor { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tab-list { scroll-behavior: auto; }
