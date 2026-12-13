@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Activity, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, Command as CommandIcon, Files, FolderOpen, FolderSync, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, ChevronUp, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -595,8 +595,8 @@ function App() {
   const monitorSession = page === "docker" ? dockerSession : terminalMonitorSession ?? null;
   const fileSession = page === "docker" ? dockerSession : session;
   const fileTab = page === "docker" ? dockerHost : tab;
-  const monitorSummaryVisible = !home && Boolean(monitorSession)
-    && (page === "docker" || (layout.showMonitorSummary && !layout.showMetrics));
+  const monitorSummaryVisible = !home && Boolean(monitorSession) && page === "terminal"
+    && dock !== "full" && layout.showMonitorSummary && !layout.showMetrics;
   const monitorControl = <span className="monitor-control">
     <IconButton label={layout.showMetrics ? "收起主机监控" : "主机监控摘要"} disabled={!monitorSession}
       active={Boolean(monitorSession) && (layout.showMetrics || monitorSummaryVisible)}
@@ -1315,7 +1315,8 @@ function App() {
   </div>;
 
   const tabList = useRef<HTMLDivElement>(null);
-  const [headerMonitor, setHeaderMonitor] = useState<HTMLDivElement | null>(null);
+  const [terminalSpace, setTerminalSpace] = useState<HTMLDivElement | null>(null);
+  const [headerTransfers, setHeaderTransfers] = useState<HTMLDivElement | null>(null);
   const hasSessionTabs = tabs.length > 0;
   useEffect(() => {
     const list = tabList.current;
@@ -1438,12 +1439,7 @@ function App() {
       </nav>
       {sessionTabs}
       <div className="title-drag" data-tauri-drag-region />
-      <div className="header-monitor" ref={setHeaderMonitor} />
-      <button type="button" className={"xftp-pill glass-control" + (dock !== "collapsed" ? " selected" : "")}
-        aria-pressed={dock !== "collapsed"} disabled={!hasDesktop} onClick={toggleFiles}
-        title="切换 SFTP 文件传输面板">
-        <FolderSync size={15} /><span>文件传输</span>
-      </button>
+      <div className="header-transfers" ref={setHeaderTransfers} />
       <div className="panel-toggles" aria-label="工作区面板">
         <IconButton label="命令面板" onClick={() => setPaletteOpen(true)}><CommandIcon size={16} /></IconButton>
         <IconButton label="快捷指令库" active={workspaceView === "commands" && showLeftPane} onClick={toggleCommands} onContextMenu={(event) => {
@@ -1486,7 +1482,7 @@ function App() {
           moveHost={moveHost} collapse={() => setShowLeftPane(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
         <main className="workbench">
-          <div className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
+          <div ref={setTerminalSpace} className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
             inert={dock === "full"} aria-hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区" data-terminal={page === "terminal" && Boolean(tab)}
               style={{
@@ -1574,11 +1570,11 @@ function App() {
             }} />}
           <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={fileSession} serverId={fileTab?.host?.id}
             serverName={fileTab?.host?.name ?? fileTab?.name} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} onTransferActivity={onTransferActivity}
-            cwd={fileSession ? paths[fileSession] : undefined} /></div>
+            cwd={fileSession ? paths[fileSession] : undefined} queueTarget={headerTransfers} /></div>
         </main>
       </div>
       {!home && <Telemetry session={monitorSession} expanded={layout.showMetrics} compact={monitorSummaryVisible}
-        compactTarget={headerMonitor} toggle={toggleMetrics}>
+        compactTarget={terminalSpace} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
           {inspector === "containers" && <div className="inspector-content">
@@ -1589,6 +1585,12 @@ function App() {
             connected={Boolean(session)} insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark} openLibrary={showCommands} header={inspectorTabs} />}
         </section>
       </Telemetry>}
+    </div>
+    <div className="xftp-bar">
+      <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
+        disabled={!hasDesktop} onClick={toggleFiles}>
+        <Files size={13} />文件传输<ChevronUp size={12} />
+      </button>
     </div>
     {paletteOpen && <CommandPalette hosts={hosts} dismiss={() => setPaletteOpen(false)} connect={pickHost}
       openCommand={(command) => setPaletteCommand({ command, session })} />}

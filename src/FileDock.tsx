@@ -3,7 +3,7 @@ import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } fr
 import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, Archive, ChevronRight, Eye, EyeOff, File, Pencil, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2, X } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpDown, ArrowUpFromLine, Archive, ChevronRight, Eye, EyeOff, File, Pencil, FileCode2, FileText, FolderPlus, FolderOpen, Link2, Maximize2, Minimize2, Minus, RefreshCw, Unlink2, X } from "lucide-react";
 import { bytes, hasDesktop, nativeDropPoint, isWindows, id, message, request } from "./data";
 import type { Directory, Entry, Progress } from "./data";
 import { isMac } from "./preferences";
@@ -22,8 +22,11 @@ type TransferConflict = { server: string; name: string; directory: string; uploa
 type TransferResult = { text: string; error?: boolean; path?: string };
 type TransferOutcome = TransferResult & { at: number };
 type TransferBatch = {
-  server: string; files: string[]; token?: string; name: string; progress?: Progress; rate?: number;
+  server: string; files: string[]; token?: string; name: string; upload: boolean; progress?: Progress; rate?: number;
   completed: number; total?: number; conflict?: TransferConflict; cancelling?: boolean;
+};
+type TransferRecord = {
+  id: string; server: string; name: string; upload: boolean; summary: string; at: number; error?: boolean;
 };
 
 export type DockMode = "collapsed" | "split" | "full";
@@ -671,10 +674,10 @@ function TransferStatus({ batch, showProgress }: { batch: TransferBatch; showPro
   </>;
 }
 
-export function FileDock({ mode, setMode, session, serverId, serverName, cwd, options, refreshFiles, dark, onTransferActivity }: {
+export function FileDock({ mode, setMode, session, serverId, serverName, cwd, options, refreshFiles, dark, onTransferActivity, queueTarget }: {
   mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; serverId?: string; serverName?: string; cwd?: string;
   onTransferActivity: (serverId: string, active: boolean) => void;
-  options: Preferences["sftp"]; refreshFiles: number; dark: boolean;
+  options: Preferences["sftp"]; refreshFiles: number; dark: boolean; queueTarget?: HTMLElement | null;
 }) {
   const [follow, setFollow] = useState(options.follow);
   useEffect(() => setFollow(options.follow), [options.follow]);
@@ -688,6 +691,11 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
   const [actionError, setActionError] = useState("");
   const [manage, setManage] = useState<{ session: string | null; serverId?: string; directory: string; action: FileChange["action"]; entries: Entry[] }>();
   const [batches, setBatches] = useState(new Map<string, TransferBatch>());
+  const [history, setHistory] = useState<TransferRecord[]>([]);
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [popoverTab, setPopoverTab] = useState<"active" | "completed">("active");
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [allServers, setAllServers] = useState(false);
   const [selectedConflict, setSelectedConflict] = useState<string>();
@@ -709,6 +717,22 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
   function setResult(result: TransferResult) { setFileFeedback({ ...result, at: Date.now(), serverKey: transferKey }); }
   const local = useDirectory(mode !== "collapsed", null, "", options.timeout, options.localPath, refreshFiles);
   const remote = useDirectory(mode !== "collapsed" && Boolean(session), session, follow ? cwd ?? "" : "", options.timeout, "", refreshFiles);
+  useEffect(() => {
+    if (!popoverOpen) return;
+    function onDown(event: globalThis.PointerEvent) {
+      const target = event.target as Node;
+      if (!popoverRef.current?.contains(target) && !triggerRef.current?.contains(target)) setPopoverOpen(false);
+    }
+    function onKey(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") setPopoverOpen(false);
+    }
+    document.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [popoverOpen]);
   function updateBatch(key: string, update: (current: TransferBatch) => TransferBatch) {
     setBatches((previous) => {
       const current = previous.get(key);
@@ -725,7 +749,7 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
     const countToken = id();
     task.token = countToken;
     setBatches((previous) => new Map(previous).set(key, {
-      server, files: targets.map(({ name }) => name), name: "正在统计文件…", token: countToken, completed: 0,
+      server, files: targets.map(({ name }) => name), name: "正在统计文件…", upload: targets[0].upload, token: countToken, completed: 0,
     }));
     let attempted = false;
     let transferredFiles = 0;
@@ -823,10 +847,15 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
       const omissions = skipped ? "已跳过 " + skipped + " 个文件" : "";
       const outcome = { at: Date.now(), text: [server, success, omissions].filter(Boolean).join(" · "), path: upload ? remoteDir : localDir };
       setOutcomes((previous) => new Map(previous).set(key, outcome));
+      const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
+      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: [success, omissions].filter(Boolean).join(" · "), at: Date.now() }, ...prev].slice(0, 50));
     } catch (error) {
       const partial = transferredFiles + currentFiles;
-      const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " / " + Math.max(total, partial) + " 个文件 · " : "") + message(error), error: true };
+      const reason = message(error);
+      const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " / " + Math.max(total, partial) + " 个文件 · " : "") + reason, error: true };
       setOutcomes((previous) => new Map(previous).set(key, outcome));
+      const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
+      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true }, ...prev].slice(0, 50));
     } finally {
       if (attempted) (upload ? remote : local).refresh();
       running.current.delete(key);
@@ -1108,5 +1137,87 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
       remote.refresh();
       setResult({ text: "已保存 " + edit.name });
     }} /></Suspense>}
+    {queueTarget && createPortal((() => {
+      const activeEntries = Array.from(batches.entries());
+      const totalRate = activeEntries.reduce((sum, [, batch]) => sum + (batch.rate ?? 0), 0);
+      const formatTime = (ts: number) => new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+      return <div className="transfer-center">
+        <button ref={triggerRef} type="button"
+          className={"transfer-trigger glass-control" + (activeEntries.length ? " active" : "") + (popoverOpen ? " open" : "")}
+          aria-expanded={popoverOpen} aria-haspopup="dialog" aria-label="全局传输队列"
+          title={activeEntries.length ? `${activeEntries.length} 个传输任务进行中` : "传输任务中心"}
+          onClick={() => setPopoverOpen((open) => !open)}>
+          {activeEntries.length ? <>
+            <span className="transfer-ring" aria-hidden="true" />
+            <span className="transfer-count mono">{activeEntries.length}</span>
+            {totalRate > 0 && <span className="transfer-rate mono">{bytes(totalRate)}/s</span>}
+          </> : <ArrowUpDown size={15} />}
+        </button>
+        {popoverOpen && <div ref={popoverRef} className="transfer-popover" role="dialog" aria-label="全局传输队列">
+          <header className="transfer-popover-header">
+            <div className="transfer-popover-title">
+              <strong>传输任务</strong>
+              {totalRate > 0 && <span className="transfer-speed-badge mono">{bytes(totalRate)}/s</span>}
+            </div>
+            <div className="transfer-popover-actions">
+              {history.length > 0 && <button type="button" className="text-action" onClick={() => setHistory([])}>清空记录</button>}
+              <button type="button" className="icon" aria-label="关闭传输队列" onClick={() => setPopoverOpen(false)}><X size={14} /></button>
+            </div>
+          </header>
+          <div className="transfer-popover-tabs" role="tablist">
+            <button type="button" role="tab" aria-selected={popoverTab === "active"}
+              className={popoverTab === "active" ? "selected" : ""}
+              onClick={() => setPopoverTab("active")}>
+              进行中 <span className="mono">{activeEntries.length}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={popoverTab === "completed"}
+              className={popoverTab === "completed" ? "selected" : ""}
+              onClick={() => setPopoverTab("completed")}>
+              已完成 <span className="mono">{history.length}</span>
+            </button>
+          </div>
+          <div className="transfer-popover-list">
+            {popoverTab === "active" ? (activeEntries.length ? activeEntries.map(([key, batch]) => {
+              const pct = batch.progress?.total
+                ? Math.min(100, Math.round((batch.progress.copied / batch.progress.total) * 100))
+                : batch.total ? Math.min(100, Math.round((batch.completed / batch.total) * 100)) : 0;
+              return <div key={key} className="transfer-item">
+                <div className="transfer-item-head">
+                  <span className={"transfer-dir " + (batch.upload ? "upload" : "download")} aria-hidden="true">
+                    {batch.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                  </span>
+                  <strong title={batch.name}>{batch.name}</strong>
+                  <span className="transfer-server-tag">{batch.server}</span>
+                </div>
+                <progress max={100} value={pct} />
+                <div className="transfer-item-meta">
+                  <span className="mono">
+                    {pct}%{batch.total ? ` · ${batch.completed}/${batch.total}` : ""}
+                    {batch.rate ? ` · ${bytes(batch.rate)}/s` : ""}
+                  </span>
+                  <div className="transfer-item-actions">
+                    {batch.conflict && <button type="button" className="text-action" onClick={() => { setSelectedConflict(key); setPopoverOpen(false); }}>处理冲突</button>}
+                    <button type="button" className="text-action danger" disabled={batch.cancelling} onClick={() => cancelBatch(key)}>取消</button>
+                  </div>
+                </div>
+              </div>;
+            }) : <p className="transfer-empty muted">当前没有进行中的传输任务</p>)
+            : (history.length ? history.map((item) => <div key={item.id} className="transfer-item done">
+                <div className="transfer-item-head">
+                  <span className={"transfer-dir " + (item.upload ? "upload" : "download")} aria-hidden="true">
+                    {item.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                  </span>
+                  <strong title={item.name}>{item.name}</strong>
+                  <span className="transfer-server-tag">{item.server}</span>
+                </div>
+                <div className="transfer-item-meta">
+                  <span className={item.error ? "inline-error" : "muted"}>{item.summary}</span>
+                  <span className="mono muted">{formatTime(item.at)}</span>
+                </div>
+              </div>) : <p className="transfer-empty muted">暂无已完成传输记录</p>)}
+          </div>
+        </div>}
+      </div>;
+    })(), queueTarget)}
   </section>;
 }
