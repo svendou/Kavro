@@ -410,6 +410,7 @@ async fn open_host_window(
         .transparent(true)
         .effects(
             tauri::window::EffectsBuilder::new()
+                .effect(tauri::window::Effect::Acrylic)
                 .effect(tauri::window::Effect::Mica)
                 .build(),
         );

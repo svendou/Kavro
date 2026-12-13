@@ -103,7 +103,7 @@ code, kbd, .mono { font-family: var(--font-code); font-variant-numeric: tabular-
   background: var(--surface-sidebar);
   border: 1px solid var(--glass-rim);
   border-radius: var(--panel-radius);
-  box-shadow: var(--glass-bevel), 0 5px 14px #11182326;
+  box-shadow: var(--glass-bevel), var(--glass-panel-shadow);
 }
 .workbench :is(.terminal-island, .file-dock) {
   border-color: var(--edge);
@@ -131,7 +131,7 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .pill.primary:hover:enabled { background: var(--primary-hover); color: var(--primary); }
 .pill.danger { color: var(--danger); }
 .assets, .workbench, .inspector { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.asset-filter { margin: 11px 9px 8px; display: flex; align-items: center; padding: 0 8px; gap: 6px; height: 32px; background: var(--recess); color: var(--muted); border: 1px solid var(--edge); border-radius: var(--control-radius); }
+.asset-filter { margin: 10px 9px 8px; display: flex; align-items: center; padding: 0 10px; gap: 6px; height: 32px; background: var(--recess); color: var(--muted); border: 1px solid var(--edge); border-radius: var(--pill-radius); }
 .asset-filter input { width: 100%; min-width: 0; background: transparent; border: 0; color: var(--text); }
 .asset-filter:focus-within { border-color: var(--accent); }
 .asset-filter input:focus-visible { outline: none; }
@@ -355,8 +355,8 @@ progress::-moz-progress-bar { background: linear-gradient(90deg, var(--brand), v
 .docker:not(.compact) .docker-body > .docker-connect-empty { min-height: 100%; }
 .docker-row { display: flex; align-items: center; gap: 10px; padding: 4px 8px; border-radius: var(--control-radius); }
 .docker-row:is(:hover, :focus-within) { background: var(--hover); }
-.docker-symbol { width: 29px; height: 29px; display: grid; place-items: center; flex: none; border-radius: var(--control-radius); background: var(--surface-subtle); color: var(--muted); }
-.docker-symbol.running { color: var(--good); background: color-mix(in srgb, var(--good) 14%, var(--panel)); }
+.docker-symbol { width: 29px; height: 29px; display: grid; place-items: center; flex: none; border-radius: var(--control-radius); background: var(--surface-subtle); color: var(--muted); box-shadow: var(--glass-card-bevel); }
+.docker-symbol.running { color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent), var(--glass-card-bevel); }
 .docker-name { min-width: 0; flex: 1; display: grid; gap: 3px; }
 .docker-name strong, .docker-name span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .docker-name strong { font-weight: 580; }

@@ -18,7 +18,7 @@
         "decorations": false,
         "shadow": true,
         "transparent": true,
-        "windowEffects": { "effects": ["mica"] }
+        "windowEffects": { "effects": ["acrylic", "mica"] }
       }
     ]
   }

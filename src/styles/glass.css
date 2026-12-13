@@ -146,8 +146,12 @@
   background: var(--glass-content);
   box-shadow: var(--glass-bevel);
 }
-:is(.asset-workbench-toolbar, .docker-toolbar, .file-toolbar, .monitor-panel > .panel-header, .telemetry > .panel-header, .modal > .panel-header, .settings-page-picker, .pane-label) {
+:is(.asset-workbench-toolbar, .docker-toolbar, .file-toolbar, .modal > .panel-header, .settings-page-picker, .pane-label) {
   background: var(--glass-toolbar);
+}
+.inspector-tools .docker-toolbar {
+  background: transparent;
+  box-shadow: none;
 }
 :is(.asset-table thead, .file-columns, .docker-image-columns) { background: var(--glass-table-heading); }
 .file-columns {
@@ -436,6 +440,7 @@
     --glass-fill: var(--panel);
     --surface-chrome: var(--surface-toolbar);
     --surface-sidebar: var(--panel);
+    --surface-glass-panel: var(--panel);
     --glass-blur: none;
     --glass-modal-fill: var(--panel);
     --glass-content: var(--workbench-canvas);
