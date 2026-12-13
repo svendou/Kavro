@@ -41,6 +41,12 @@ export const appThemes = {
   light: { name: "浅色" },
 } as const;
 
+export const glassStyles = {
+  clear: { name: "高通透" },
+  balanced: { name: "平衡" },
+  frosted: { name: "磨砂" },
+} as const;
+
 export const palettes = {
   obsidian: {
     name: "Cold Obsidian",
@@ -313,6 +319,7 @@ export function shortcutLabel(chord: string) {
 
 export type Preferences = {
   appTheme: keyof typeof appThemes;
+  glassStyle: keyof typeof glassStyles;
   terminalPalette: keyof typeof palettes;
   lightTerminal: boolean;
   terminalFont: keyof typeof terminalFonts;
@@ -334,7 +341,7 @@ export type Preferences = {
   ssh: typeof sshDefaults;
 };
 export const defaults: Preferences = {
-  appTheme: "dark", terminalPalette: "obsidian", lightTerminal: false, terminalFont: "maple", size: 13.5,
+  appTheme: "dark", glassStyle: "balanced", terminalPalette: "obsidian", lightTerminal: false, terminalFont: "maple", size: 13.5,
   shortcutClick: "paste", windowMode: "fit", windowPreset: "1920x1080", networkProxy: "",
   windowCustomSize: { width: 1440, height: 900 }, rememberOnResize: true,
   hotkeyPlatform: isMac ? "macos" : "other",
@@ -371,6 +378,7 @@ export function readPreferences(): Preferences {
     const { webgl: _legacyWebgl, ...terminal } = (value.terminal ?? {}) as Partial<Preferences["terminal"]> & { webgl?: boolean };
     return {
       appTheme: value.appTheme && Object.hasOwn(appThemes, value.appTheme) ? value.appTheme : defaults.appTheme,
+      glassStyle: value.glassStyle && Object.hasOwn(glassStyles, value.glassStyle) ? value.glassStyle : defaults.glassStyle,
       terminalPalette: terminalPalette && Object.hasOwn(palettes, terminalPalette) ? terminalPalette : defaults.terminalPalette,
       lightTerminal: value.lightTerminal === true,
       terminalFont: value.terminalFont && Object.hasOwn(terminalFonts, value.terminalFont) ? value.terminalFont : defaults.terminalFont,

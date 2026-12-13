@@ -115,8 +115,9 @@
 .command-list .folder-children :is(.command-open > svg, .group-row > .folder-icon) { flex: none; inline-size: 16px; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #969696; }
 .status-dot.connected { background: var(--metric-download); box-shadow: 0 0 8px color-mix(in srgb, var(--metric-download) 60%, transparent); }
-.host .menu-trigger { opacity: 0; }
-.host:hover .menu-trigger, .host:focus-within .menu-trigger, .host .menu-trigger[aria-expanded="true"] { opacity: 1; }
+.host .menu-trigger, .host .host-copy { opacity: 0; transition: opacity var(--micro-duration) var(--micro-easing); }
+.host:hover :is(.menu-trigger, .host-copy), .host:focus-within :is(.menu-trigger, .host-copy), .host .menu-trigger[aria-expanded="true"] { opacity: 1; }
+.host .host-copy { width: 24px; height: 24px; }
 .pane-slot.focused .pane-label { color: var(--accent); background: var(--surface-selected); }
 .action-menu { position: fixed; top: 0; left: 0; z-index: 12; width: 168px; max-height: calc(100dvh - 12px); overflow: auto; padding: 4px; background: var(--panel); border: 1px solid var(--edge); border-radius: var(--control-radius); }
 .action-menu button { display: block; width: 100%; min-height: 31px; text-align: left; background: transparent; border: none; border-radius: 4px; padding: 4px 7px; }

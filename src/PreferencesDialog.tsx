@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AppWindow, Check, Copy, SlidersHorizontal, CircleHelp, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal, Monitor, Moon, Sun } from "lucide-react";
-import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalBoldWeight, terminalFonts, terminalFontWeight, terminalLineHeight, terminalSizeLimits, terminalTheme, terminalShortcut, windowLimits, windowPresetGroups } from "./preferences";
+import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, glassStyles, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalBoldWeight, terminalFonts, terminalFontWeight, terminalLineHeight, terminalSizeLimits, terminalTheme, terminalShortcut, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField, useSlidingIndicator } from "./ui";
 import { GitHubSync } from "./GitHubSync";
@@ -143,6 +143,15 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
                   onClick={() => update({ ...value, appTheme: id })}>
                   <Icon size={16} aria-hidden="true" />{appThemes[id].name}
                 </button>)}
+            </div>
+          </SettingSection>
+          <SettingSection title="液态玻璃通透度">
+            <div className="theme-options" role="group" aria-label="液态玻璃通透度">
+              {(["clear", "balanced", "frosted"] as const).map((id) => <button type="button" key={id}
+                aria-pressed={value.glassStyle === id}
+                onClick={() => update({ ...value, glassStyle: id })}>
+                {glassStyles[id].name}
+              </button>)}
             </div>
           </SettingSection>
           <SettingSection title="终端">

@@ -40,3 +40,27 @@
 @media (max-width: 960px) {
   .window-buttons .icon { width: 36px; }
 }
+
+/* User-selectable glass translucency levels */
+:root[data-glass="clear"] {
+  --surface-sidebar: var(--glass-sheen), color-mix(in srgb, var(--panel) 30%, transparent);
+  --surface-glass-panel: var(--glass-sheen), color-mix(in srgb, var(--panel) 32%, transparent);
+  --glass-content: color-mix(in srgb, var(--workbench-canvas) 54%, transparent);
+}
+:root[data-glass="clear"][data-window-material] {
+  --workspace-light: color-mix(in srgb, var(--window) 12%, transparent);
+}
+:root[data-glass="clear"] .terminal-island {
+  --terminal-bg: color-mix(in srgb, var(--terminal-base) 58%, transparent);
+}
+:root[data-glass="frosted"] {
+  --surface-sidebar: var(--glass-sheen), color-mix(in srgb, var(--panel) 72%, transparent);
+  --surface-glass-panel: var(--glass-sheen), color-mix(in srgb, var(--panel) 74%, transparent);
+  --glass-content: color-mix(in srgb, var(--workbench-canvas) 84%, transparent);
+}
+:root[data-glass="frosted"][data-window-material] {
+  --workspace-light: color-mix(in srgb, var(--window) 48%, transparent);
+}
+:root[data-glass="frosted"] .terminal-island {
+  --terminal-bg: color-mix(in srgb, var(--terminal-base) 88%, transparent);
+}

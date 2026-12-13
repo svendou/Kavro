@@ -26,7 +26,10 @@ type TransferBatch = {
   completed: number; total?: number; conflict?: TransferConflict; cancelling?: boolean;
 };
 type TransferRecord = {
-  id: string; server: string; name: string; upload: boolean; summary: string; at: number; error?: boolean;
+  id: string; server: string; name: string; upload: boolean; summary: string; at: number; error?: boolean; retryTargets?: Transfer[];
+};
+type QueuedTransfer = {
+  id: string; key: string; server: string; name: string; upload: boolean; targets: Transfer[];
 };
 
 export type DockMode = "collapsed" | "split" | "full";
@@ -691,6 +694,8 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
   const [actionError, setActionError] = useState("");
   const [manage, setManage] = useState<{ session: string | null; serverId?: string; directory: string; action: FileChange["action"]; entries: Entry[] }>();
   const [batches, setBatches] = useState(new Map<string, TransferBatch>());
+  const [queued, setQueued] = useState<QueuedTransfer[]>([]);
+  const pendingQueue = useRef<QueuedTransfer[]>([]);
   const [history, setHistory] = useState<TransferRecord[]>([]);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [popoverTab, setPopoverTab] = useState<"active" | "completed">("active");
@@ -739,10 +744,18 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
       return current ? new Map(previous).set(key, update(current)) : previous;
     });
   }
-  async function operate(targets: Transfer[]) {
-    if (!transferKey || running.current.has(transferKey) || !targets.length) return;
-    const key = transferKey;
-    const server = serverName ?? "远端服务器";
+  async function operate(targets: Transfer[], explicitKey?: string, explicitServer?: string) {
+    const resolvedKey = explicitKey ?? transferKey;
+    if (!resolvedKey || !targets.length) return;
+    const key: string = resolvedKey;
+    const server = explicitServer ?? serverName ?? "远端服务器";
+    if (running.current.has(key)) {
+      const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
+      const item: QueuedTransfer = { id: id(), key, server, name: label, upload: targets[0].upload, targets };
+      pendingQueue.current.push(item);
+      setQueued([...pendingQueue.current]);
+      return;
+    }
     const task: { cancelled: boolean; token?: string; conflict?: TransferConflict } = { cancelled: false };
     running.current.set(key, task);
     onTransferActivity(key, true);
@@ -855,18 +868,31 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
       const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " / " + Math.max(total, partial) + " 个文件 · " : "") + reason, error: true };
       setOutcomes((previous) => new Map(previous).set(key, outcome));
       const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
-      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true }, ...prev].slice(0, 50));
+      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true, retryTargets: targets }, ...prev].slice(0, 50));
     } finally {
       if (attempted) (upload ? remote : local).refresh();
       running.current.delete(key);
-      onTransferActivity(key, false);
+      const nextIndex = pendingQueue.current.findIndex((item) => item.key === key);
+      const nextQueued = nextIndex >= 0 ? pendingQueue.current.splice(nextIndex, 1)[0] : undefined;
+      if (nextQueued) {
+        setQueued([...pendingQueue.current]);
+      } else {
+        onTransferActivity(key, false);
+      }
       setBatches((previous) => {
         const next = new Map(previous);
         next.delete(key);
         return next;
       });
       setSelectedConflict((current) => current === key ? undefined : current);
+      if (nextQueued) {
+        window.setTimeout(() => void operate(nextQueued.targets, nextQueued.key, nextQueued.server), 0);
+      }
     }
+  }
+  function removeQueued(itemId: string) {
+    pendingQueue.current = pendingQueue.current.filter((item) => item.id !== itemId);
+    setQueued([...pendingQueue.current]);
   }
   function finishConflict(overwrite: boolean) {
     conflict?.resolve(overwrite);
@@ -1139,17 +1165,18 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
     }} /></Suspense>}
     {queueTarget && createPortal((() => {
       const activeEntries = Array.from(batches.entries());
+      const activeTotal = activeEntries.length + queued.length;
       const totalRate = activeEntries.reduce((sum, [, batch]) => sum + (batch.rate ?? 0), 0);
       const formatTime = (ts: number) => new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
       return <div className="transfer-center">
         <button ref={triggerRef} type="button"
-          className={"transfer-trigger glass-control" + (activeEntries.length ? " active" : "") + (popoverOpen ? " open" : "")}
+          className={"transfer-trigger glass-control" + (activeTotal ? " active" : "") + (popoverOpen ? " open" : "")}
           aria-expanded={popoverOpen} aria-haspopup="dialog" aria-label="全局传输队列"
-          title={activeEntries.length ? `${activeEntries.length} 个传输任务进行中` : "传输任务中心"}
+          title={activeTotal ? `${activeTotal} 个传输任务进行中或排队中` : "传输任务中心"}
           onClick={() => setPopoverOpen((open) => !open)}>
-          {activeEntries.length ? <>
+          {activeTotal ? <>
             <span className="transfer-ring" aria-hidden="true" />
-            <span className="transfer-count mono">{activeEntries.length}</span>
+            <span className="transfer-count mono">{activeTotal}</span>
             {totalRate > 0 && <span className="transfer-rate mono">{bytes(totalRate)}/s</span>}
           </> : <ArrowUpDown size={15} />}
         </button>
@@ -1168,7 +1195,7 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
             <button type="button" role="tab" aria-selected={popoverTab === "active"}
               className={popoverTab === "active" ? "selected" : ""}
               onClick={() => setPopoverTab("active")}>
-              进行中 <span className="mono">{activeEntries.length}</span>
+              进行中 <span className="mono">{activeTotal}</span>
             </button>
             <button type="button" role="tab" aria-selected={popoverTab === "completed"}
               className={popoverTab === "completed" ? "selected" : ""}
@@ -1177,31 +1204,48 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
             </button>
           </div>
           <div className="transfer-popover-list">
-            {popoverTab === "active" ? (activeEntries.length ? activeEntries.map(([key, batch]) => {
-              const pct = batch.progress?.total
-                ? Math.min(100, Math.round((batch.progress.copied / batch.progress.total) * 100))
-                : batch.total ? Math.min(100, Math.round((batch.completed / batch.total) * 100)) : 0;
-              return <div key={key} className="transfer-item">
+            {popoverTab === "active" ? (activeTotal ? <>
+              {activeEntries.map(([key, batch]) => {
+                const pct = batch.progress?.total
+                  ? Math.min(100, Math.round((batch.progress.copied / batch.progress.total) * 100))
+                  : batch.total ? Math.min(100, Math.round((batch.completed / batch.total) * 100)) : 0;
+                return <div key={key} className="transfer-item">
+                  <div className="transfer-item-head">
+                    <span className={"transfer-dir " + (batch.upload ? "upload" : "download")} aria-hidden="true">
+                      {batch.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                    </span>
+                    <strong title={batch.name}>{batch.name}</strong>
+                    <span className="transfer-server-tag">{batch.server}</span>
+                  </div>
+                  <progress max={100} value={pct} />
+                  <div className="transfer-item-meta">
+                    <span className="mono">
+                      {pct}%{batch.total ? ` · ${batch.completed}/${batch.total}` : ""}
+                      {batch.rate ? ` · ${bytes(batch.rate)}/s` : ""}
+                    </span>
+                    <div className="transfer-item-actions">
+                      {batch.conflict && <button type="button" className="text-action" onClick={() => { setSelectedConflict(key); setPopoverOpen(false); }}>处理冲突</button>}
+                      <button type="button" className="text-action danger" disabled={batch.cancelling} onClick={() => cancelBatch(key)}>取消</button>
+                    </div>
+                  </div>
+                </div>;
+              })}
+              {queued.map((item) => <div key={item.id} className="transfer-item">
                 <div className="transfer-item-head">
-                  <span className={"transfer-dir " + (batch.upload ? "upload" : "download")} aria-hidden="true">
-                    {batch.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                  <span className={"transfer-dir " + (item.upload ? "upload" : "download")} aria-hidden="true">
+                    {item.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
                   </span>
-                  <strong title={batch.name}>{batch.name}</strong>
-                  <span className="transfer-server-tag">{batch.server}</span>
+                  <strong title={item.name}>{item.name}</strong>
+                  <span className="transfer-server-tag">{item.server}</span>
                 </div>
-                <progress max={100} value={pct} />
                 <div className="transfer-item-meta">
-                  <span className="mono">
-                    {pct}%{batch.total ? ` · ${batch.completed}/${batch.total}` : ""}
-                    {batch.rate ? ` · ${bytes(batch.rate)}/s` : ""}
-                  </span>
+                  <span className="muted">排队等待中…</span>
                   <div className="transfer-item-actions">
-                    {batch.conflict && <button type="button" className="text-action" onClick={() => { setSelectedConflict(key); setPopoverOpen(false); }}>处理冲突</button>}
-                    <button type="button" className="text-action danger" disabled={batch.cancelling} onClick={() => cancelBatch(key)}>取消</button>
+                    <button type="button" className="text-action danger" onClick={() => removeQueued(item.id)}>移除</button>
                   </div>
                 </div>
-              </div>;
-            }) : <p className="transfer-empty muted">当前没有进行中的传输任务</p>)
+              </div>)}
+            </> : <p className="transfer-empty muted">当前没有进行中的传输任务</p>)
             : (history.length ? history.map((item) => <div key={item.id} className="transfer-item done">
                 <div className="transfer-item-head">
                   <span className={"transfer-dir " + (item.upload ? "upload" : "download")} aria-hidden="true">
@@ -1212,7 +1256,13 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
                 </div>
                 <div className="transfer-item-meta">
                   <span className={item.error ? "inline-error" : "muted"}>{item.summary}</span>
-                  <span className="mono muted">{formatTime(item.at)}</span>
+                  <div className="transfer-item-actions">
+                    {item.error && item.retryTargets && <button type="button" className="text-action" onClick={() => {
+                      setPopoverTab("active");
+                      void operate(item.retryTargets!, undefined, item.server);
+                    }}>重试</button>}
+                    <span className="mono muted">{formatTime(item.at)}</span>
+                  </div>
                 </div>
               </div>) : <p className="transfer-empty muted">暂无已完成传输记录</p>)}
           </div>

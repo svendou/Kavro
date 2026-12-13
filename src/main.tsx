@@ -1,15 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Activity, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, ChevronUp, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, CheckCircle2, Copy, FolderPlus, ChevronDown, ChevronRight, ChevronUp, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
 import { Docker, Telemetry } from "./Inspector";
 import { ClearDisplayIcon, ScriptIcon, TextEditorIcon } from "./ToolbarIcons";
-import { DockerLogs } from "./DockerLogs";
 import type { LogTarget } from "./DockerLogs";
 import { TerminalPane } from "./TerminalPane";
 import type { BroadcastInput, TerminalTool } from "./TerminalPane";
@@ -25,16 +24,12 @@ import type { Direction } from "./splits";
 import { Resizer } from "./Resizer";
 import { PasswordInput } from "./PasswordInput";
 import { QuickCommands } from "./QuickCommands";
-import { ShortcutDialog } from "./ShortcutDialog";
 import type { PrepareScript } from "./ShortcutDialog";
 import { findRunnableShortcut } from "./shortcuts";
 import type { Command } from "./shortcuts";
-import { CommandPalette } from "./CommandPalette";
 import type { ShortcutCreation } from "./QuickCommands";
 import { quoteCommandArgument } from "./commandParameters";
-import { SshImport } from "./SshImport";
 import { AssetsOverview, useAssetLatency } from "./AssetsOverview";
-import { PreferencesDialog } from "./PreferencesDialog";
 import { activeTerminalPalette, terminalBaseColor, availableTerminalShortcut, clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalShortcut } from "./preferences";
 import type { Preferences } from "./preferences";
 import { UpdateNotice, useUpdates } from "./Updates";
@@ -43,6 +38,12 @@ import { localCalendarDate, rollExpiry } from "./expiry";
 import type { ExpiryRenewal } from "./expiry";
 import { useAutomaticSync } from "./automaticSync";
 import { useWindowSizing } from "./windowSizing";
+
+const DockerLogs = lazy(() => import("./DockerLogs").then((m) => ({ default: m.DockerLogs })));
+const ShortcutDialog = lazy(() => import("./ShortcutDialog").then((m) => ({ default: m.ShortcutDialog })));
+const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const SshImport = lazy(() => import("./SshImport").then((m) => ({ default: m.SshImport })));
+const PreferencesDialog = lazy(() => import("./PreferencesDialog").then((m) => ({ default: m.PreferencesDialog })));
 import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/fira-code";
@@ -204,11 +205,11 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
   </Modal>;
 }
 
-function Assets({ hosts, folders, selected, connectedCounts, transferring, expandedFolders, setExpandedFolders, onPick, actions,
+function Assets({ hosts, folders, selected, connectedCounts, transferring, expandedFolders, setExpandedFolders, onPick, onCopyHost, actions,
   add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync }: {
   hosts: Host[]; folders: Folder[]; selected?: string; connectedCounts: ReadonlyMap<string, number>; transferring: ReadonlySet<string>;
   expandedFolders: Record<string, boolean>; setExpandedFolders: Dispatch<SetStateAction<Record<string, boolean>>>;
-  onPick: (host: Host) => void; actions: (host: Host) => MenuItem[];
+  onPick: (host: Host) => void; onCopyHost: (host: Host) => void; actions: (host: Host) => MenuItem[];
   add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void;
   renameFolder: (group: string) => void; deleteFolder: (group: string) => void;
   moveFolder: MoveFolder; moveHost: (profile: string, group: string, target?: { id: string; side: InsertSide }) => void;
@@ -276,6 +277,8 @@ function Assets({ hosts, folders, selected, connectedCounts, transferring, expan
           {sessionCount > 1 && <span className="mono">{sessionCount}</span>}
         </span>}
       </button>
+      <button type="button" className="icon host-copy" aria-label={"复制 " + host.hostname} title={"复制地址 " + host.hostname}
+        onClick={(event) => { event.stopPropagation(); onCopyHost(host); }}><Copy size={13} /></button>
       <ActionMenu label={host.name + " 操作"} context={context?.id === host.id ? context : undefined}
         restoreFocus={() => context?.opener?.focus()}
         onDismiss={() => setContext((current) => current?.id === host.id ? undefined : current)} items={actions(host)} />
@@ -1153,8 +1156,9 @@ function App() {
   }, []);
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = appTheme;
+    document.documentElement.dataset.glass = preferences.glassStyle;
     if (customTitleBar || macTitleBar) void desktopWindow?.setTheme(appTheme).catch(() => undefined);
-  }, [appTheme]);
+  }, [appTheme, preferences.glassStyle]);
   useEffect(() => {
     const root = document.documentElement;
     if (macTitleBar) root.dataset.windowMaterial = "macos-glass";
@@ -1368,45 +1372,64 @@ function App() {
         buttons[index]?.click();
         buttons[index]?.focus();
       }}>
-        {tabs.map((entry) => <div className={entry.id === selectedSessionTab ? "tab active" : "tab"} key={entry.id}
-          {...folderDrop("application/x-kavro-tab", (source) => {
-            if (source === entry.id) return;
-            setTabs((current) => {
-              const index = current.findIndex((tab) => tab.id === source);
-              const target = current.findIndex((tab) => tab.id === entry.id);
-              if (index < 0 || target < 0) return current;
-              const next = [...current];
-              const [moved] = next.splice(index, 1);
-              next.splice(target, 0, moved);
-              return next;
-            });
-          })}
-          onContextMenu={(event) => { event.preventDefault(); setTabContext({ id: entry.id, x: event.clientX, y: event.clientY }); }}
-          onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeTab(entry.id); } }}>
-          <button role="tab" {...moveByPointer("application/x-kavro-tab", entry.id)} onKeyDown={(event) => {
-            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-              event.preventDefault();
-              const bounds = event.currentTarget.getBoundingClientRect();
-              setTabContext({ id: entry.id, x: bounds.left, y: bounds.bottom });
+        {(() => {
+          const hostTabTotals = new Map<string, number>();
+          for (const item of tabs) {
+            if (item.host && !item.container && !item.customName) {
+              hostTabTotals.set(item.host.id, (hostTabTotals.get(item.host.id) ?? 0) + 1);
             }
-          }} aria-selected={entry.id === selectedSessionTab} title={entry.name} onClick={() => pickTab(entry.id)}
-            onDoubleClick={() => setRenameTab(entry)}>{entry.container ? <DockerIcon size={15} /> : entry.host ? <Server size={15} /> : <SquareTerminal size={15} />}
-            <span>{entry.name}</span>{entry.host && transferring.has(entry.host.id) && <Files size={12} className="transfer-active" role="img" aria-label="传输中" />}
-            <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
-              aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} /></button>
-          <IconButton label={`关闭 ${entry.name}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
-          <ActionMenu label={entry.name + " 标签操作"} contextOnly context={tabContext?.id === entry.id ? tabContext : undefined}
-            items={[
-              { label: entry.host ? "新建同主机会话" : "新建本地终端", action: () => entry.host ? activate(sshTab(entry.host)) : openLocal() },
-              { label: "重命名会话", action: () => setRenameTab(entry) },
-              { label: "左右分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("row", entry); } },
-              { label: "上下分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("column", entry); } },
-              { label: "关闭其他标签", action: () => filterTabs("others", entry.id) },
-              { label: "关闭左侧标签", action: () => filterTabs("left", entry.id) },
-              { label: "关闭右侧标签", action: () => filterTabs("right", entry.id) },
-              { label: "关闭全部标签", action: () => filterTabs("all", entry.id) },
-            ]} />
-        </div>)}
+          }
+          const hostTabSeen = new Map<string, number>();
+          return tabs.map((entry) => {
+            let displayName = entry.name;
+            if (entry.host && !entry.container && !entry.customName && (hostTabTotals.get(entry.host.id) ?? 0) > 1) {
+              const rank = (hostTabSeen.get(entry.host.id) ?? 0) + 1;
+              hostTabSeen.set(entry.host.id, rank);
+              displayName = `${entry.name} #${rank}`;
+            }
+            const tabCwd = paths[entry.focusedPaneId];
+            const tabTitle = tabCwd ? `${displayName} · ${tabCwd}` : displayName;
+            return <div className={entry.id === selectedSessionTab ? "tab active" : "tab"} key={entry.id}
+              {...folderDrop("application/x-kavro-tab", (source) => {
+                if (source === entry.id) return;
+                setTabs((current) => {
+                  const index = current.findIndex((tab) => tab.id === source);
+                  const target = current.findIndex((tab) => tab.id === entry.id);
+                  if (index < 0 || target < 0) return current;
+                  const next = [...current];
+                  const [moved] = next.splice(index, 1);
+                  next.splice(target, 0, moved);
+                  return next;
+                });
+              })}
+              onContextMenu={(event) => { event.preventDefault(); setTabContext({ id: entry.id, x: event.clientX, y: event.clientY }); }}
+              onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); closeTab(entry.id); } }}>
+              <button role="tab" {...moveByPointer("application/x-kavro-tab", entry.id)} onKeyDown={(event) => {
+                if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                  event.preventDefault();
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  setTabContext({ id: entry.id, x: bounds.left, y: bounds.bottom });
+                }
+              }} aria-selected={entry.id === selectedSessionTab} title={tabTitle} onClick={() => pickTab(entry.id)}
+                onDoubleClick={() => setRenameTab(entry)}>{entry.container ? <DockerIcon size={15} /> : entry.host ? <Server size={15} /> : <SquareTerminal size={15} />}
+                <span>{displayName}</span>{entry.host && transferring.has(entry.host.id) && <Files size={12} className="transfer-active" role="img" aria-label="传输中" />}
+                <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
+                  aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} /></button>
+              <IconButton label={`关闭 ${displayName}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
+              <ActionMenu label={displayName + " 标签操作"} contextOnly context={tabContext?.id === entry.id ? tabContext : undefined}
+                items={[
+                  { label: entry.host ? "新建同主机会话" : "新建本地终端", action: () => entry.host ? activate(sshTab(entry.host)) : openLocal() },
+                  { label: "重命名会话", action: () => setRenameTab(entry) },
+                  { label: "左右分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("row", entry); } },
+                  { label: "上下分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("column", entry); } },
+                  { label: "关闭其他标签", action: () => filterTabs("others", entry.id) },
+                  { label: "关闭左侧标签", action: () => filterTabs("left", entry.id) },
+                  { label: "关闭右侧标签", action: () => filterTabs("right", entry.id) },
+                  { label: "关闭全部标签", action: () => filterTabs("all", entry.id) },
+                ]} />
+            </div>;
+          });
+        })()}
       </div>
       {tabs.length > 1 && <ActionMenu label="查看全部会话" triggerIcon={<ChevronDown size={14} />}
         items={tabs.map((entry) => ({ id: entry.id, label: entry.name, selected: entry.id === selectedSessionTab,
@@ -1477,7 +1500,9 @@ function App() {
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
         {showLeftPane && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : fileTab?.host?.id} connectedCounts={connectedCounts} transferring={transferring}
-          expandedFolders={expandedAssetFolders} setExpandedFolders={setExpandedAssetFolders} onPick={pickHost} actions={hostActions}
+          expandedFolders={expandedAssetFolders} setExpandedFolders={setExpandedAssetFolders} onPick={pickHost}
+          onCopyHost={(host) => void writeText(host.hostname).then(() => notify("已复制地址 " + host.hostname)).catch((error) => notify(message(error)))}
+          actions={hostActions}
           add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder}
           moveHost={moveHost} collapse={() => setShowLeftPane(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
@@ -1592,6 +1617,7 @@ function App() {
         <Files size={13} />文件传输<ChevronUp size={12} />
       </button>
     </div>
+    <Suspense fallback={null}>
     {paletteOpen && <CommandPalette hosts={hosts} dismiss={() => setPaletteOpen(false)} connect={pickHost}
       openCommand={(command) => setPaletteCommand({ command, session })} />}
     {paletteCommand && <ShortcutDialog command={paletteCommand.command}
@@ -1612,6 +1638,7 @@ function App() {
           setTool({ pane: terminalScript.pane, action: "focus", sequence: id() });
         }
       }} />}
+    </Suspense>
     {broadcastOpen && <BroadcastDialog panes={broadcastPanes} dismiss={() => setBroadcastOpen(false)} apply={(paneIds) => {
         setBroadcastIds(paneIds);
         setBroadcastOpen(false);
@@ -1665,6 +1692,7 @@ function App() {
           onClick={() => void removeFolder()}>{folderRemovalPending ? "正在删除…" : folderMemberCount && folderRemoval.mode === "move" ? "删除文件夹并移到顶层" : "确认删除"}</button>
       </footer>
     </Modal>}
+    <Suspense fallback={null}>
     {settingsOpen && <PreferencesDialog key={settingsOpen} initialPage={settingsOpen} openImport={() => setImportOpen("external")} value={preferences} update={updatePreferences}
       windowSizing={windowSizing} automaticSync={automaticSync} dark={dark} close={() => setSettingsOpen(false)}
       updates={updates} />}
@@ -1684,6 +1712,7 @@ function App() {
         notify("已导入 " + rows.length + " 台 SSH 主机");
       }} />}
     {logs && <DockerLogs target={logs} close={() => setLogs(undefined)} />}
+    </Suspense>
     {moveDialog && <Modal title="移动主机" dismiss={() => setMoveDialog(undefined)}>
       <form onSubmit={(event) => {
         event.preventDefault();
