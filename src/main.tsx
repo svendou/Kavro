@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Activity, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, CheckCircle2, FolderPlus, ChevronDown, ChevronRight, Command as CommandIcon, Files, FolderOpen, FolderSync, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
@@ -204,9 +204,9 @@ function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
   </Modal>;
 }
 
-function Assets({ hosts, folders, selected, connected, transferring, expandedFolders, setExpandedFolders, onPick, actions,
+function Assets({ hosts, folders, selected, connectedCounts, transferring, expandedFolders, setExpandedFolders, onPick, actions,
   add, addFolder, renameFolder, deleteFolder, moveFolder, moveHost, collapse, openSync }: {
-  hosts: Host[]; folders: Folder[]; selected?: string; connected: Set<string>; transferring: ReadonlySet<string>;
+  hosts: Host[]; folders: Folder[]; selected?: string; connectedCounts: ReadonlyMap<string, number>; transferring: ReadonlySet<string>;
   expandedFolders: Record<string, boolean>; setExpandedFolders: Dispatch<SetStateAction<Record<string, boolean>>>;
   onPick: (host: Host) => void; actions: (host: Host) => MenuItem[];
   add: (group?: string) => void; addFolder: (parent?: string) => void; collapse: () => void; openSync: () => void;
@@ -245,6 +245,8 @@ function Assets({ hosts, folders, selected, connected, transferring, expandedFol
   }
   const noMatches = !ungrouped.length && !(query ? visible.size : folders.length);
   function hostRow(host: Host) {
+    const sessionCount = connectedCounts.get(host.id) ?? 0;
+    const isConnected = sessionCount > 0;
     return <div key={host.id} className={"asset-row host" + (selected === host.id ? " current" : "")}
       {...rowInsertion(hostDragType, host.id, (profile, side) => moveHost(profile, host.group, { id: host.id, side }))}
       onContextMenu={(event) => {
@@ -260,10 +262,19 @@ function Assets({ hosts, folders, selected, connected, transferring, expandedFol
         {...moveByPointer(hostDragType, host.id)}
         onClick={(event) => { if (event.detail === 0) onPick(host); }}
         onDoubleClick={() => onPick(host)}
-        title={host.name + " · " + host.username + "@" + host.hostname + ":" + host.port}>
-        <Server size={15} /><span><strong>{host.name}</strong></span>
+        title={host.name + " · " + host.username + "@" + host.hostname + ":" + host.port + "（双击新建会话）"}>
+        <span className={"host-badge" + (isConnected ? " connected" : "")} aria-hidden="true">
+          <Server size={13} />
+        </span>
+        <span className="host-meta">
+          <strong>{host.name}</strong>
+          <small className="host-endpoint mono">{host.username}@{host.hostname}</small>
+        </span>
         {transferring.has(host.id) && <Files size={12} className="transfer-active" role="img" aria-label="传输中" />}
-        <i className={connected.has(host.id) ? "status-dot connected" : "status-dot"} role="img" aria-label={connected.has(host.id) ? "已连接" : "未连接"} />
+        {isConnected && <span className="host-live" role="img" aria-label={`已连接 ${sessionCount} 个会话`} title={`已连接 ${sessionCount} 个会话`}>
+          <i className="status-dot connected" aria-hidden="true" />
+          {sessionCount > 1 && <span className="mono">{sessionCount}</span>}
+        </span>}
       </button>
       <ActionMenu label={host.name + " 操作"} context={context?.id === host.id ? context : undefined}
         restoreFocus={() => context?.opener?.focus()}
@@ -597,7 +608,13 @@ function App() {
   useEffect(() => {
     if (desktopWindow) void desktopWindow.setTitle(tab ? tab.name + " — Kavro" : "Kavro").catch(() => undefined);
   }, [tab?.name]);
-  const connected = new Set(tabs.filter((entry) => entry.panes.some((pane) => online[pane.id])).flatMap((entry) => entry.host ? [entry.host.id] : []));
+  const connectedCounts = new Map<string, number>();
+  for (const entry of tabs) {
+    if (entry.host && !entry.container && entry.panes.some((pane) => online[pane.id])) {
+      connectedCounts.set(entry.host.id, (connectedCounts.get(entry.host.id) ?? 0) + 1);
+    }
+  }
+  const connected = new Set(connectedCounts.keys());
 
   useEffect(() => {
     function sync(event: StorageEvent) {
@@ -982,18 +999,8 @@ function App() {
   }
 
   function pickHost(host: Host) {
-    const candidates = tabs.filter((entry) => entry.host?.id === host.id && !entry.container);
-    const existing = candidates.find((entry) => sameSshHost(entry.host, host)
-      && entry.panes.some((pane) => online[pane.id] !== false));
-    if (existing) {
-      pickTab(existing.id);
-      const pane = existing.panes.find((pane) => online[pane.id]);
-      if (!online[existing.focusedPaneId] && pane) onFocus(pane.id);
-    } else {
-      const ended = candidates.find((entry) => entry.panes.every((pane) => online[pane.id] === false));
-      if (ended) reconnect(ended, host);
-      else activate(sshTab(host));
-    }
+    activate(sshTab(host));
+    setDock((current) => current === "full" ? "split" : current);
   }
   function closeTab(key: string) {
     const index = tabs.findIndex((value) => value.id === key);
@@ -1432,9 +1439,12 @@ function App() {
       {sessionTabs}
       <div className="title-drag" data-tauri-drag-region />
       <div className="header-monitor" ref={setHeaderMonitor} />
+      <button type="button" className={"xftp-pill glass-control" + (dock !== "collapsed" ? " selected" : "")}
+        aria-pressed={dock !== "collapsed"} disabled={!hasDesktop} onClick={toggleFiles}
+        title="切换 SFTP 文件传输面板">
+        <FolderSync size={15} /><span>文件传输</span>
+      </button>
       <div className="panel-toggles" aria-label="工作区面板">
-        <IconButton label="文件传输" active={dock !== "collapsed"} disabled={!hasDesktop}
-          onClick={toggleFiles}><Files size={16} /></IconButton>
         <IconButton label="命令面板" onClick={() => setPaletteOpen(true)}><CommandIcon size={16} /></IconButton>
         <IconButton label="快捷指令库" active={workspaceView === "commands" && showLeftPane} onClick={toggleCommands} onContextMenu={(event) => {
           event.preventDefault();
@@ -1470,7 +1480,7 @@ function App() {
           insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark}
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} />}
-        {showLeftPane && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : fileTab?.host?.id} connected={connected} transferring={transferring}
+        {showLeftPane && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : fileTab?.host?.id} connectedCounts={connectedCounts} transferring={transferring}
           expandedFolders={expandedAssetFolders} setExpandedFolders={setExpandedAssetFolders} onPick={pickHost} actions={hostActions}
           add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder}
           moveHost={moveHost} collapse={() => setShowLeftPane(false)} openSync={() => setSettingsOpen("sync")} />}

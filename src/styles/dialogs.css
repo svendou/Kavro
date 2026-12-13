@@ -62,11 +62,52 @@
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; } }
 
 /* Connection state and action surfaces */
-.host-open { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 4px; border: 0; border-radius: var(--control-radius); background: transparent; text-align: left; }
-.host-open > span { flex: 1; min-width: 0; }
-.asset-row.host { padding: 2px 3px; gap: 1px; }
-.asset-list .host-open { padding-inline-start: 26px; }
-.asset-list :is(.host-open > svg, .group-row > .folder-icon) { flex: none; inline-size: 16px; }
+.host-open { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; padding: 5px 6px; border: 0; border-radius: var(--control-radius); background: transparent; text-align: left; }
+.host-badge {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 8px;
+  background: var(--surface-card);
+  color: var(--muted);
+  box-shadow: var(--glass-card-bevel);
+  transition: background-color var(--micro-duration) var(--micro-easing), color var(--micro-duration) var(--micro-easing);
+}
+.host-badge.connected {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), var(--glass-card-bevel);
+}
+.host-meta { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.host-meta strong { font-size: 12.5px; line-height: 1.25; font-weight: 590; }
+.host-endpoint {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--muted);
+  opacity: .78;
+}
+.host-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--pill-radius);
+  background: color-mix(in srgb, var(--metric-download) 13%, transparent);
+  color: var(--metric-download);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.host-live:not(:has(span)) { padding: 0 2px; background: transparent; }
+.asset-row.host { padding: 2px 3px; gap: 2px; }
+.asset-list .host-open { padding-inline-start: 6px; }
+.asset-list .group-row > .folder-icon { flex: none; inline-size: 16px; }
 .asset-list .folder-children > .asset-group { margin-top: 0; }
 .asset-list .folder-children { animation: folder-arrive var(--motion-duration) var(--motion-easing); }
 @keyframes folder-arrive { from { transform: translateY(-3px); opacity: .72; } }
