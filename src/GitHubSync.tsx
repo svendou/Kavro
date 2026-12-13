@@ -321,11 +321,11 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
     passphraseInput.current?.focus();
   }
 
-  async function restorePasswords(passwords: PasswordBackup | undefined, authorize = false) {
+  async function restorePasswords(passwords: PasswordBackup | undefined) {
     if (!passwords || !Object.keys(passwords).length) return { text: "", retry: undefined, warning: false };
     try {
       const { saved, failed, skipped } = await request<{ saved: number; failed: string[]; skipped: number }>(
-        "restore_sync_passwords", { passwords, authorize });
+        "restore_sync_passwords", { passwords, authorize: true });
       const text = [
         saved ? "已恢复 " + saved + " 个 SSH 密码。" : "",
         failed.length ? failed.length + " 个密码未能写入系统凭据库。" : "",
@@ -344,8 +344,9 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
     if (!finish) return;
     inFlight.current = true;
     setBusy(true);
+    report("正在将 SSH 密码写入系统凭据库…");
     try {
-      const result = await restorePasswords(passwords, true);
+      const result = await restorePasswords(passwords);
       report(result.text, result.warning);
       setPasswordRetry(result.retry);
     } finally { setBusy(false); inFlight.current = false; finish(); }
@@ -364,6 +365,9 @@ export function GitHubSync({ proxy, openImport, automaticSync }: { proxy: string
         if (prepared.direction === "local") {
           report("已恢复到本机", false, true);
         } else {
+          if (Object.keys(prepared.passwords ?? {}).length) {
+            report("正在将 SSH 密码写入系统凭据库…");
+          }
           const result = await restorePasswords(prepared.passwords);
           const checkpointError = await updateSyncCheckpoint(prepared);
           report("已恢复配置。" + result.text + checkpointError, result.warning || Boolean(checkpointError));

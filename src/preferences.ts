@@ -45,7 +45,7 @@ export const palettes = {
   obsidian: {
     name: "Cold Obsidian",
     terminal: {
-      background: "#0e1014c2", foreground: "#e2e8f0", cursor: "#2dd4bf", cursorAccent: "#0e1014",
+      background: "#0e1014", foreground: "#e2e8f0", cursor: "#2dd4bf", cursorAccent: "#0e1014",
       selectionBackground: "rgba(45, 212, 191, 0.25)",
       black: "#1e293b", red: "#f87171", green: "#4ade80", yellow: "#fbbf24", blue: "#38bdf8",
       magenta: "#c084fc", cyan: "#5eead4", white: "#e2e8f0", brightBlack: "#64748b",
@@ -57,7 +57,7 @@ export const palettes = {
   ice: {
     name: "Crisp Ice",
     terminal: {
-      background: "#fcfdffd6", foreground: "#1e293b", cursor: "#0d9488", cursorAccent: "#ffffff",
+      background: "#fcfdff", foreground: "#1e293b", cursor: "#0d9488", cursorAccent: "#ffffff",
       selectionBackground: "rgba(13, 148, 136, 0.18)",
       black: "#0f172a", red: "#dc2626", green: "#15803d", yellow: "#b45309", blue: "#0284c7",
       magenta: "#9333ea", cyan: "#0f766e", white: "#475569", brightBlack: "#64748b",
@@ -179,7 +179,7 @@ export const terminalLineHeight = 1.4;
 export const terminalBoldWeight = 600;
 
 export function terminalBaseColor(name: keyof typeof palettes) {
-  return palettes[name].terminal.background.slice(0, 7);
+  return palettes[name].terminal.background;
 }
 
 export function terminalTheme(name: keyof typeof palettes): ITheme {

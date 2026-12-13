@@ -1,0 +1,35 @@
+.window-buttons { display: flex; height: 42px; margin-inline-start: 12px; }
+.window-buttons .icon { width: 43px; height: 100%; border: 0; border-radius: 0; }
+.window-buttons .icon:last-child:hover { background: #a42b3e; color: #fff; }
+.app-header.mac-title { padding-left: 78px; -webkit-font-smoothing: antialiased; }
+.app-header.mac-title[data-fullscreen="true"] { padding-left: 12px; }
+
+/* Native window materials and inactive window appearance. */
+:root[data-window-material] { background: transparent; }
+:root[data-window-material="macos-glass"] {
+  --workspace-light: color-mix(in srgb, var(--window) 25%, transparent);
+  --surface-chrome: color-mix(in srgb, var(--surface-toolbar) 55%, transparent);
+  --surface-sidebar: color-mix(in srgb, var(--panel) 54%, transparent);
+}
+:root[data-window-material="windows-mica"] {
+  --workspace-light: var(--ambient-light), color-mix(in srgb, var(--window) 46%, transparent);
+  --surface-chrome: color-mix(in srgb, var(--surface-toolbar) 67%, transparent);
+  --surface-sidebar: color-mix(in srgb, var(--panel) 66%, transparent);
+}
+.app:has(> .app-header .window-buttons) {
+  box-shadow: inset 0 0 0 1px var(--glass-rim);
+}
+:root[data-window-focus="inactive"] {
+  --surface-chrome: color-mix(in srgb, var(--surface-toolbar) 84%, transparent);
+  --surface-sidebar: color-mix(in srgb, var(--panel) 84%, transparent);
+  --glass-rim: color-mix(in srgb, var(--glass-rim-color) 65%, transparent);
+  --glass-bevel: inset 0 1px color-mix(in srgb, var(--text) 4%, transparent);
+  --glass-shadow: 0 10px 28px #0002;
+}
+:root[data-window-material][data-window-focus="inactive"] {
+  --workspace-light: color-mix(in srgb, var(--window) 72%, transparent);
+}
+:root[data-window-focus="inactive"] :is(.workspace-nav, .panel-toggles, .title-tabs) .selected { color: var(--muted); }
+@media (max-width: 960px) {
+  .window-buttons .icon { width: 36px; }
+}

@@ -15,7 +15,7 @@ pub struct Identity {
     pub key_file: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Record {
     identity: Identity,
     secret: String,
@@ -29,8 +29,10 @@ fn storage_error(message: &str) -> String {
     }
 }
 
+const SSH_SERVICE: &str = "com.svendou.kavro.ssh";
+
 fn entry(profile: &str) -> keyring::Result<keyring::Entry> {
-    keyring::Entry::new("com.svendou.kavro.ssh", profile)
+    keyring::Entry::new(SSH_SERVICE, profile)
 }
 
 // Keychain interaction mode applies to the process. Serialize our Keychain calls
@@ -63,7 +65,7 @@ pub async fn with_keychain<T: Send + 'static>(
     .map_err(|_| "系统凭据库操作失败".to_owned())?
 }
 
-fn read_record(profile: &str) -> Reply<Option<Record>> {
+fn read_legacy_record(profile: &str) -> Reply<Option<Record>> {
     let value = match entry(profile).and_then(|entry| entry.get_password()) {
         Ok(value) => value,
         Err(keyring::Error::NoEntry) => return Ok(None),
@@ -80,6 +82,7 @@ fn matches_identity(saved: &Identity, active: &Identity) -> bool {
     expected == *active
 }
 
+#[cfg(not(target_os = "macos"))]
 fn store_record(profile: &str, record: &Record) -> Reply<()> {
     let value = serde_json::to_string(record).map_err(|_| "无法保存 SSH 凭据")?;
     entry(profile)
@@ -87,9 +90,64 @@ fn store_record(profile: &str, record: &Record) -> Reply<()> {
         .map_err(|_| storage_error("系统凭据库不可用，凭据未保存"))
 }
 
+type Passwords = BTreeMap<String, Record>;
+
+type BatchResult = (Vec<String>, Vec<String>);
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::Store;
+
+#[cfg(not(target_os = "macos"))]
+struct Store;
+
+#[cfg(not(target_os = "macos"))]
+impl Store {
+    fn open() -> Reply<Self> {
+        Ok(Self)
+    }
+
+    fn read(&self, profile: &str) -> Reply<Option<Record>> {
+        read_legacy_record(profile)
+    }
+
+    fn remember(self, profile: String, record: Record) -> Reply<()> {
+        store_record(&profile, &record)
+    }
+
+    fn forget(self, profile: &str) -> Reply<()> {
+        forget_legacy_record(profile)
+    }
+
+    fn restore(self, passwords: Passwords) -> Reply<BatchResult> {
+        let mut saved = Vec::new();
+        let mut failed = Vec::new();
+        for (id, record) in passwords {
+            let unchanged = self
+                .read(&id)
+                .is_ok_and(|current| current.as_ref() == Some(&record));
+            if unchanged || store_record(&id, &record).is_ok() {
+                saved.push(id);
+            } else {
+                failed.push(id);
+            }
+        }
+        Ok((saved, failed))
+    }
+}
+
+fn forget_legacy_record(profile: &str) -> Reply<()> {
+    match entry(profile).and_then(|entry| entry.delete_credential()) {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("无法清除系统凭据，请检查系统凭据库是否已解锁".into()),
+    }
+}
+
 pub async fn read(profile: String, identity: Identity, background: bool) -> Reply<Option<String>> {
     with_keychain(background, move || {
-        Ok(read_record(&profile)?
+        Ok(Store::open()?
+            .read(&profile)?
             .filter(|record| matches_identity(&record.identity, &identity))
             .map(|record| record.secret))
     })
@@ -98,22 +156,14 @@ pub async fn read(profile: String, identity: Identity, background: bool) -> Repl
 
 pub async fn remember(profile: String, identity: Identity, secret: String) -> Reply<()> {
     with_keychain(false, move || {
-        store_record(&profile, &Record { identity, secret })
+        Store::open()?.remember(profile, Record { identity, secret })
     })
     .await
 }
 
 pub async fn forget(profile: String) -> Reply<()> {
-    with_keychain(false, move || {
-        match entry(&profile).and_then(|entry| entry.delete_credential()) {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err("无法清除系统凭据，请检查系统凭据库是否已解锁".into()),
-        }
-    })
-    .await
+    with_keychain(false, move || Store::open()?.forget(&profile)).await
 }
-
-type Passwords = BTreeMap<String, Record>;
 
 fn password_profiles(settings: &BTreeMap<String, Value>) -> BTreeMap<String, Identity> {
     let mut hosts = BTreeMap::new();
@@ -166,11 +216,26 @@ pub async fn collect_sync_passwords(
     authorize: Option<bool>,
 ) -> Reply<CollectedPasswords> {
     let profiles = password_profiles(&crate::settings::values_for_revision(&state, &expected)?);
+    if profiles.is_empty() {
+        return Ok(CollectedPasswords {
+            passwords: Passwords::new(),
+            failed: 0,
+        });
+    }
     with_keychain(!authorize.unwrap_or(false), move || {
+        let store = match Store::open() {
+            Ok(store) => store,
+            Err(_) => {
+                return Ok(CollectedPasswords {
+                    passwords: Passwords::new(),
+                    failed: profiles.len(),
+                })
+            }
+        };
         let mut passwords = Passwords::new();
         let mut failed = 0;
         for (id, identity) in profiles {
-            let current = match read_record(&id) {
+            let current = match store.read(&id) {
                 Ok(current) => current,
                 Err(_) => {
                     failed += 1;
@@ -214,27 +279,22 @@ pub async fn restore_sync_passwords(
     workspace: tauri::State<'_, crate::Workspace>,
 ) -> Reply<RestoredPasswords> {
     let profiles = password_profiles(&crate::settings::current_values(&state)?);
-    let (saved, failed, skipped) = with_keychain(!authorize.unwrap_or(false), move || {
-        let mut saved = Vec::new();
-        let mut failed = Vec::new();
-        let mut skipped = 0;
-        for (id, record) in passwords {
-            if record.secret.is_empty() || profiles.get(&id) != Some(&record.identity) {
-                skipped += 1;
-                continue;
-            }
-            let unchanged = read_record(&id).is_ok_and(|current| {
-                current.is_some_and(|current| {
-                    current.identity == record.identity && current.secret == record.secret
-                })
-            });
-            if unchanged || store_record(&id, &record).is_ok() {
-                saved.push(id);
-            } else {
-                failed.push(id);
-            }
-        }
-        Ok((saved, failed, skipped))
+    let mut matching = passwords;
+    let total = matching.len();
+    matching.retain(|id, record| {
+        !record.secret.is_empty() && profiles.get(id) == Some(&record.identity)
+    });
+    let skipped = total - matching.len();
+    if matching.is_empty() {
+        return Ok(RestoredPasswords {
+            saved: 0,
+            failed: Vec::new(),
+            skipped,
+        });
+    }
+
+    let (saved, failed) = with_keychain(!authorize.unwrap_or(false), move || {
+        Store::open()?.restore(matching)
     })
     .await?;
     let mut sessions = workspace.0.lock().unwrap();

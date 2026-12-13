@@ -584,6 +584,9 @@ function App() {
   const monitorSession = page === "docker" ? dockerSession : terminalMonitorSession ?? null;
   const fileSession = page === "docker" ? dockerSession : session;
   const fileTab = page === "docker" ? dockerHost : tab;
+  const statusTab = home ? undefined : fileTab;
+  const statusOnline = Boolean(statusTab && online[statusTab.focusedPaneId]) || Boolean(!home && fileSession);
+  const statusName = statusTab?.name ?? "未选择会话";
   const monitorInStatusBar = page === "docker" || dock !== "collapsed";
   const monitorSummaryVisible = !home && Boolean(monitorSession)
     && (page === "docker" || (layout.showMonitorSummary && (monitorInStatusBar || !layout.showMetrics)));
@@ -1150,10 +1153,10 @@ function App() {
     if (customTitleBar || macTitleBar) void desktopWindow?.setTheme(appTheme).catch(() => undefined);
   }, [appTheme]);
   useEffect(() => {
-    const enableMaterial = () => { document.documentElement.dataset.windowMaterial = "native"; };
-    if (macTitleBar) enableMaterial();
+    const root = document.documentElement;
+    if (macTitleBar) root.dataset.windowMaterial = "macos-glass";
     if (customTitleBar) void request<boolean>("window_has_mica").then((supported) => {
-      if (supported) enableMaterial();
+      if (supported) root.dataset.windowMaterial = "windows-mica";
     }).catch(() => undefined);
   }, []);
   useEffect(() => {
@@ -1477,9 +1480,8 @@ function App() {
         <main className="workbench">
           <div ref={setTerminalSpace} className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
             inert={dock === "full"} aria-hidden={dock === "full"}>
-            <section className="island terminal-island" aria-label="终端工作区" data-terminal={page === "terminal" && Boolean(tab)} data-terminal-palette={terminalPalette}
+            <section className="island terminal-island" aria-label="终端工作区" data-terminal={page === "terminal" && Boolean(tab)}
               style={{
-                "--terminal-bg": palettes[terminalPalette].terminal.background,
                 "--terminal-base": terminalBaseColor(terminalPalette),
                 "--terminal-fg": palettes[terminalPalette].terminal.foreground,
                 "--terminal-accent": palettes[terminalPalette].terminal.cursor,
@@ -1581,6 +1583,11 @@ function App() {
       </Telemetry>}
     </div>
     <footer className="workspace-status">
+      <div className="workspace-connection" title={statusTab ? statusName : undefined}>
+        {statusTab && <i className={statusOnline ? "status-dot connected" : "status-dot"} aria-hidden="true" />}
+        <span>{statusName}</span>
+        {statusTab && <span className="workspace-connection-state">{statusOnline ? "已连接" : "未连接"}</span>}
+      </div>
       <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
         disabled={!hasDesktop} onClick={toggleFiles}>
         <Files size={14} />文件传输<ChevronUp size={12} />

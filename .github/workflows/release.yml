@@ -162,6 +162,9 @@ jobs:
           mv "${installer[0]}" "dmg/Kavro_${version}_macOS_${{ matrix.mac_label }}.dmg"
           mv macos/Kavro.app.tar.gz "macos/Kavro_${{ matrix.mac_arch }}.app.tar.gz"
           mv macos/Kavro.app.tar.gz.sig "macos/Kavro_${{ matrix.mac_arch }}.app.tar.gz.sig"
+      - name: Verify macOS SSH password batch restoration
+        if: (matrix.name == 'macos-apple-silicon' && runner.arch == 'ARM64') || (matrix.name == 'macos-intel' && runner.arch == 'X64')
+        run: cargo test --locked --release --target ${{ matrix.target }} --manifest-path src-tauri/Cargo.toml credentials::macos::tests
       - name: Run Rust tests
         if: matrix.name == 'linux-x64'
         run: cargo test --locked --release --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml -- --include-ignored

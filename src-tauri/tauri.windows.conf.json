@@ -16,7 +16,7 @@
         "minWidth": 820,
         "minHeight": 570,
         "decorations": false,
-        "shadow": false,
+        "shadow": true,
         "transparent": true,
         "windowEffects": { "effects": ["mica"] }
       }

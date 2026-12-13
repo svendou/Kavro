@@ -406,7 +406,7 @@ async fn open_host_window(
         .decorations(!cfg!(target_os = "windows"));
     #[cfg(target_os = "windows")]
     let builder = builder
-        .shadow(false)
+        .shadow(true)
         .transparent(true)
         .effects(
             tauri::window::EffectsBuilder::new()
