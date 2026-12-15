@@ -241,7 +241,13 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
       </div>
       <div className="asset-toolbar-actions">
         <label className="asset-filter"><Search size={15} /><input type="search" ref={searchRef} aria-label="搜索资产工作台"
-          placeholder="名称、地址或用户" value={filter} onChange={(event) => { setFilter(event.target.value); setMenu(undefined); }} /></label>
+          placeholder="名称、地址或用户" value={filter}
+          onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && query && visibleHosts.length === 1) {
+              event.preventDefault();
+              connect(visibleHosts[0]);
+            }
+          }} onChange={(event) => { setFilter(event.target.value); setMenu(undefined); }} /></label>
         <IconButton label={checking ? "正在测量延迟" : "测量当前列表的服务器延迟"} disabled={!hasDesktop || !visibleHosts.length || checking}
           onClick={() => { void latency.measure(visibleHosts); }}><RefreshCw size={16} className={checking ? "spin" : undefined} /></IconButton>
         <IconButton label="新建资产文件夹" onClick={() => addFolder(currentGroup === rootGroup ? undefined : currentGroup)}><FolderPlus size={17} /></IconButton>

@@ -61,9 +61,9 @@ config_file="$test_dir/config/com.svendou.kavro/config.json"
 timeout 10 bash -c 'until grep -Fq Integration "$1"; do sleep .1; done' _ "$config_file"
 xdotool key ctrl+shift+f
 type_text Integration
-# Search, latency refresh, new folder, import, add SSH, and four sortable headers.
+# Open the unique match without relying on toolbar focus order.
 sleep 2
-xdotool key Tab Tab Tab Tab Tab Tab Tab Tab Tab Return
+xdotool key Return
 if ! timeout 15 xdotool search --sync --onlyvisible --name '^Integration'; then
   printf 'The saved Integration SSH host did not open from the asset list\n' >&2
   cat "$test_dir/kavro.log"
