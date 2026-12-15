@@ -12,7 +12,7 @@ import type { Folder, MoveFolder } from "./folders";
 
 import { detectScriptType, isSqlScriptType, normalizeScript, scriptFilename, scriptInterpreter, scriptTypes, scriptTypeOptions } from "./scriptType";
 import type { ScriptEditorHandle } from "./ScriptEditor";
-import { ShortcutDialog } from "./ShortcutDialog";
+const ShortcutDialog = lazy(() => import("./ShortcutDialog").then((m) => ({ default: m.ShortcutDialog })));
 import type { PrepareScript } from "./ShortcutDialog";
 import { commandPrefix, readItems, shortcutLanguage, usesParameters } from "./shortcuts";
 import type { Command } from "./shortcuts";
@@ -518,7 +518,7 @@ export function QuickCommands({ connected, editingConfig, insert, editInTerminal
       <footer className="dialog-actions"><button type="button" className="pill" onClick={() => setRemove(undefined)}>取消</button>
         <button type="button" className="pill danger" onClick={confirmDelete}>删除</button></footer>
     </Modal>}
-    {parameters && <ShortcutDialog command={parameters} connected={connected} scriptConnected={scriptConnected}
-      insert={insert} editInTerminal={editInTerminal} prepareScript={prepareScript} dismiss={() => setParameters(undefined)} />}
+    {parameters && <Suspense fallback={<span role="status" className="muted">正在加载…</span>}><ShortcutDialog command={parameters} connected={connected} scriptConnected={scriptConnected}
+      insert={insert} editInTerminal={editInTerminal} prepareScript={prepareScript} dismiss={() => setParameters(undefined)} /></Suspense>}
   </section>;
 }

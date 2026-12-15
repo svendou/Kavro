@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { TransferQueue, remainingJob } from "./transferQueue";
+import { TransferQueue, checkTransfer, remainingJob } from "./transferQueue";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
@@ -772,15 +772,16 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     let total = 0;
     setOutcomes((previous) => { const next = new Map(previous); next.delete(key); return next; });
     const { upload, session, localDir, remoteDir } = targets[0];
+    const check = () => checkTransfer(task.cancelled, live.current[session]);
     try {
-      if (!live.current[session]) throw new Error("原会话已断开，请重新连接后重试");
+      check();
       const sources = targets.filter((target) => !target.file).map((target) => ({
         directory: upload ? target.localDir : target.remoteDir, name: target.name,
       }));
       const counts = sources.length ? await request<number[]>("count_transfer_files", {
         id: upload ? null : session, sources, token: countToken,
       }) : [];
-      if (task.cancelled) throw new Error("传输已取消");
+      check();
       let nextCount = 0;
       const fileCounts = targets.map((target) => target.file ? 1 : counts[nextCount++]);
       total = fileCounts.reduce((sum, count) => sum + count, 0);
@@ -789,7 +790,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       for (const [index, { file, ...target }] of targets.entries()) {
         currentFiles = 0;
         async function send(overwrite: boolean) {
-          if (task.cancelled) throw new Error("传输已取消");
+          check();
           const token = id();
           task.token = token;
           updateBatch(key, (batch) => ({ ...batch, token, name: target.name, progress: undefined, rate: undefined, conflict: undefined }));
@@ -818,11 +819,11 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
             const staged = await request<string>("start_dropped_file", { name: target.name });
             try {
               for (let offset = 0; offset < file.size; offset += 262144) {
-                if (task.cancelled) throw new Error("传输已取消");
+                check();
                 const chunk = new Uint8Array(await file.slice(offset, offset + 262144).arrayBuffer());
                 await request("append_dropped_file", { token: staged, chunk: Array.from(chunk) });
               }
-              if (task.cancelled) throw new Error("传输已取消");
+              check();
               attempted = true;
               return await request<number>("transfer_file", { ...args, staged });
             } finally {
@@ -841,7 +842,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           const failure = message(error);
           const folder = failure === "KAVRO_DIRECTORY_EXISTS";
           if (!folder && failure !== "KAVRO_TARGET_EXISTS") throw error;
-          if (task.cancelled) throw new Error("传输已取消");
+          check();
           task.token = undefined;
           const overwrite = await new Promise<boolean>((resolve) => {
             const conflict = { server, name: target.name, directory: target.upload ? target.remoteDir : target.localDir, upload: target.upload, folder, resolve };
@@ -849,7 +850,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
             updateBatch(key, (batch) => ({ ...batch, token: undefined, conflict, progress: undefined, rate: undefined }));
           });
           task.conflict = undefined;
-          if (task.cancelled) throw new Error("传输已取消");
+          check();
           if (!overwrite) { skipped += fileCounts[index]; finished++; continue; }
           fileCount = await send(true);
         }

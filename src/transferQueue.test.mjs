@@ -1,6 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { TransferQueue, remainingJob } from "./transferQueue.ts";
+import { TransferQueue, remainingJob, checkTransfer } from "./transferQueue.ts";
+
+test("recheck original session on disconnect and reconnect", () => {
+  const online = { original: true, other: true };
+  const check = () => checkTransfer(false, online.original);
+  check();
+  online.original = false;
+  assert.throws(check, /断开/);
+  delete online.original;
+  assert.throws(check, /断开/);
+  online.original = true;
+  assert.doesNotThrow(check);
+});
+
+test("cancellation takes priority even if the session disconnects", () => {
+  for (const online of [true, false]) assert.throws(() => checkTransfer(true, online), /取消/);
+});
+
+test("a partially copied directory remains a retry target", () => {
+  const directory = { name: "photos", session: "A" };
+  const job = { targets: [{ name: "done" }, directory, { name: "next" }] };
+  assert.deepEqual(remainingJob(job, 1).targets, [directory, job.targets[2]]);
+});
 
 const noop = () => {};
 test("20 jobs run in order with one owner until idle", async () => {

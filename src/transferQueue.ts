@@ -1,3 +1,8 @@
+export function checkTransfer(cancelled: boolean, online: boolean | undefined) {
+  if (cancelled) throw new Error("传输已取消");
+  if (!online) throw new Error("原会话已断开，请重新连接后重试");
+}
+
 export class TransferQueue<T extends { key: string; id: string }> {
   private active = new Set<string>();
   private waiting: T[] = [];

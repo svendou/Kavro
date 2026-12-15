@@ -10,7 +10,7 @@ import type { DockMode } from "./FileDock";
 import { Docker, Telemetry } from "./Inspector";
 import { ClearDisplayIcon, ScriptIcon, TextEditorIcon } from "./ToolbarIcons";
 import type { LogTarget } from "./DockerLogs";
-import { TerminalPane } from "./TerminalPane";
+import { tabDisplayNames } from "./tabDisplayNames";
 import type { BroadcastInput, TerminalTool } from "./TerminalPane";
 import type { ScriptType } from "./scriptType";
 import { assetFolderDragType, groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
@@ -39,6 +39,7 @@ import type { ExpiryRenewal } from "./expiry";
 import { useAutomaticSync } from "./automaticSync";
 import { useWindowSizing } from "./windowSizing";
 
+const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
 const DockerLogs = lazy(() => import("./DockerLogs").then((m) => ({ default: m.DockerLogs })));
 const ShortcutDialog = lazy(() => import("./ShortcutDialog").then((m) => ({ default: m.ShortcutDialog })));
 const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
@@ -608,17 +609,7 @@ function App() {
         : { ...current, showMonitorSummary: !current.showMonitorSummary })}><Activity size={16} /></IconButton>
   </span>;
   const selectedSessionTab = page === "docker" ? dockerHost?.id : home ? undefined : active;
-  const displayNames = new Map<string, string>();
-  const groups = new Map<string, typeof tabs>();
-  for (const entry of tabs) {
-    if (!entry.host || entry.container || entry.customName) continue;
-    const group = groups.get(entry.host.id) ?? [];
-    group.push(entry);
-    groups.set(entry.host.id, group);
-  }
-  for (const group of groups.values()) {
-    if (group.length > 1) group.forEach((entry, index) => displayNames.set(entry.id, `${entry.name} #${index + 1}`));
-  }
+  const displayNames = useMemo(() => tabDisplayNames(tabs), [tabs]);
   const windowTitle = tab ? (displayNames.get(tab.id) ?? tab.name) + " — Kavro" : "Kavro";
   useEffect(() => {
     if (desktopWindow) void desktopWindow.setTitle(windowTitle).catch(() => undefined);
@@ -1557,13 +1548,13 @@ function App() {
                     {entry.panes.length > 1 && <div className="pane-label"><span>分屏 {index + 1}</span><IconButton label={`关闭分屏 ${index + 1}`} onClick={() => closePane(pane.id)}><X size={13} /></IconButton></div>}
                     {pane.waitingForSource ? <div className="terminal-pane"><p className="terminal-status" role="status">
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
-                    </p></div> : <TerminalPane pane={pane} visible={page === "terminal" && dock !== "full" && entry.id === active}
+                    </p></div> : <Suspense fallback={<span role="status" className="muted">正在加载终端…</span>}><TerminalPane pane={pane} visible={page === "terminal" && dock !== "full" && entry.id === active}
                       autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} connectionName={entry.name} preferences={terminalPreferences} dark={dark} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined} onScriptPick={openScript}
                       registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
                       onReconnected={() => reconnectAttempts.current.delete(entry.id)}
-                      reconnect={entry.host && !entry.container ? (automatic) => reconnect(entry, undefined, pane.id, automatic) : undefined} />}
+                      reconnect={entry.host && !entry.container ? (automatic) => reconnect(entry, undefined, pane.id, automatic) : undefined} /></Suspense>}
                   </div>)}
                   {dividers.map((divider) => <div key={divider.id}
                     className={"pane-divider " + divider.direction}

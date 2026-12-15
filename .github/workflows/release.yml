@@ -13,7 +13,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  frontend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --experimental-strip-types --test src/*.test.mjs
+
   build:
+    needs: frontend-tests
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -221,11 +231,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          promote=true
+          if [[ "$(printf '%s\n' "$latest" "$GITHUB_REF_NAME" | sort -V | tail -1)" != "$GITHUB_REF_NAME" ]]; then
+            promote=false
+          fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/* --clobber
-            gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest
+            gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest="$promote"
           else
-            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --latest --title "Kavro $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --latest="$promote" --title "Kavro $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
           fi
 
       - name: Update the Homebrew tap
