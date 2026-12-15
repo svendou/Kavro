@@ -1344,6 +1344,11 @@ async fn transfer_regular(
     if cancel.is_cancelled() {
         return Err("传输已取消".into());
     }
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("传输已取消".into()),
+        _ = progress.flow.acquire(0) => {}
+    }
     let remote = remote_path(remote_dir, name)?;
     let local = local_path(local_dir).join(name);
     if upload {
