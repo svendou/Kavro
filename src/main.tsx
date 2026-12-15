@@ -14,6 +14,7 @@ import { tabDisplayNames } from "./tabDisplayNames";
 import type { BroadcastInput, TerminalTool } from "./TerminalPane";
 import type { ScriptType } from "./scriptType";
 import { assetFolderDragType, groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
+import { Pin } from "lucide-react";
 import type { Auth, Connection, Host, OpenResult, Pane, WorkspaceTab } from "./data";
 import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, rowInsertion, SelectField } from "./ui";
 import type { InsertSide, MenuItem } from "./ui";
@@ -30,7 +31,7 @@ import type { Command } from "./shortcuts";
 import type { ShortcutCreation } from "./QuickCommands";
 import { quoteCommandArgument } from "./commandParameters";
 import { AssetsOverview, useAssetLatency } from "./AssetsOverview";
-import { activeTerminalPalette, terminalBaseColor, availableTerminalShortcut, clampSize, defaults, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalShortcut } from "./preferences";
+import { activeTerminalPalette, terminalBaseColor, availableTerminalShortcut, clampSize, isLinux, isMac, keyChord, palettes, preferenceKey, readPreferences, terminalShortcut } from "./preferences";
 import type { Preferences } from "./preferences";
 import { UpdateNotice, useUpdates } from "./Updates";
 import { commitConfig, initConfig, updateConfig } from "./settings";
@@ -1023,8 +1024,8 @@ function App() {
   function filterTabs(mode: "others" | "all" | "left" | "right", anchor = active) {
     const index = tabs.findIndex((entry) => entry.id === anchor);
     if (index === -1) return;
-    const keep = tabs.filter((_, position) => mode === "others" ? position === index
-      : mode === "left" ? position >= index : mode === "right" && position <= index);
+    const keep = tabs.filter((item, position) => item.pinned || (mode === "others" ? position === index
+      : mode === "left" ? position >= index : mode === "right" && position <= index));
     const keys = new Set(keep.map((entry) => entry.id));
     for (const entry of tabs) if (!keys.has(entry.id)) {
       reconnectAttempts.current.delete(entry.id);
@@ -1038,7 +1039,7 @@ function App() {
     setTabs((current) => {
       const index = current.findIndex((entry) => entry.id === active);
       const target = index + offset;
-      if (index < 0 || target < 0 || target >= current.length) return current;
+      if (index < 0 || target < 0 || target >= current.length || !!current[index].pinned !== !!current[target].pinned) return current;
       const next = [...current];
       const [entry] = next.splice(index, 1);
       next.splice(target, 0, entry);
@@ -1135,15 +1136,13 @@ function App() {
     updateConfig({ [preferenceKey]: next });
     setPreferences(next);
   }
-  const zoomTerminal = useCallback((delta: number | "reset") => {
-    const current = readPreferences();
-    const size = delta === "reset" ? defaults.size : clampSize(current.size + delta);
-    if (size !== current.size) {
-      const next = { ...current, size };
-      updateConfig({ [preferenceKey]: next });
-      setPreferences(next);
-    }
-  }, []);
+  const zoomTerminal = useCallback((delta: number | "reset", paneId?: string) => {
+    setTabs(current => current.map(item => (paneId ? !item.panes.some(p => p.id === paneId) : item.id !== active) ? item : {
+      ...item, panes: item.panes.map(p => p.id !== (paneId ?? item.focusedPaneId) ? p : {
+        ...p, zoomSize: delta === "reset" ? undefined : clampSize((p.zoomSize ?? preferences.size) + delta),
+      }),
+    }));
+  }, [active, preferences.size]);
   function toggleCommands() {
     if (workspaceView === "commands" && showLeftPane) setLeftPane("assets");
     else showCommands();
@@ -1388,7 +1387,7 @@ function App() {
                 setTabs((current) => {
                   const index = current.findIndex((tab) => tab.id === source);
                   const target = current.findIndex((tab) => tab.id === entry.id);
-                  if (index < 0 || target < 0) return current;
+                  if (index < 0 || target < 0 || !!current[index].pinned !== !!current[target].pinned) return current;
                   const next = [...current];
                   const [moved] = next.splice(index, 1);
                   next.splice(target, 0, moved);
@@ -1405,13 +1404,16 @@ function App() {
                 }
               }} aria-selected={entry.id === selectedSessionTab} title={tabTitle} onClick={() => pickTab(entry.id)}
                 onDoubleClick={() => setRenameTab(entry)}>{entry.container ? <DockerIcon size={15} /> : entry.host ? <Server size={15} /> : <SquareTerminal size={15} />}
-                <span>{displayName}</span>{entry.host && transferring.has(entry.host.id) && <Files size={12} className="transfer-active" role="img" aria-label="传输中" />}
+                {entry.pinned && <Pin size={13} aria-label="已固定" />}<span>{displayName}</span>{entry.host && transferring.has(entry.host.id) && <Files size={12} className="transfer-active" role="img" aria-label="传输中" />}
                 <i className={entry.panes.some((pane) => online[pane.id]) ? "status-dot connected" : "status-dot"} role="img"
                   aria-label={entry.panes.some((pane) => online[pane.id]) ? "已连接" : "未连接"} /></button>
               <IconButton label={`关闭 ${displayName}`} onClick={() => closeTab(entry.id)}><X size={13} /></IconButton>
               <ActionMenu label={displayName + " 标签操作"} contextOnly context={tabContext?.id === entry.id ? tabContext : undefined}
                 items={[
                   { label: entry.host ? "新建同主机会话" : "新建本地终端", action: () => entry.host ? activate(sshTab(entry.host)) : openLocal() },
+                  { label: entry.pinned ? "取消固定" : "固定标签", action: () => setTabs(current => current
+                    .map(item => item.id === entry.id ? { ...item, pinned: !item.pinned } : item)
+                    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))) },
                   { label: "重命名会话", action: () => setRenameTab(entry) },
                   { label: "左右分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("row", entry); } },
                   { label: "上下分屏", disabled: !entry.panes.some((pane) => online[pane.id]), action: () => { pickTab(entry.id); split("column", entry); } },
@@ -1552,7 +1554,7 @@ function App() {
                     {pane.waitingForSource ? <div className="terminal-pane"><p className="terminal-status" role="status">
                       {online[pane.source!] === false ? "主会话断开，等待重连" : "等待主会话连接"}
                     </p></div> : <Suspense fallback={<span role="status" className="muted">正在加载终端…</span>}><TerminalPane pane={pane} visible={page === "terminal" && dock !== "full" && entry.id === active}
-                      autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} connectionName={entry.name} preferences={terminalPreferences} dark={dark} zoom={zoomTerminal} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
+                      autoFocus={page === "terminal" && dock !== "full" && entry.id === active && entry.focusedPaneId === pane.id} connectionName={entry.name} preferences={pane.zoomSize ? { ...terminalPreferences, size: pane.zoomSize } : terminalPreferences} dark={dark} zoom={delta => zoomTerminal(delta, pane.id)} onPath={onPath} onStatus={onStatus} onExit={closeTerminatedPane} onFocus={onFocus} trust={trust} saveTrust={saveTrust} askCredential={askCredential} notify={notify}
                       tool={tool?.pane === pane.id ? tool : undefined} onScriptPick={openScript}
                       registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
