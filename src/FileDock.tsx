@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { Search as FileSearch } from "lucide-react";
+import { ArrowLeft as BackDir, ArrowRight as NextDir, Bookmark, Search as FileSearch } from "lucide-react";
 import { searchTerms, matchRank } from "./workspaceSearch";
 import { TransferQueue, checkTransfer, remainingJob } from "./transferQueue";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
@@ -126,13 +126,14 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2
 const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const fileType = (entry: Entry) => entry.dir ? "文件夹" : entry.name.match(/\.([^.]+)$/)?.[1]?.toUpperCase() ?? "文件";
 
-function FileBrowser({ remote, serverName, session, enabled, dir, busy, transfer, transferDrop, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles, pasteFiles, browse, operationBusy }: {
+function FileBrowser({ bookmarkHost, remote, serverName, session, enabled, dir, busy, transfer, transferDrop, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles, pasteFiles, browse, operationBusy }: {
   remote: boolean;
   serverName?: string;
   session: string | null;
   enabled: boolean;
   dir: DirectoryState;
   busy: boolean;
+  bookmarkHost?: string;
   operationBusy: boolean;
   transfer: (entries: Entry[]) => void;
   transferDrop: (drag: FileDrag, destination: string, move: boolean) => void;
@@ -484,6 +485,31 @@ function FileBrowser({ remote, serverName, session, enabled, dir, busy, transfer
     list.addEventListener("scroll", redraw);
   }
 
+  const historyKey = remote ? session : "local";
+  const [trail, setTrail] = useState({ key: historyKey, paths: [] as string[], index: -1 });
+  const destinationIndex = useRef<number | undefined>(undefined);
+  const currentPath = dir.data?.path;
+  const bookmarkKey = "kavro.dirs." + (remote ? "remote." + (bookmarkHost ?? session) : "local");
+  const [pinned, setPinned] = useState<string[]>([]);
+  useEffect(() => {
+    try {
+      const paths = JSON.parse(localStorage.getItem(bookmarkKey) ?? "[]");
+      setPinned(Array.isArray(paths) ? paths.filter(p => typeof p === "string") : []);
+    } catch { setPinned([]); }
+  }, [bookmarkKey]);
+  useEffect(() => {
+    if (dir.error) { destinationIndex.current = undefined; return; }
+    if (!currentPath || dir.pending) return;
+    const next = destinationIndex.current;
+    destinationIndex.current = undefined;
+    setTrail(old => {
+      if (old.key !== historyKey) return { key: historyKey, paths: [currentPath], index: 0 };
+      if (next !== undefined && old.paths[next] === currentPath) return { ...old, index: next };
+      if (old.paths[old.index] === currentPath) return old;
+      const paths = [...old.paths.slice(0, old.index + 1), currentPath].slice(-80);
+      return { key: historyKey, paths, index: paths.length - 1 };
+    });
+  }, [historyKey, currentPath, dir.pending, dir.error]);
   function go(path: string) {
     setSelection(undefined);
     setContext(undefined);
@@ -509,6 +535,22 @@ function FileBrowser({ remote, serverName, session, enabled, dir, busy, transfer
     <form className="file-toolbar" onSubmit={(event) => { event.preventDefault(); go(input ?? dir.data?.path ?? ""); }}>
       {remote && serverName ? <span className="file-server" title={serverName} aria-label={"远端服务器 " + serverName}>
         <i className="status-dot connected" aria-hidden="true" />{serverName}</span> : <span>{remote ? "远端" : "本地"}</span>}
+      {([-1, 1] as const).map(step => {
+        const index = trail.index + step;
+        const path = trail.key === historyKey ? trail.paths[index] : undefined;
+        const Icon = step < 0 ? BackDir : NextDir;
+        const label = step < 0 ? "后退" : "前进";
+        return <button key={step} type="button" className="icon" disabled={!enabled || !path || dir.pending}
+          title={path || label} aria-label={label} onClick={() => { if (path) { destinationIndex.current = index; go(path); } }}>
+          <Icon size={14} /></button>;
+      })}
+      <ActionMenu label="目录收藏" triggerIcon={<Bookmark size={14} />} disabled={!enabled || !currentPath || dir.pending}
+        items={[{ label: pinned.includes(currentPath ?? "") ? "取消收藏当前目录" : "收藏当前目录", action: () => {
+          if (!currentPath) return;
+          const paths = pinned.includes(currentPath) ? pinned.filter(p => p !== currentPath) : [currentPath, ...pinned];
+          setPinned(paths);
+          try { localStorage.setItem(bookmarkKey, JSON.stringify(paths)); } catch { /* Session only. */ }
+        } }, ...pinned.map(path => ({ label: path, action: () => go(path) }))]} />
       <div className="file-path">
         {input !== undefined ? <input autoFocus className="mono" aria-label={remote ? "远端路径" : "本地路径"}
           spellCheck={false} value={input} onChange={(event) => setInput(event.target.value)} onBlur={() => setInput(undefined)}
@@ -1187,7 +1229,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
         {options.layout !== "remote" && <FileBrowser remote={false} session={session} enabled dir={local} busy={localLocked} operationBusy={operationBusy}
           browse={hasDesktop && !picking ? () => void browseLocal() : undefined} columns={options.localColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => transfer(entries, true)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, true, move)}
           manage={(action, entries) => openAction(false, action, entries)} />}
-        <FileBrowser remote serverName={session ? serverName : undefined} session={session}
+        <FileBrowser remote bookmarkHost={serverId} serverName={session ? serverName : undefined} session={session}
           dropFiles={!remoteLocked ? uploadDropped : undefined} pasteFiles={!remoteLocked ? () => void pasteFiles() : undefined} enabled={Boolean(session)} dir={remote} busy={remoteLocked} operationBusy={operationBusy} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => void download(entries)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, false, move)}
           manage={(action, entries) => openAction(true, action, entries)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
           <button type="button" className={"icon file-follow" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
