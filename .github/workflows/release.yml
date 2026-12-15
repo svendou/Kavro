@@ -3,6 +3,7 @@ name: Build and release Kavro
 on:
   push:
     tags: ['v*']
+    branches: ['develop']
   workflow_dispatch:
 
 permissions:
