@@ -14,6 +14,7 @@ import { tabDisplayNames } from "./tabDisplayNames";
 import type { BroadcastInput, TerminalTool } from "./TerminalPane";
 import type { ScriptType } from "./scriptType";
 import { assetFolderDragType, groupPrefix, hasDesktop, hostDragType, hostPrefix, id, message, readGroups, readHosts, request, rootGroup, writeHost } from "./data";
+import { snapshot, rebuild } from "./workspaceSnapshot";
 import { Pin } from "lucide-react";
 import type { Auth, Connection, Host, OpenResult, Pane, WorkspaceTab } from "./data";
 import { ActionMenu, DockerIcon, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, Modal, moveByPointer, rowInsertion, SelectField } from "./ui";
@@ -1620,6 +1621,22 @@ function App() {
         { name: "新建本地终端", select: openLocal },
         { name: "快捷指令库", select: showCommands },
         { name: "导入 SSH 配置", select: () => setImportOpen("openSsh") },
+        { name: "保存工作空间", select: () => {
+          try {
+            const saved = snapshot(tabs);
+            if (saved === "[]") return notify("没有可保存的会话");
+            localStorage.setItem("kavro.workspace.v1", saved);
+            notify("工作空间已保存");
+          } catch (error) { notify(message(error)); }
+        } },
+        { name: "恢复工作空间", select: () => {
+          try {
+            const restored = rebuild(localStorage.getItem("kavro.workspace.v1") ?? "[]", hosts, id);
+            if (!restored.length) return notify("没有可恢复的会话");
+            setTabs(current => [...current, ...restored].sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned)));
+            pickTab(restored[0].id);
+          } catch (error) { notify(message(error)); }
+        } },
         { name: "外观设置", select: () => setSettingsOpen("theme") },
         { name: "同步设置", select: () => setSettingsOpen("sync") },
         { name: "关于与更新", select: () => setSettingsOpen("about") },
