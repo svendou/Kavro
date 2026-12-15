@@ -709,7 +709,7 @@ function TransferStatus({ batch, showProgress }: { batch: TransferBatch; showPro
     : batch.progress?.total ? Math.min(99, Math.floor(100 * batch.progress.copied / batch.progress.total)) : 0;
   return <>
     <span className="mono">{batch.cancelling ? "正在取消…" : batch.conflict ? "等待确认"
-      : batch.total === undefined ? batch.name : "已传 " + completed + " / " + total + " 个文件"}</span>
+      : batch.total === undefined ? batch.name + " · 已传 " + completed + " 个文件" : "已传 " + completed + " / " + total + " 个文件"}</span>
     {batch.rate !== undefined && <span className="mono">{bytes(batch.rate)}/s</span>}
     {showProgress && !batch.conflict && <progress aria-label={batch.server + " 传输进度"} max={100}
       value={batch.total === undefined ? undefined : percent} />}
@@ -816,32 +816,22 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     const countToken = id();
     task.token = countToken;
     setBatches((previous) => new Map(previous).set(key, {
-      server, files: targets.map(({ name }) => name), name: "正在统计文件…", upload: targets[0].upload, token: countToken, completed: 0,
+      server, files: targets.map(({ name }) => name), name: "准备传输…", upload: targets[0].upload, token: countToken, completed: 0,
     }));
     let attempted = false;
     let transferredFiles = 0;
     let currentFiles = 0;
     let progressTimer: number | undefined;
     let skipped = 0;
-    let total = 0;
+    const total = targets.every(t => t.file || t.regular) ? targets.length : undefined;
     setOutcomes((previous) => { const next = new Map(previous); next.delete(key); return next; });
     const { upload, session, localDir, remoteDir } = targets[0];
     const check = () => checkTransfer(task.cancelled, live.current[session]);
     try {
       check();
-      const sources = targets.filter((target) => !target.file && !target.regular).map((target) => ({
-        directory: upload ? target.localDir : target.remoteDir, name: target.name,
-      }));
-      const counts = sources.length ? await request<number[]>("count_transfer_files", {
-        id: upload ? null : session, sources, token: countToken,
-      }) : [];
-      check();
-      let nextCount = 0;
-      const fileCounts = targets.map((target) => target.file || target.regular ? 1 : counts[nextCount++]);
-      total = fileCounts.reduce((sum, count) => sum + count, 0);
       updateBatch(key, (batch) => ({ ...batch, total }));
 
-      for (const [index, { file, ...target }] of targets.entries()) {
+      for (const { file, ...target } of targets) {
         currentFiles = 0;
         async function send(overwrite: boolean) {
           check();
@@ -905,16 +895,15 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           });
           task.conflict = undefined;
           check();
-          if (!overwrite) { skipped += fileCounts[index]; finished++; continue; }
+          if (!overwrite) { skipped++; finished++; continue; }
           fileCount = await send(true);
         }
         finished++;
         transferredFiles += fileCount;
-        total += fileCount - fileCounts[index];
         updateBatch(key, (batch) => ({ ...batch, completed: transferredFiles, total, progress: undefined, rate: undefined, conflict: undefined }));
       }
-      const success = (upload ? "已上传 " : "已下载 ") + transferredFiles + " / " + total + " 个文件";
-      const omissions = skipped ? "已跳过 " + skipped + " 个文件" : "";
+      const success = (upload ? "已上传 " : "已下载 ") + transferredFiles + " 个文件";
+      const omissions = skipped ? "已跳过 " + skipped + " 项" : "";
       const outcome = { at: Date.now(), text: [server, success, omissions].filter(Boolean).join(" · "), path: upload ? remoteDir : localDir };
       setOutcomes((previous) => new Map(previous).set(key, outcome));
       const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
@@ -922,7 +911,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     } catch (error) {
       const partial = transferredFiles + currentFiles;
       const reason = message(error);
-      const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " / " + Math.max(total, partial) + " 个文件 · " : "") + reason, error: true };
+      const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " 个文件 · " : "") + reason, error: true };
       setOutcomes((previous) => new Map(previous).set(key, outcome));
       const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
       setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true, retry: remainingJob(job, finished) }, ...prev].slice(0, 50));
@@ -1111,7 +1100,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   const visibleOutcomes = [...outcomes].filter(([key]) => allServers || key === transferKey);
   const transferOutcome = visibleOutcomes.at(-1)?.[1];
   const recent = fileFeedback && (!transferOutcome || fileFeedback.at >= transferOutcome.at) ? fileFeedback : transferOutcome;
-  const total = visibleBatches.reduce((sum, [, batch]) => sum + (batch.total ?? 0), 0);
+  const total = visibleBatches.some(([, b]) => b.total === undefined) ? 0 : visibleBatches.reduce((sum, [, batch]) => sum + (batch.total ?? 0), 0);
   const transferred = visibleBatches.reduce((sum, [, batch]) => sum + batch.completed + (batch.progress?.completedFiles ?? 0), 0);
   const transferBlocked = Boolean(picking || moving || changing || permission || manage);
   const operationBusy = Boolean(currentBatch || transferBlocked);
@@ -1267,7 +1256,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                   <progress max={100} value={pct} />
                   <div className="transfer-item-meta">
                     <span className="mono">
-                      {pct}%{batch.total ? ` · ${batch.completed}/${batch.total}` : ""}
+                      {batch.total === undefined ? "已传 " + (batch.completed + (batch.progress?.completedFiles ?? 0)) + " 个文件" : pct + "%"}{batch.total ? ` · ${batch.completed}/${batch.total}` : ""}
                       {batch.rate ? ` · ${bytes(batch.rate)}/s` : ""}
                     </span>
                     <div className="transfer-item-actions">
