@@ -963,6 +963,23 @@ fn register_transfer(transfers: &Transfers, token: &str, window: &str, cancel: &
 }
 
 #[tauri::command]
+async fn upload_batch(
+    id: String, local_dir: String, remote_dir: String, names: Vec<String>, token: String,
+    window: WebviewWindow, progress: Channel<files::Progress>,
+    state: State<'_, Workspace>, transfers: State<'_, Transfers>,
+) -> Reply<Vec<Option<String>>> {
+    let remote = state.remote(&id)?;
+    let cancel = CancellationToken::new();
+    register_transfer(&transfers, &token, window.label(), &cancel)?;
+    let result = async {
+        files::upload_batch(remote.sftp().await?, &remote.host_fingerprint, &local_dir,
+            &remote_dir, names, progress, &cancel).await
+    }.await;
+    transfers.0.lock().unwrap().remove(&token);
+    result
+}
+
+#[tauri::command]
 async fn transfer_file(
     id: String,
     local_dir: String,
@@ -1401,6 +1418,7 @@ fn main() {
             acknowledge_terminal_output,
             default_terminal_log_directory,
             list_files,
+            upload_batch,
             transfer_file,
             count_transfer_files,
             read_clipboard_files,

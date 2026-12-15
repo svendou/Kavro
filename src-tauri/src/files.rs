@@ -47,6 +47,7 @@ pub struct Progress {
 }
 
 struct TransferProgress {
+    reported: std::sync::Mutex<Option<Instant>>,
     events: Channel<Progress>,
     completed_files: AtomicUsize,
     transferred_bytes: AtomicU64,
@@ -54,6 +55,11 @@ struct TransferProgress {
 
 impl TransferProgress {
     fn send(&self, copied: u64, total: u64) {
+        {
+            let mut last = self.reported.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) { return; }
+            *last = Some(Instant::now());
+        }
         let _ = self.events.send(Progress {
             copied,
             total,
@@ -1177,6 +1183,7 @@ pub async fn transfer(
     cancel: &CancellationToken,
 ) -> Reply<usize> {
     let progress = TransferProgress {
+        reported: std::sync::Mutex::new(None),
         events: progress,
         completed_files: AtomicUsize::new(0),
         transferred_bytes: AtomicU64::new(0),
@@ -1261,6 +1268,32 @@ async fn copy_cancellable(
         _ = cancel.cancelled() => Err("传输已取消".into()),
         result = copy(reader, writer, total, progress) => result.map_err(|error| error.to_string()),
     }
+}
+
+pub async fn upload_batch(
+    sftp: &SftpSession, fingerprint: &str, local: &str, remote: &str,
+    names: Vec<String>, events: Channel<Progress>, cancel: &CancellationToken,
+) -> Reply<Vec<Option<String>>> {
+    if names.len() > 128 || names.iter().any(|name| !valid_name(name))
+        || names.iter().collect::<std::collections::HashSet<_>>().len() != names.len() {
+        return Err("无效的上传批次".into());
+    }
+    let progress = TransferProgress {
+        reported: std::sync::Mutex::new(None),
+        events, completed_files: AtomicUsize::new(0), transferred_bytes: AtomicU64::new(0),
+    };
+    let tracker = &progress;
+    let mut results = vec![None; names.len()];
+    let mut jobs = stream::iter(names.into_iter().enumerate())
+        .map(|(index, name)| async move {
+            let result = transfer_regular(sftp, fingerprint, local, remote, &name, true, false, tracker, cancel).await;
+            if result.is_ok() { tracker.complete_file(); }
+            (index, result.err())
+        }).buffer_unordered(6);
+    while let Some((index, error)) = jobs.next().await {
+        results[index] = error;
+    }
+    Ok(results)
 }
 
 async fn transfer_regular(
@@ -1406,6 +1439,55 @@ mod tests {
         );
         super::prepare_transfer_directory(None, directory, name, true).await.unwrap();
         assert_eq!(tokio::fs::read_to_string(kept).await.unwrap(), "keep");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires an installed OpenSSH sftp-server fixture"]
+    async fn batch_fixture() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        use std::process::{Command, Stdio};
+        let local = tempfile::tempdir().unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        let dir = remote.path().to_str().unwrap();
+        let (client, server) = UnixStream::pair().unwrap();
+        let mut process = Command::new("/usr/lib/openssh/sftp-server")
+            .stdin(Stdio::from(OwnedFd::from(server.try_clone().unwrap())))
+            .stdout(Stdio::from(OwnedFd::from(server))).spawn().unwrap();
+        client.set_nonblocking(true).unwrap();
+        let sftp = super::SftpSession::new(tokio::net::UnixStream::from_std(client).unwrap()).await.unwrap();
+        let names: Vec<_> = (0..10000).map(|i| format!("sample-{i}")).collect();
+        for name in &names[..1000] { std::fs::write(local.path().join(name), name).unwrap(); }
+        let cancel = super::CancellationToken::new();
+        let start = std::time::Instant::now();
+        for chunk in names[..1000].chunks(128) {
+            let results = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
+                chunk.to_vec(), super::Channel::new(|_| Ok(())), &cancel).await.unwrap();
+            assert!(results.iter().all(Option::is_none), "{results:?}");
+        }
+        eprintln!("1000 uploads {:?}", start.elapsed());
+        for name in &names[..1000] { assert_eq!(&std::fs::read_to_string(remote.path().join(name)).unwrap(), name); }
+        std::fs::write(local.path().join(&names[0]), "new").unwrap();
+        let collision = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
+            names[..1].to_vec(), super::Channel::new(|_| Ok(())), &cancel).await.unwrap();
+        assert_eq!(collision[0].as_deref(), Some(super::COLLISION));
+        assert_eq!(std::fs::read_to_string(remote.path().join(&names[0])).unwrap(), names[0]);
+        cancel.cancel();
+        let stopped = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
+            names[..2].to_vec(), super::Channel::new(|_| Ok(())), &cancel).await.unwrap();
+        assert!(stopped.iter().all(|err| err.as_deref() == Some("传输已取消")));
+        for name in &names[1000..] { std::fs::write(remote.path().join(name), name).unwrap(); }
+        let items = names.into_iter().map(|name| super::DeleteItem { name, recursive: false }).collect();
+        let start = std::time::Instant::now();
+        let errors = super::delete_files(Some(&sftp), dir, items, super::Channel::new(|_| Ok(()))).await;
+        eprintln!("10000 deletions {:?}", start.elapsed());
+        assert!(errors.iter().all(Option::is_none));
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+        sftp.close().await.unwrap();
+        drop(sftp);
+        let _ = process.kill();
+        let _ = process.wait();
     }
 
     #[cfg(target_os = "linux")]

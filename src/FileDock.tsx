@@ -20,12 +20,12 @@ const FileEditor = lazy(() => loadEditor().then(({ FileEditor }) => ({ default: 
 
 type LocalFile = { name: string; localDir: string };
 type DroppedEntry = { name: string; file: File } | LocalFile;
-type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean; regular?: boolean; file?: File };
+type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean; regular?: boolean; size?: number; file?: File };
 type TransferConflict = { server: string; name: string; directory: string; upload: boolean; folder: boolean; resolve: (overwrite: boolean) => void };
 type TransferResult = { text: string; error?: boolean; path?: string };
 type TransferOutcome = TransferResult & { at: number };
 type TransferBatch = {
-  server: string; files: string[]; token?: string; name: string; upload: boolean; progress?: Progress; rate?: number;
+  server: string; files: string[]; token?: string; name: string; upload: boolean; progress?: Progress; rate?: number; eta?: number;
   completed: number; total?: number; conflict?: TransferConflict; cancelling?: boolean;
 };
 type TransferRecord = {
@@ -810,6 +810,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   async function runBatch(job: QueuedTransfer) {
     const { key, server, targets } = job;
     let finished = 0;
+    let pending = targets;
     const task: { cancelled: boolean; token?: string; conflict?: TransferConflict } = { cancelled: false };
     running.current.set(key, task);
     onTransferActivity(key, true);
@@ -831,7 +832,44 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       check();
       updateBatch(key, (batch) => ({ ...batch, total }));
 
-      for (const { file, ...target } of targets) {
+      if (upload && targets.length > 1 && targets.every(t => t.regular && !t.file &&
+          t.localDir === localDir && t.remoteDir === remoteDir && t.session === session && t.upload)
+          && new Set(targets.map(t => t.name)).size === targets.length) {
+        const failed: Transfer[] = [];
+        for (let start = 0; start < targets.length; start += 128) {
+          check();
+          const group = targets.slice(start, start + 128);
+          const token = id();
+          task.token = token;
+          attempted = true;
+          const progress = new Channel<Progress>();
+          const started = performance.now();
+          const size = group.reduce((sum, item) => sum + (item.size ?? NaN), 0);
+          let last = started;
+          const base = transferredFiles;
+          progress.onmessage = value => {
+            if (performance.now() - last < 120) return;
+            last = performance.now();
+            const rate = value.transferredBytes * 1000 / Math.max(last - started, 1);
+            const eta = rate && size > value.transferredBytes ? Math.ceil((size - value.transferredBytes) / rate) : undefined;
+            updateBatch(key, batch => ({ ...batch, rate, eta, completed: base + value.completedFiles }));
+          };
+          updateBatch(key, batch => ({ ...batch, token, name: group[0].name }));
+          const errors = await request<(string | null)[]>("upload_batch", {
+            id: session, localDir, remoteDir, names: group.map(t => t.name), token, progress,
+          }).finally(() => { progress.onmessage = () => undefined; });
+          group.forEach((item, i) => {
+            if (errors[i] === null) transferredFiles++;
+            else failed.push(item);
+          });
+          pending = [...failed, ...targets.slice(start + group.length)];
+          const completed = transferredFiles;
+          updateBatch(key, batch => ({ ...batch, completed, eta: undefined, rate: undefined }));
+          const reason = errors.find(e => e && e !== "KAVRO_TARGET_EXISTS");
+          if (reason) throw new Error(reason);
+        }
+      }
+      for (const { file, ...target } of pending) {
         currentFiles = 0;
         async function send(overwrite: boolean) {
           check();
@@ -914,7 +952,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " 个文件 · " : "") + reason, error: true };
       setOutcomes((previous) => new Map(previous).set(key, outcome));
       const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
-      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true, retry: remainingJob(job, finished) }, ...prev].slice(0, 50));
+      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true, retry: pending.length > finished ? remainingJob({ ...job, targets: pending }, finished) : undefined }, ...prev].slice(0, 50));
     } finally {
       running.current.delete(key);
       setBatches((previous) => {
@@ -984,14 +1022,14 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     if (!session || !remoteDir || remote.pending || !entries.length) return;
     const localDir = await pickDirectory("选择下载目录");
     if (!localDir || activeSession.current !== session) return;
-    void operate(entries.map(({ name, dir }) => ({ session, localDir, remoteDir, name, regular: !dir, upload: false })));
+    void operate(entries.map(({ name, dir, bytes }) => ({ session, localDir, remoteDir, name, regular: !dir, size: bytes ?? undefined, upload: false })));
   }
   function transfer(entries: Entry[], upload: boolean, destination?: string) {
     if (!session || local.pending || remote.pending) return;
     const localDir = upload ? local.data?.path : destination;
     const remoteDir = upload ? destination ?? remote.data?.path : remote.data?.path;
     if (!localDir || !remoteDir || localDir === "此电脑") return;
-    void operate(entries.map(({ name, dir }) => ({ session, localDir, remoteDir, name, regular: !dir, upload })));
+    void operate(entries.map(({ name, dir, bytes }) => ({ session, localDir, remoteDir, name, regular: !dir, size: bytes ?? undefined, upload })));
   }
   async function moveEntries(names: string[], directory: string, destination: string, isRemote: boolean) {
     if (moveBusy.current || (transferKey && running.current.has(transferKey)) || !names.length) return;
@@ -1257,6 +1295,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                   <div className="transfer-item-meta">
                     <span className="mono">
                       {batch.total === undefined ? "已传 " + (batch.completed + (batch.progress?.completedFiles ?? 0)) + " 个文件" : pct + "%"}{batch.total ? ` · ${batch.completed}/${batch.total}` : ""}
+                      {batch.eta ? " · 本批约 " + batch.eta + " 秒" : ""}
                       {batch.rate ? ` · ${bytes(batch.rate)}/s` : ""}
                     </span>
                     <div className="transfer-item-actions">
