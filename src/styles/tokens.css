@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   --font-code: "JetBrains Mono Variable", "SF Mono", "Fira Code Variable", Menlo, Consolas, "Noto Sans SC Variable", monospace;
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI Variable", "Microsoft YaHei", system-ui, "Noto Sans SC Variable", sans-serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI Variable", "Microsoft YaHei", "Noto Sans SC Variable", system-ui, sans-serif;
   font-family: var(--font-ui);
   font-size: 13px;
   line-height: 1.4;

@@ -7,7 +7,7 @@ import { Activity, CheckCircle2, Copy, FolderPlus, ChevronDown, ChevronRight, Ch
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
 import type { DockMode } from "./FileDock";
-import { Docker, Telemetry } from "./Inspector";
+
 import { ClearDisplayIcon, ScriptIcon, TextEditorIcon } from "./ToolbarIcons";
 import type { LogTarget } from "./DockerLogs";
 import { tabDisplayNames } from "./tabDisplayNames";
@@ -23,7 +23,7 @@ import { boundsStyle, changeSplit, paneStyle, remapSplit, resizeSplit, splitLayo
 import type { Direction } from "./splits";
 import { Resizer } from "./Resizer";
 import { PasswordInput } from "./PasswordInput";
-import { QuickCommands } from "./QuickCommands";
+
 import type { PrepareScript } from "./ShortcutDialog";
 import { findRunnableShortcut } from "./shortcuts";
 import type { Command } from "./shortcuts";
@@ -39,6 +39,9 @@ import type { ExpiryRenewal } from "./expiry";
 import { useAutomaticSync } from "./automaticSync";
 import { useWindowSizing } from "./windowSizing";
 
+const QuickCommands = lazy(() => import("./QuickCommands").then(m => ({ default: m.QuickCommands })));
+const Telemetry = lazy(() => import("./Inspector").then(m => ({ default: m.Telemetry })));
+const Docker = lazy(() => import("./Inspector").then(m => ({ default: m.Docker })));
 const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
 const DockerLogs = lazy(() => import("./DockerLogs").then((m) => ({ default: m.DockerLogs })));
 const ShortcutDialog = lazy(() => import("./ShortcutDialog").then((m) => ({ default: m.ShortcutDialog })));
@@ -1484,10 +1487,10 @@ function App() {
       style={{ "--right-width": layout.right + "px" } as CSSProperties}>
       <div className={`desk ${showLeftPane ? "with-assets" : ""}`}
         style={{ "--left-width": layout.left + "px", "--dock-height": layout.dock + "px" } as CSSProperties}>
-        {showLeftPane && workspaceView === "commands" && <QuickCommands editingConfig={editingShortcutConfig} clickAction={preferences.shortcutClick} connected={Boolean(session)}
+        {showLeftPane && workspaceView === "commands" && <Suspense fallback={<span role="status">正在加载指令…</span>}><QuickCommands editingConfig={editingShortcutConfig} clickAction={preferences.shortcutClick} connected={Boolean(session)}
           insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark}
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
-          create={createCommandItem} onCreateHandled={clearCommandRequest} />}
+          create={createCommandItem} onCreateHandled={clearCommandRequest} /></Suspense>}
         {showLeftPane && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : fileTab?.host?.id} connectedCounts={connectedCounts} transferring={transferring}
           expandedFolders={expandedAssetFolders} setExpandedFolders={setExpandedAssetFolders} onPick={pickHost}
           onCopyHost={(host) => void writeText(host.hostname).then(() => notify("已复制地址 " + host.hostname)).catch((error) => notify(message(error)))}
@@ -1566,11 +1569,11 @@ function App() {
                 </div>;
                 })}
               </div>
-              {page === "docker" && <Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
+              {page === "docker" && <Suspense fallback={<span role="status">正在加载容器…</span>}><Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
                 tools={dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id} variant="connected-host"
                   options={dockerHosts.map(({ id, name }) => ({ value: id, label: name, title: name }))} change={setActive} /></div>
-                  : <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>} />}
+                  : <IconButton label="新建 SSH 连接" onClick={() => addHost()}><Plus size={17} /></IconButton>} /></Suspense>}
             </section>
           </div>
           {dock !== "full" && <Resizer label="调节 Xftp 高度" axis="y" value={layout.dock} min={160} max={600} reverse
@@ -1587,7 +1590,7 @@ function App() {
             cwd={fileSession ? paths[fileSession] : undefined} queueTarget={headerTransfers} /></div>
         </main>
       </div>
-      {!home && <Telemetry session={monitorSession} expanded={layout.showMetrics} compact={monitorSummaryVisible}
+      {!home && <Suspense fallback={null}><Telemetry session={monitorSession} expanded={layout.showMetrics} compact={monitorSummaryVisible}
         compactTarget={terminalSpace} toggle={toggleMetrics}>
         <Resizer label="调节主机监控宽度" axis="x" value={layout.right} min={220} max={420} reverse onChange={(right) => setLayout((current) => ({ ...current, right }))} />
         <section className="island inspector-tools">
@@ -1598,7 +1601,7 @@ function App() {
           {inspector !== "containers" && <QuickCommands editingConfig={editingShortcutConfig} key={inspector} collection={inspector} clickAction={preferences.shortcutClick}
             connected={Boolean(session)} insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark} openLibrary={showCommands} header={inspectorTabs} />}
         </section>
-      </Telemetry>}
+      </Telemetry></Suspense>}
     </div>
     <div className="xftp-bar">
       <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
@@ -1607,7 +1610,18 @@ function App() {
       </button>
     </div>
     <Suspense fallback={null}>
-    {paletteOpen && <CommandPalette hosts={hosts} dismiss={() => setPaletteOpen(false)} connect={pickHost}
+    {paletteOpen && <CommandPalette hosts={hosts}
+      sessions={tabs.map(t => ({ id: t.id, name: displayNames.get(t.id) ?? t.name,
+        detail: paths[t.focusedPaneId] || t.host?.hostname || "", select: () => pickTab(t.id) }))}
+      actions={[
+        { name: "添加 SSH 主机", select: () => addHost() },
+        { name: "新建本地终端", select: openLocal },
+        { name: "快捷指令库", select: showCommands },
+        { name: "导入 SSH 配置", select: () => setImportOpen("openSsh") },
+        { name: "外观设置", select: () => setSettingsOpen("theme") },
+        { name: "同步设置", select: () => setSettingsOpen("sync") },
+        { name: "关于与更新", select: () => setSettingsOpen("about") },
+      ]} dismiss={() => setPaletteOpen(false)} connect={pickHost}
       openCommand={(command) => setPaletteCommand({ command, session })} />}
     {paletteCommand && <ShortcutDialog command={paletteCommand.command}
       connected={Boolean(session && paletteCommand.session === session)}

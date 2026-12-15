@@ -1,3 +1,5 @@
+import { Columns3, Star, Clock3, Radio, Folders, Trash2 } from "lucide-react";
+import { matchRank, readIds, remember, searchTerms } from "./workspaceSearch";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode, RefObject } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, FileUp, FolderPlus, Github, Home, Import, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
@@ -99,6 +101,23 @@ function LatencyValue({ latency }: { latency?: Latency }) {
 
 export function AssetsOverview({ shown, hosts, folders, connected, connect, actions, latency, searchRef, add, addFolder, renameFolder,
   deleteFolder, moveFolder, moveHost, openSync, openCommands, openImport }: Props) {
+  const [fullColumns, setFullColumns] = useState(false);
+  const [scope, setScope] = useState<"folders" | "stars" | "recent" | "online">("folders");
+  const [stars, setStars] = useState(() => readIds("kavro.stars"));
+  const [recent, setRecent] = useState(() => readIds("kavro.recent"));
+  const previous = useRef(new Set<string>());
+  useEffect(() => {
+    const added = [...connected].filter(id => !previous.current.has(id));
+    previous.current = new Set(connected);
+    if (added.length) setRecent(ids => added.reduce(remember, ids));
+  }, [connected]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("kavro.stars", JSON.stringify(stars));
+      localStorage.setItem("kavro.recent", JSON.stringify(recent));
+    } catch { /* Keep the current window usable when storage is disabled. */ }
+  }, [stars, recent]);
+  const starred = useMemo(() => new Set(stars), [stars]);
   const [group, setGroup] = useState(rootGroup);
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>();
@@ -108,12 +127,26 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
   const parentGroup = tree.parents.get(currentGroup) ?? rootGroup;
   const breadcrumbs = tree.lineage(currentGroup);
   const query = filter.trim().toLocaleLowerCase();
-  const currentFolders = query
+  const globalView = scope !== "folders";
+  const currentFolders = globalView ? [] : query
     ? tree.descendants().filter((folder) => tree.label(folder.id).toLocaleLowerCase().includes(query))
     : tree.children(currentGroup === rootGroup ? undefined : currentGroup);
-  const matchingHosts = useMemo(() => hosts.filter((host) => query
-    ? [host.name, host.hostname, host.username, tree.label(host.group), host.note ?? ""].some((field) =>
-      field.toLocaleLowerCase().includes(query)) : host.group === currentGroup), [hosts, query, currentGroup, tree]);
+  const matchingHosts = useMemo(() => {
+    const terms = searchTerms(query);
+    const ranks = new Map<string, number>();
+    const result = hosts.filter(host => {
+      if (scope === "online" && !connected.has(host.id)) return false;
+      if (scope === "recent" && !recent.includes(host.id)) return false;
+      if (scope === "stars" && !starred.has(host.id)) return false;
+      if (!terms.length) return scope !== "folders" || host.group === currentGroup;
+      const rank = matchRank(terms, host.name, host.hostname, host.username, String(host.port), tree.label(host.group), host.note ?? "");
+      ranks.set(host.id, rank);
+      return Number.isFinite(rank);
+    });
+    if (terms.length) result.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!);
+    else if (scope === "recent") result.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id));
+    return result;
+  }, [hosts, query, currentGroup, tree, scope, connected, recent, starred]);
   const { measureMissing } = latency;
   useEffect(() => {
     if (shown && hasDesktop) measureMissing(matchingHosts);
@@ -141,7 +174,7 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
     setGroup(folder);
     setFilter("");
   }
-  const parent = currentGroup !== rootGroup && !query;
+  const parent = !globalView && currentGroup !== rootGroup && !query;
   const empty = !hosts.length && !folders.length;
   const folderMenu = (folder: string): MenuItem[] => [
     { label: "打开文件夹", action: () => browse(folder) },
@@ -193,11 +226,11 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
     <FolderIcon /><span>..</span>
   </button>;
 
-  return <section className="assets-overview asset-workbench" id="assets-workbench" aria-label="资产列表" hidden={!shown}>
+  return <section className="assets-overview asset-workbench" data-full-columns={fullColumns} id="assets-workbench" aria-label="资产列表" hidden={!shown}>
     <header className="asset-workbench-toolbar">
       <div className="asset-location" {...folderDrop(hostDragType, (id) => moveHost(id, rootGroup),
         folderPlacement(assetFolderDragType, tree, undefined, moveFolder, true))}>
-        {breadcrumbs.length ? <>
+        {globalView ? <h2>全部资产</h2> : breadcrumbs.length ? <>
           <button type="button" className="asset-entry-name" onClick={() => browse(rootGroup)}><Home size={15} />全部资产</button>
           {breadcrumbs.map((folder) => <div key={folder.id} className="asset-location-step">
             <ChevronRight size={13} />
@@ -216,6 +249,19 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
         <button type="button" className="pill primary" onClick={() => add(currentGroup)}><Plus size={15} />添加 SSH</button>
       </div>
     </header>
+    {!empty && <nav className="workspace-scopes" aria-label="资产视图">
+      {([
+        ["folders", "目录", Folders], ["stars", "收藏", Star],
+        ["recent", "最近", Clock3], ["online", "已连接", Radio],
+      ] as const).map(([id, label, Icon]) => <button key={id} type="button" aria-pressed={scope === id}
+        onClick={() => { setScope(id); setSort(undefined); setMenu(undefined); }}>
+        <Icon size={14} />{label}
+      </button>)}
+      <span role="status">{visibleHosts.length} 台</span>
+      <button type="button" className="workspace-columns" aria-label="显示完整列" title={fullColumns ? "自动适配列宽" : "显示完整列"}
+        aria-pressed={fullColumns} onClick={() => setFullColumns(value => !value)}><Columns3 size={15} /></button>
+      {scope === "recent" && recent.length > 0 && <IconButton label="清空最近记录" onClick={() => setRecent([])}><Trash2 size={14} /></IconButton>}
+    </nav>}
     {empty ? <div className="asset-workbench-empty">
       <EmptyCard icon={<Server size={21} />} title="还没有服务器" text="添加 SSH 主机，或导入已有的 SSH 配置。">
         <div className="empty-actions">
@@ -246,10 +292,17 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
               folderMenu(folder.id), folder.name, assetFolderDragType)}
           </td></tr>)}
           {visibleHosts.map((host) => <tr role="row" key={host.id} {...moveByPointer(hostDragType, host.id)}
-            {...(!sort ? rowInsertion(hostDragType, host.id, (id, side) => moveHost(id, host.group, { id: host.id, side })) : {})}
+            {...(!sort && !globalView && !query ? rowInsertion(hostDragType, host.id, (id, side) => moveHost(id, host.group, { id: host.id, side })) : {})}
             onContextMenu={(event) => entryContext(host.id, event)}
             onDoubleClick={(event) => activateRow(event, () => connect(host))}>
-            <td role="cell">{hostName(host)}</td><td role="cell"><LatencyValue latency={latency.get(host)} /></td>
+            <td role="cell"><div className="workspace-host">
+              <button type="button" className="workspace-star" aria-pressed={starred.has(host.id)}
+                title={starred.has(host.id) ? "取消收藏" : "收藏主机"} aria-label={"收藏 " + host.name}
+                onPointerDown={event => event.stopPropagation()}
+                onClick={() => setStars(ids => ids.includes(host.id) ? ids.filter(id => id !== host.id) : [...ids, host.id])}>
+                <Star size={14} fill={starred.has(host.id) ? "currentColor" : "none"} />
+              </button>{hostName(host)}
+            </div></td><td role="cell"><LatencyValue latency={latency.get(host)} /></td>
             <td role="cell" className="mono asset-address" title={address(host)}>{address(host)}</td>
             <td role="cell" title={host.username}>{host.username}</td>
             <td role="cell" className="mono">{createdDate(host.createdAt)}</td>
@@ -258,8 +311,8 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
         </tbody>
       </table>
       {!currentFolders.length && !visibleHosts.length && <EmptyCard icon={query ? <Search size={18} /> : <Server size={18} />}
-        title={query ? "没有匹配的服务器" : "此文件夹还没有服务器"}>
-        <button type="button" className="pill" onClick={() => query ? setFilter("") : add(currentGroup)}>{query ? "清空搜索" : "添加 SSH 主机"}</button>
+        title={query ? "没有匹配的服务器" : scope === "stars" ? "暂无收藏" : scope === "online" ? "暂无连接" : scope === "recent" ? "暂无最近记录" : "此文件夹还没有服务器"}>
+        <button type="button" className="pill" onClick={() => query ? setFilter("") : globalView ? setScope("folders") : add(currentGroup)}>{query ? "清空搜索" : globalView ? "返回目录" : "添加 SSH 主机"}</button>
       </EmptyCard>}
     </div>}
   </section>;

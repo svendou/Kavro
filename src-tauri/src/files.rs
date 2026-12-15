@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Reply;
 
-const FILE_CONCURRENCY: usize = 4;
-const SMALL_FILE_CONCURRENCY: usize = 8;
+#[path = "file_policy.rs"]
+mod file_policy;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,7 +325,7 @@ async fn remove_remote_file(sftp: &SftpSession, path: SftpString) -> Reply<()> {
     }
 }
 
-async fn delete_remote(sftp: &SftpSession, path: SftpString, recursive: bool) -> Reply<()> {
+async fn delete_remote(sftp: &SftpSession, path: SftpString, recursive: bool, lanes: usize) -> Reply<()> {
     enum Pending {
         Inspect(SftpString),
         RemoveDirectory(SftpString),
@@ -387,7 +387,7 @@ async fn delete_remote(sftp: &SftpSession, path: SftpString, recursive: bool) ->
         }
         let mut deletions = stream::iter(files)
             .map(|path| remove_remote_file(sftp, path))
-            .buffer_unordered(FILE_CONCURRENCY);
+            .buffer_unordered(lanes);
         let mut failure = None;
         while let Some(result) = deletions.next().await {
             if let Err(error) = result {
@@ -442,6 +442,10 @@ pub enum Change {
 }
 
 pub async fn change(sftp: Option<&SftpSession>, directory: &str, change: Change) -> Reply<()> {
+    change_with_lanes(sftp, directory, change, 16).await
+}
+
+async fn change_with_lanes(sftp: Option<&SftpSession>, directory: &str, change: Change, lanes: usize) -> Reply<()> {
     if let Some(sftp) = sftp {
         match change {
             Change::Create { name } => sftp.create_dir(remote_path(directory, &name)?).await,
@@ -466,7 +470,7 @@ pub async fn change(sftp: Option<&SftpSession>, directory: &str, change: Change)
             }
             Change::Delete { name, recursive } => {
                 let path = remote_path(directory, &name)?;
-                return delete_remote(sftp, path.into(), recursive).await;
+                return delete_remote(sftp, path.into(), recursive, lanes).await;
             }
         }
         .map_err(|error| error.to_string())
@@ -520,15 +524,16 @@ pub async fn delete_files(
     events: Channel<DeleteProgress>,
 ) -> Vec<Option<String>> {
     let mut errors = vec![None; items.len()];
+    let (outer, inner) = file_policy::deletion_lanes(items.len(), items.iter().any(|item| item.recursive));
     let mut deletions = stream::iter(items.into_iter().enumerate())
         .map(|(index, item)| async move {
-            let result = change(sftp, directory, Change::Delete {
+            let result = change_with_lanes(sftp, directory, Change::Delete {
                 name: item.name,
                 recursive: item.recursive,
-            }).await;
+            }, inner).await;
             (index, result)
         })
-        .buffer_unordered(FILE_CONCURRENCY);
+        .buffer_unordered(outer);
     let mut processed = 0;
     let mut deleted = 0;
     let mut reported = Instant::now();
@@ -1221,13 +1226,7 @@ pub async fn transfer(
         let remote = next_remote.as_str();
         let progress = &progress;
         let transfer_cancel = &file_cancel;
-        let concurrency = if upload && regular.len() >= SMALL_FILE_CONCURRENCY
-            && regular.iter().all(|entry| entry.bytes.is_some_and(|size| size < 512 * 1024))
-        {
-            SMALL_FILE_CONCURRENCY
-        } else {
-            FILE_CONCURRENCY
-        };
+        let concurrency = file_policy::transfer_lanes(upload, regular.iter().map(|entry| entry.bytes));
         let mut files = stream::iter(regular)
             .map(|entry| async move {
                 transfer_regular(sftp, fingerprint, local, remote, &entry.name, upload, overwrite, progress, transfer_cancel).await

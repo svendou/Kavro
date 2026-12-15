@@ -25,6 +25,17 @@ test("a partially copied directory remains a retry target", () => {
 });
 
 const noop = () => {};
+test("unexpected worker rejection reports the job and does not strand its successors", async () => {
+  const queue = new TransferQueue();
+  const log = [];
+  const submit = id => queue.submit({ key: "A", id }, async job => {
+    log.push(job.id);
+    if (job.id === "2") throw Error("failed");
+  }, noop, () => log.push("idle"), (job, error) => log.push(job.id + error.message));
+  await Promise.all(["1", "2", "3"].map(submit));
+  await submit("4");
+  assert.deepEqual(log, ["1", "2", "2failed", "3", "idle", "4", "idle"]);
+});
 test("20 jobs run in order with one owner until idle", async () => {
   const queue = new TransferQueue();
   const log = [];

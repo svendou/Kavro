@@ -1,4 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Search as FileSearch } from "lucide-react";
+import { searchTerms, matchRank } from "./workspaceSearch";
 import { TransferQueue, checkTransfer, remainingJob } from "./transferQueue";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -18,7 +20,7 @@ const FileEditor = lazy(() => loadEditor().then(({ FileEditor }) => ({ default: 
 
 type LocalFile = { name: string; localDir: string };
 type DroppedEntry = { name: string; file: File } | LocalFile;
-type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean; file?: File };
+type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean; regular?: boolean; file?: File };
 type TransferConflict = { server: string; name: string; directory: string; upload: boolean; folder: boolean; resolve: (overwrite: boolean) => void };
 type TransferResult = { text: string; error?: boolean; path?: string };
 type TransferOutcome = TransferResult & { at: number };
@@ -201,18 +203,34 @@ function FileBrowser({ remote, serverName, session, enabled, dir, busy, transfer
   }, [remote]);
   const [context, setContext] = useState<{ name: string; x: number; y: number }>();
   const [sort, setSort] = useState<{ column: "name" | "bytes" | "modified" | "type"; descending: boolean }>({ column: "name", descending: false });
+  const [filter, setFilter] = useState<string>();
+  const [kind, setKind] = useState("all");
+  const folderKey = JSON.stringify([remote ? session : null, dir.data?.path]);
+  function resetFilter() {
+    setFilter(undefined);
+    setKind("all");
+    setSelection(undefined);
+    setContext(undefined);
+  }
+  useEffect(resetFilter, [folderKey]);
   const [pageSize, setPageSize] = useState(150);
   useEffect(() => {
     setPageSize(150);
     if (dropList.current) dropList.current.scrollTop = 0;
-  }, [dir.data?.path, sort]);
-  const entries = useMemo(() => (dir.data?.entries ?? []).filter((entry) => showHidden || !entry.name.startsWith(".")).sort((a, b) => {
+  }, [folderKey, sort, filter, kind, showHidden]);
+  const sortedEntries = useMemo(() => (dir.data?.entries ?? []).filter((entry) => showHidden || !entry.name.startsWith(".")).sort((a, b) => {
     if (a.dir !== b.dir) return a.dir ? -1 : 1;
     const delta = sort.column === "name" ? nameOrder.compare(a.name, b.name)
       : sort.column === "type" ? nameOrder.compare(fileType(a), fileType(b)) : (a[sort.column] ?? -1) - (b[sort.column] ?? -1);
     return (sort.descending ? -delta : delta) || nameOrder.compare(a.name, b.name);
   }), [dir.data?.entries, showHidden, sort]);
-  const scope = JSON.stringify([remote ? session : null, dir.data?.path]);
+  const entries = useMemo(() => {
+    const terms = searchTerms(filter ?? "");
+    if (!terms.length && kind === "all") return sortedEntries;
+    return sortedEntries.filter(entry => (kind === "all" || entry.dir === (kind === "folders"))
+      && Number.isFinite(matchRank(terms, entry.name)));
+  }, [filter, kind, sortedEntries]);
+  const scope = JSON.stringify([folderKey, filter, kind, showHidden]);
   const selected = selection?.scope === scope ? selection : undefined;
   const visibleEntries = dir.navigating ? [] : entries.slice(0, pageSize);
   const parent = dir.navigating ? undefined : dir.data?.parent;
@@ -504,6 +522,9 @@ function FileBrowser({ remote, serverName, session, enabled, dir, busy, transfer
             disabled={!enabled} onClick={() => setInput(dir.data?.path ?? "")}><Pencil size={13} /></button></div>}
       </div>
       <div className="file-tools" role="group" aria-label="目录导航">
+      <button type="button" className="icon" title="筛选当前目录" aria-label="筛选当前目录"
+        aria-expanded={filter !== undefined} disabled={!enabled || !dir.data}
+        onClick={() => filter === undefined ? setFilter("") : resetFilter()}><FileSearch size={15} /></button>
       {!remote && <button type="button" className="icon" title="浏览本地文件夹" aria-label="浏览本地文件夹"
         disabled={!browse} onClick={browse}><FolderOpen size={15} /></button>}
       <button type="button" className="icon" title="上一级" aria-label="上一级" disabled={!dir.data?.parent} onClick={() => go(dir.data!.parent!)}><ArrowUp size={15} /></button>
@@ -528,6 +549,23 @@ function FileBrowser({ remote, serverName, session, enabled, dir, busy, transfer
       </div>
       {actions}
     </form>
+    {filter !== undefined && <div className="workspace-scopes file-filter-bar" onKeyDown={event => {
+      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+        event.stopPropagation();
+        resetFilter();
+        dropList.current?.focus();
+      }
+    }}>
+      <input type="search" autoFocus placeholder="筛选文件名" aria-label="筛选文件名" value={filter}
+        onChange={event => { setFilter(event.target.value); setSelection(undefined); setContext(undefined); }} />
+      <select aria-label="文件类型" value={kind} onChange={event => {
+        setKind(event.target.value); setSelection(undefined); setContext(undefined);
+      }}>
+        <option value="all">全部类型</option><option value="folders">文件夹</option><option value="files">文件</option>
+      </select>
+      <span role="status">{entries.length} / {sortedEntries.length}</span>
+      <button type="button" className="icon" title="关闭筛选" aria-label="关闭筛选" onClick={resetFilter}><X size={14} /></button>
+    </div>}
     <div ref={dropList} data-file-directory={!dir.pending && dir.data?.path !== "此电脑" ? dir.data?.path : undefined}
       className={"file-list" + (dropHover ? " drop-target" : "")} data-drop-hint={dropHover ? "松开以上传" : undefined} tabIndex={enabled ? 0 : undefined}
       aria-label={remote ? "远端文件列表" : "本地文件列表"}
@@ -611,8 +649,8 @@ function FileBrowser({ remote, serverName, session, enabled, dir, busy, transfer
         ]} />
       {dir.error && <p className="inline-error" role="alert">{dir.error}</p>}
       {!dir.error && (dir.navigating || (!entries.length && dir.pending) ? <RowSkeleton label="正在读取目录" /> : !entries.length && <div className="inline-empty">
-        <FolderOpen size={22} /><span>{!enabled ? "等待 SSH 连接" : !hasDesktop ? "桌面应用中可浏览文件" : "此目录为空"}</span>
-        {dir.data && <button type="button" className="pill" disabled={manageDisabled} onClick={() => manage("create")}>新建文件夹</button>}
+        <FolderOpen size={22} /><span>{!enabled ? "等待 SSH 连接" : !hasDesktop ? "桌面应用中可浏览文件" : sortedEntries.length ? "没有匹配项" : "此目录为空"}</span>
+        {sortedEntries.length ? <button type="button" className="pill" onClick={resetFilter}>清除筛选</button> : dir.data && <button type="button" className="pill" disabled={manageDisabled} onClick={() => manage("create")}>新建文件夹</button>}
       </div>)}
       {visibleEntries.map((entry) => <div className={"file-row" + (selected?.names.has(entry.name) ? " selected" : "")} key={entry.name}
         data-hidden-file={entry.name.startsWith(".") || undefined} data-file-name={entry.name} data-file-directory={entry.dir && dir.data && !dir.pending
@@ -696,11 +734,23 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   const [manage, setManage] = useState<{ session: string | null; serverId?: string; directory: string; action: FileChange["action"]; entries: Entry[] }>();
   const [batches, setBatches] = useState(new Map<string, TransferBatch>());
   const [queued, setQueued] = useState<QueuedTransfer[]>([]);
+  const [clearing, setClearing] = useState<{ key: string; ids: string[] }>();
+  const positions = useMemo(() => {
+    const indexes = new Map<string, number>();
+    const totals = new Map<string, number>();
+    for (const item of queued) {
+      const rank = (totals.get(item.key) ?? 0) + 1;
+      totals.set(item.key, rank);
+      indexes.set(item.id, rank);
+    }
+    return { indexes, totals };
+  }, [queued]);
   const [scheduler] = useState(() => new TransferQueue<QueuedTransfer>());
   const live = useRef(online);
   live.current = online;
   const [history, setHistory] = useState<TransferRecord[]>([]);
   const [popoverOpen, setPopoverOpen] = useState(false);
+  useEffect(() => { if (!popoverOpen) setClearing(undefined); }, [popoverOpen]);
   const [popoverTab, setPopoverTab] = useState<"active" | "completed">("active");
   const popoverRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -751,7 +801,11 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     if (!key || !targets.length) return;
     const name = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
     void scheduler.submit({ id: id(), key, server, name, upload: targets[0].upload, targets },
-      runBatch, setQueued, () => onTransferActivity(key, false));
+      runBatch, setQueued, () => onTransferActivity(key, false), (job, error) => {
+        setOutcomes(previous => new Map(previous).set(job.key, {
+          at: Date.now(), text: job.server + " · " + message(error), error: true,
+        }));
+      });
   }
   async function runBatch(job: QueuedTransfer) {
     const { key, server, targets } = job;
@@ -775,7 +829,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     const check = () => checkTransfer(task.cancelled, live.current[session]);
     try {
       check();
-      const sources = targets.filter((target) => !target.file).map((target) => ({
+      const sources = targets.filter((target) => !target.file && !target.regular).map((target) => ({
         directory: upload ? target.localDir : target.remoteDir, name: target.name,
       }));
       const counts = sources.length ? await request<number[]>("count_transfer_files", {
@@ -783,7 +837,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       }) : [];
       check();
       let nextCount = 0;
-      const fileCounts = targets.map((target) => target.file ? 1 : counts[nextCount++]);
+      const fileCounts = targets.map((target) => target.file || target.regular ? 1 : counts[nextCount++]);
       total = fileCounts.reduce((sum, count) => sum + count, 0);
       updateBatch(key, (batch) => ({ ...batch, total }));
 
@@ -873,7 +927,6 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
       setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true, retry: remainingJob(job, finished) }, ...prev].slice(0, 50));
     } finally {
-      if (attempted) (upload ? remote : local).refresh();
       running.current.delete(key);
       setBatches((previous) => {
         const next = new Map(previous);
@@ -881,6 +934,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
         return next;
       });
       setSelectedConflict((current) => current === key ? undefined : current);
+      if (attempted) (upload ? remote : local).refresh();
     }
   }
   function removeQueued(itemId: string) {
@@ -941,14 +995,14 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     if (!session || !remoteDir || remote.pending || !entries.length) return;
     const localDir = await pickDirectory("选择下载目录");
     if (!localDir || activeSession.current !== session) return;
-    void operate(entries.map(({ name }) => ({ session, localDir, remoteDir, name, upload: false })));
+    void operate(entries.map(({ name, dir }) => ({ session, localDir, remoteDir, name, regular: !dir, upload: false })));
   }
   function transfer(entries: Entry[], upload: boolean, destination?: string) {
     if (!session || local.pending || remote.pending) return;
     const localDir = upload ? local.data?.path : destination;
     const remoteDir = upload ? destination ?? remote.data?.path : remote.data?.path;
     if (!localDir || !remoteDir || localDir === "此电脑") return;
-    void operate(entries.map(({ name }) => ({ session, localDir, remoteDir, name, upload })));
+    void operate(entries.map(({ name, dir }) => ({ session, localDir, remoteDir, name, regular: !dir, upload })));
   }
   async function moveEntries(names: string[], directory: string, destination: string, isRemote: boolean) {
     if (moveBusy.current || (transferKey && running.current.has(transferKey)) || !names.length) return;
@@ -1232,8 +1286,19 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                   <span className="transfer-server-tag">{item.server}</span>
                 </div>
                 <div className="transfer-item-meta">
-                  <span className="muted">排队等待中…</span>
+                  <span className="muted">排队 {positions.indexes.get(item.id)} / {positions.totals.get(item.key)}</span>
                   <div className="transfer-item-actions">
+                    {positions.indexes.get(item.id) !== 1 ?
+                      <button type="button" className="text-action" onClick={() => setQueued(scheduler.prioritize(item.id))}>置顶</button>
+                      : positions.totals.get(item.key)! > 1 && (clearing?.key === item.key ? <>
+                        <button type="button" className="text-action" onClick={() => setClearing(undefined)}>返回</button>
+                        <button type="button" className="text-action danger" onClick={() => {
+                          setQueued(scheduler.clearWaiting(item.key, clearing.ids));
+                          setClearing(undefined);
+                        }}>确认清空</button>
+                      </> : <button type="button" className="text-action" onClick={() => setClearing({
+                        key: item.key, ids: queued.filter(job => job.key === item.key).map(job => job.id),
+                      })}>清空该主机排队</button>)}
                     <button type="button" className="text-action danger" onClick={() => removeQueued(item.id)}>移除</button>
                   </div>
                 </div>
@@ -1253,6 +1318,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                     {item.retry && (online[item.retry.targets[0].session] ?
                       <button type="button" className="text-action" onClick={() => {
                         if (!item.retry) return;
+                        setHistory(prev => prev.map(row => row.id === item.id ? { ...row, retry: undefined } : row));
                         setPopoverTab("active");
                         operate(item.retry.targets, item.retry.key, item.retry.server);
                       }}>重试</button> : <span className="muted">原会话已断开</span>)}

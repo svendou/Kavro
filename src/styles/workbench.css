@@ -1,0 +1,57 @@
+.workspace-scopes {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--edge);
+}
+.workspace-scopes > button[aria-pressed], .workspace-star {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.workspace-scopes > button[aria-pressed]:hover, .workspace-star:hover,
+.workspace-scopes > button[aria-pressed="true"] {
+  background: var(--surface-selected);
+  color: var(--accent);
+}
+.workspace-scopes > span { margin-inline-start: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.file-filter-bar { padding: 4px 8px; gap: 6px; }
+.file-filter-bar > input { flex: 1 1 90px; width: 0; min-width: 74px; }
+.file-filter-bar > :is(input, select) { height: 28px; padding: 2px 6px; font-size: 12px; }
+.file-filter-bar > select { width: auto; }
+.command-palette .workspace-scopes { padding: 0 0 6px; }
+.workspace-scopes > .workspace-columns[aria-pressed] { display: none; }
+@container (max-width: 790px) {
+  .workspace-scopes > .workspace-columns[aria-pressed] { display: inline-flex; }
+  [data-full-columns="false"] .asset-table {
+    min-width: 0;
+    grid-template-columns: 10px minmax(120px, 1.1fr) 8px 58px 8px minmax(110px, 1.6fr) 8px minmax(48px, .6fr) 0 0 0 0 8px minmax(56px, .7fr) 10px;
+  }
+  [data-full-columns="false"] .asset-table tr > :is(:nth-child(5), :nth-child(6)) { display: none; }
+}
+@container (max-width: 490px) {
+  [data-full-columns="false"] .asset-table {
+    grid-template-columns: 8px minmax(96px, 1fr) 0 0 6px minmax(84px, 1.2fr) 6px minmax(42px, .5fr) 0 0 0 0 0 0 8px;
+  }
+  [data-full-columns="false"] .asset-table tr > :is(:nth-child(2), :nth-child(7)) { display: none; }
+}
+.workspace-host { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.workspace-star { flex: none; min-height: 24px; width: 24px; padding: 0; }
+.workspace-star[aria-pressed="true"] { color: var(--accent); }
+.workspace-star:focus-visible { outline-offset: -2px; }
+@container (max-width: 450px) {
+  .workspace-scopes { gap: 1px; padding-inline: 6px; }
+  .workspace-scopes > button[aria-pressed] { padding-inline: 6px; }
+}
