@@ -787,6 +787,16 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     }
     return { indexes, totals };
   }, [queued]);
+  const [flow, setFlow] = useState({ paused: false, limit: 0 });
+  const [adjusting, setAdjusting] = useState(false);
+  async function configureFlow(paused: boolean, limit: number) {
+    setAdjusting(true);
+    try {
+      await request("configure_flow", { paused, limit });
+      setFlow({ paused, limit });
+    } catch (error) { setResult({ text: message(error), error: true }); }
+    finally { setAdjusting(false); }
+  }
   const [scheduler] = useState(() => new TransferQueue<QueuedTransfer>());
   const live = useRef(online);
   live.current = online;
@@ -1293,7 +1303,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           {activeTotal ? <>
             <span className="transfer-ring" aria-hidden="true" />
             <span className="transfer-count mono">{activeTotal}</span>
-            {totalRate > 0 && <span className="transfer-rate mono">{bytes(totalRate)}/s</span>}
+            {!flow.paused && totalRate > 0 && <span className="transfer-rate mono">{bytes(totalRate)}/s</span>}
           </> : <ArrowUpDown size={15} />}
         </button>
         {popoverOpen && <div ref={popoverRef} className="transfer-popover" role="dialog" aria-label="全局传输队列">
@@ -1307,6 +1317,15 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
               <button type="button" className="icon" aria-label="关闭传输队列" onClick={() => setPopoverOpen(false)}><X size={14} /></button>
             </div>
           </header>
+          <div className="workspace-scopes">
+            <button type="button" aria-pressed={flow.paused} disabled={adjusting}
+              onClick={() => void configureFlow(!flow.paused, flow.limit)}>{flow.paused ? "继续全部" : "暂停全部"}</button>
+            <select aria-label="传输限速" style={{ width: "auto" }} value={flow.limit} disabled={adjusting}
+              onChange={e => void configureFlow(flow.paused, Number(e.target.value))}>
+              <option value={0}>不限速</option>
+              {[1, 2, 5, 10, 20, 50].map(n => <option key={n} value={n * 1048576}>{n} MiB/s</option>)}
+            </select>
+          </div>
           <div className="transfer-popover-tabs" role="tablist">
             <button type="button" role="tab" aria-selected={popoverTab === "active"}
               className={popoverTab === "active" ? "selected" : ""}

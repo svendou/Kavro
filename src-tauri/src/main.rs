@@ -98,7 +98,18 @@ impl SessionRegistry {
 struct Workspace(Mutex<SessionRegistry>);
 
 #[derive(Default)]
-struct Transfers(Mutex<HashMap<String, ActiveTransfer>>);
+struct Transfers(Mutex<HashMap<String, ActiveTransfer>>, Mutex<HashMap<String, files::Flow>>);
+
+impl Transfers {
+    fn flow(&self, label: &str) -> files::Flow {
+        self.1.lock().unwrap().entry(label.to_string()).or_default().clone()
+    }
+}
+
+#[tauri::command]
+fn configure_flow(paused: bool, limit: u64, window: WebviewWindow, transfers: State<'_, Transfers>) {
+    transfers.flow(window.label()).configure(paused, limit);
+}
 
 #[derive(Default)]
 struct DirectoryReads(Mutex<HashMap<(String, bool), Arc<tokio::sync::Notify>>>);
@@ -973,7 +984,7 @@ async fn upload_batch(
     register_transfer(&transfers, &token, window.label(), &cancel)?;
     let result = async {
         files::upload_batch(remote.sftp().await?, &remote.host_fingerprint, &local_dir,
-            &remote_dir, names, progress, &cancel).await
+            &remote_dir, names, progress, transfers.flow(window.label()), &cancel).await
     }.await;
     transfers.0.lock().unwrap().remove(&token);
     result
@@ -1027,6 +1038,7 @@ async fn transfer_file(
             upload,
             overwrite,
             progress,
+            transfers.flow(window.label()),
             &cancel,
         )
         .await
@@ -1356,6 +1368,7 @@ fn main() {
                     cancel.notify_one();
                     false
                 });
+                window.state::<Transfers>().1.lock().unwrap().remove(window.label());
                 for transfer in window.state::<Transfers>().0.lock().unwrap().values() {
                     if transfer.window == window.label() {
                         transfer.cancel.cancel();
@@ -1422,6 +1435,7 @@ fn main() {
             transfer_file,
             count_transfer_files,
             read_clipboard_files,
+            configure_flow,
             cancel_transfer,
             start_dropped_file,
             append_dropped_file,

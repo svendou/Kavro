@@ -46,7 +46,37 @@ pub struct Progress {
     transferred_bytes: u64,
 }
 
+#[derive(Default, Clone)]
+pub struct Flow(std::sync::Arc<std::sync::Mutex<(bool, u64, Option<Instant>)>>);
+
+impl Flow {
+    pub fn configure(&self, paused: bool, limit: u64) {
+        *self.0.lock().unwrap() = (paused, limit, None);
+    }
+
+    async fn acquire(&self, bytes: usize) {
+        loop {
+            let delay = {
+                let mut state = self.0.lock().unwrap();
+                let now = Instant::now();
+                if state.0 {
+                    Duration::from_millis(100)
+                } else if state.1 == 0 {
+                    return;
+                } else if let Some(deadline) = state.2.filter(|t| *t > now) {
+                    (deadline - now).min(Duration::from_millis(100))
+                } else {
+                    state.2 = Some(now + Duration::from_secs_f64(bytes as f64 / state.1 as f64));
+                    return;
+                }
+            };
+            tokio::time::sleep(delay).await;
+        }
+    }
+}
+
 struct TransferProgress {
+    flow: Flow,
     reported: std::sync::Mutex<Option<Instant>>,
     events: Channel<Progress>,
     completed_files: AtomicUsize,
@@ -272,6 +302,7 @@ async fn copy(
         if length == 0 {
             break;
         }
+        progress.flow.acquire(length).await;
         writer.write_all(&buffer[..length]).await?;
         copied += length as u64;
         progress.transferred_bytes.fetch_add(length as u64, Ordering::Relaxed);
@@ -1180,9 +1211,11 @@ pub async fn transfer(
     upload: bool,
     overwrite: bool,
     progress: Channel<Progress>,
+    flow: Flow,
     cancel: &CancellationToken,
 ) -> Reply<usize> {
     let progress = TransferProgress {
+        flow,
         reported: std::sync::Mutex::new(None),
         events: progress,
         completed_files: AtomicUsize::new(0),
@@ -1272,13 +1305,14 @@ async fn copy_cancellable(
 
 pub async fn upload_batch(
     sftp: &SftpSession, fingerprint: &str, local: &str, remote: &str,
-    names: Vec<String>, events: Channel<Progress>, cancel: &CancellationToken,
+    names: Vec<String>, events: Channel<Progress>, flow: Flow, cancel: &CancellationToken,
 ) -> Reply<Vec<Option<String>>> {
     if names.len() > 128 || names.iter().any(|name| !valid_name(name))
         || names.iter().collect::<std::collections::HashSet<_>>().len() != names.len() {
         return Err("无效的上传批次".into());
     }
     let progress = TransferProgress {
+        flow,
         reported: std::sync::Mutex::new(None),
         events, completed_files: AtomicUsize::new(0), transferred_bytes: AtomicU64::new(0),
     };
@@ -1424,6 +1458,25 @@ async fn transfer_regular(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn flow_waits_and_resumes() {
+        use tokio::time::{timeout, Duration};
+        let flow = super::Flow::default();
+        flow.configure(true, 0);
+        assert!(timeout(Duration::from_millis(25), flow.acquire(64)).await.is_err());
+        let cancel = super::CancellationToken::new();
+        cancel.cancel();
+        tokio::select! {
+            _ = cancel.cancelled() => (),
+            _ = flow.acquire(64) => panic!("paused"),
+        }
+        flow.configure(false, 1024);
+        flow.acquire(1024).await;
+        let second = flow.clone();
+        assert!(timeout(Duration::from_millis(25), second.acquire(1)).await.is_err());
+        flow.configure(false, 0);
+        timeout(Duration::from_millis(200), second.acquire(1)).await.unwrap();
+    }
 
     #[tokio::test]
     async fn transfer_retry_requires_explicit_directory_merge() {
@@ -1463,19 +1516,19 @@ mod tests {
         let start = std::time::Instant::now();
         for chunk in names[..1000].chunks(128) {
             let results = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
-                chunk.to_vec(), super::Channel::new(|_| Ok(())), &cancel).await.unwrap();
+                chunk.to_vec(), super::Channel::new(|_| Ok(())), super::Flow::default(), &cancel).await.unwrap();
             assert!(results.iter().all(Option::is_none), "{results:?}");
         }
         eprintln!("1000 uploads {:?}", start.elapsed());
         for name in &names[..1000] { assert_eq!(&std::fs::read_to_string(remote.path().join(name)).unwrap(), name); }
         std::fs::write(local.path().join(&names[0]), "new").unwrap();
         let collision = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
-            names[..1].to_vec(), super::Channel::new(|_| Ok(())), &cancel).await.unwrap();
+            names[..1].to_vec(), super::Channel::new(|_| Ok(())), super::Flow::default(), &cancel).await.unwrap();
         assert_eq!(collision[0].as_deref(), Some(super::COLLISION));
         assert_eq!(std::fs::read_to_string(remote.path().join(&names[0])).unwrap(), names[0]);
         cancel.cancel();
         let stopped = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
-            names[..2].to_vec(), super::Channel::new(|_| Ok(())), &cancel).await.unwrap();
+            names[..2].to_vec(), super::Channel::new(|_| Ok(())), super::Flow::default(), &cancel).await.unwrap();
         assert!(stopped.iter().all(|err| err.as_deref() == Some("传输已取消")));
         for name in &names[1000..] { std::fs::write(remote.path().join(name), name).unwrap(); }
         let items = names.into_iter().map(|name| super::DeleteItem { name, recursive: false }).collect();
