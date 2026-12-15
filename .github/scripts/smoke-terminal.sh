@@ -14,6 +14,7 @@ trap cleanup EXIT
 password="$(openssl rand -hex 16)"
 sudo useradd -m -s /bin/bash kavro-smoke
 fixture_home=/home/kavro-smoke
+printf '%s\n' 'if [[ $- == *i* ]]; then touch "$HOME/.kavro-shell-ready"; fi' | sudo -u kavro-smoke tee -a "$fixture_home/.bashrc" >/dev/null
 sudo install -d -o kavro-smoke -g kavro-smoke "$fixture_home/bin" "$fixture_home/work"
 sudo -u kavro-smoke tee "$fixture_home/bin/docker" >/dev/null <<'FIXTURE'
 #!/bin/sh
@@ -64,29 +65,43 @@ type_text Integration
 # Open the unique match without relying on toolbar focus order.
 sleep 2
 xdotool key Return
-if ! timeout 15 xdotool search --sync --onlyvisible --name '^Integration'; then
-  printf 'The saved Integration SSH host did not open from the asset list\n' >&2
-  cat "$test_dir/kavro.log"
-  exit 1
-fi
-sleep 2
-# Confirm the host, then supply the password in the connection prompt.
-xdotool key Tab Tab Tab Return
-sleep 1
+wait_for_stage() {
+  local stage="$1"
+  local title=
+  for _ in $(seq 1 150); do
+    title="$(xdotool getwindowname "$window")"
+    if [[ "$title" == "Integration · $stage"* ]]; then
+      xdotool windowfocus "$window"
+      printf 'Reached %s\n' "$stage"
+      return 0
+    fi
+    sleep .2
+  done
+  printf '::error::Timed out waiting for %s (title %s)\n' "$stage" "$title" >&2
+  return 1
+}
+wait_for_stage "SSH 主机确认"
+xdotool key --clearmodifiers Tab Return
+wait_for_stage "SSH 凭据"
 type_text "$password"
 xdotool key Return
+wait_for_stage "SSH 已连接"
+if ! timeout 20 sudo bash -c 'until test -e "$1"; do sleep .2; done' _ "$fixture_home/.kavro-shell-ready"; then
+  printf '::error::No interactive shell after authentication\n' >&2
+  exit 1
+fi
 wait_for_output() {
   local expected="$1" file="$2"
   for _ in $(seq 1 35); do
     if sudo grep -Fxq -- "$expected" "$file" 2>/dev/null; then return; fi
     sleep .2
   done
-  printf 'Expected %s in %s\n' "$expected" "$file" >&2
+  printf '::error::Expected %s in %s\n' "$expected" "$file" >&2
   sudo cat "$file" 2>/dev/null || true
   cat "$test_dir/kavro.log"
   return 1
 }
-sleep 3
+sleep .5
 click 470 180
 type_text 'cd "$HOME/work" && export PATH="$HOME/bin:$PATH" && printf "KAVRO-SSH-OK\n" > ssh-marker'
 xdotool key Return

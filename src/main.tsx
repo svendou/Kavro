@@ -615,7 +615,10 @@ function App() {
   </span>;
   const selectedSessionTab = page === "docker" ? dockerHost?.id : home ? undefined : active;
   const displayNames = useMemo(() => tabDisplayNames(tabs), [tabs]);
-  const windowTitle = tab ? (displayNames.get(tab.id) ?? tab.name) + " — Kavro" : "Kavro";
+  const sshStatus = prompt?.kind === "trust" ? "SSH 主机确认"
+    : prompt?.kind === "credential" ? "SSH 凭据"
+    : tab?.host && online[tab.focusedPaneId] ? "SSH 已连接" : "";
+  const windowTitle = tab ? (displayNames.get(tab.id) ?? tab.name) + (sshStatus ? " · " + sshStatus : "") + " — Kavro" : "Kavro";
   useEffect(() => {
     if (desktopWindow) void desktopWindow.setTitle(windowTitle).catch(() => undefined);
   }, [windowTitle]);
@@ -1776,7 +1779,7 @@ function App() {
               .then(() => notify("指纹已复制")).catch((error) => notify(message(error)))}>复制</button>
           </div>)}
       </details></div>
-      <footer className="dialog-actions"><button className="pill" onClick={() => finishPrompt(false)}>取消</button><button className="pill primary" onClick={() => finishPrompt(true)}>{prompt.changed ? "更新信任并连接" : "信任并连接"}</button></footer>
+      <footer className="dialog-actions"><button className="pill" data-modal-focus onClick={() => finishPrompt(false)}>取消</button><button className="pill primary" onClick={() => finishPrompt(true)}>{prompt.changed ? "更新信任并连接" : "信任并连接"}</button></footer>
     </Modal>}
     {prompt?.kind === "credential" && <CredentialPrompt key={prompt.paneId} prompt={prompt} done={finishPrompt} />}
     {notice && <div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={() => setNotice("")}><X size={15} /></IconButton></div>}
