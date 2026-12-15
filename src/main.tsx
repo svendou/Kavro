@@ -608,9 +608,21 @@ function App() {
         : { ...current, showMonitorSummary: !current.showMonitorSummary })}><Activity size={16} /></IconButton>
   </span>;
   const selectedSessionTab = page === "docker" ? dockerHost?.id : home ? undefined : active;
+  const displayNames = new Map<string, string>();
+  const groups = new Map<string, typeof tabs>();
+  for (const entry of tabs) {
+    if (!entry.host || entry.container || entry.customName) continue;
+    const group = groups.get(entry.host.id) ?? [];
+    group.push(entry);
+    groups.set(entry.host.id, group);
+  }
+  for (const group of groups.values()) {
+    if (group.length > 1) group.forEach((entry, index) => displayNames.set(entry.id, `${entry.name} #${index + 1}`));
+  }
+  const windowTitle = tab ? (displayNames.get(tab.id) ?? tab.name) + " — Kavro" : "Kavro";
   useEffect(() => {
-    if (desktopWindow) void desktopWindow.setTitle(tab ? tab.name + " — Kavro" : "Kavro").catch(() => undefined);
-  }, [tab?.name]);
+    if (desktopWindow) void desktopWindow.setTitle(windowTitle).catch(() => undefined);
+  }, [windowTitle]);
   const connectedCounts = new Map<string, number>();
   for (const entry of tabs) {
     if (entry.host && !entry.container && entry.panes.some((pane) => online[pane.id])) {
@@ -1372,21 +1384,8 @@ function App() {
         buttons[index]?.click();
         buttons[index]?.focus();
       }}>
-        {(() => {
-          const hostTabTotals = new Map<string, number>();
-          for (const item of tabs) {
-            if (item.host && !item.container && !item.customName) {
-              hostTabTotals.set(item.host.id, (hostTabTotals.get(item.host.id) ?? 0) + 1);
-            }
-          }
-          const hostTabSeen = new Map<string, number>();
-          return tabs.map((entry) => {
-            let displayName = entry.name;
-            if (entry.host && !entry.container && !entry.customName && (hostTabTotals.get(entry.host.id) ?? 0) > 1) {
-              const rank = (hostTabSeen.get(entry.host.id) ?? 0) + 1;
-              hostTabSeen.set(entry.host.id, rank);
-              displayName = `${entry.name} #${rank}`;
-            }
+        {tabs.map((entry) => {
+            const displayName = displayNames.get(entry.id) ?? entry.name;
             const tabCwd = paths[entry.focusedPaneId];
             const tabTitle = tabCwd ? `${displayName} · ${tabCwd}` : displayName;
             return <div className={entry.id === selectedSessionTab ? "tab active" : "tab"} key={entry.id}
@@ -1428,11 +1427,10 @@ function App() {
                   { label: "关闭全部标签", action: () => filterTabs("all", entry.id) },
                 ]} />
             </div>;
-          });
-        })()}
+        })}
       </div>
       {tabs.length > 1 && <ActionMenu label="查看全部会话" triggerIcon={<ChevronDown size={14} />}
-        items={tabs.map((entry) => ({ id: entry.id, label: entry.name, selected: entry.id === selectedSessionTab,
+        items={tabs.map((entry) => ({ id: entry.id, label: displayNames.get(entry.id) ?? entry.name, selected: entry.id === selectedSessionTab,
           action: () => pickTab(entry.id) }))} />}
     </div>
   );
@@ -1593,7 +1591,7 @@ function App() {
               setLayout((current) => ({ ...current, dock: height }));
               setDock("split");
             }} />}
-          <div className={`dock-space ${dock}`}><FileDock mode={dock} setMode={setFileDock} session={fileSession} serverId={fileTab?.host?.id}
+          <div className={`dock-space ${dock}`}><FileDock online={online} mode={dock} setMode={setFileDock} session={fileSession} serverId={fileTab?.host?.id}
             serverName={fileTab?.host?.name ?? fileTab?.name} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} onTransferActivity={onTransferActivity}
             cwd={fileSession ? paths[fileSession] : undefined} queueTarget={headerTransfers} /></div>
         </main>

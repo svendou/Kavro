@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { TransferQueue, remainingJob } from "./transferQueue";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
@@ -26,7 +27,7 @@ type TransferBatch = {
   completed: number; total?: number; conflict?: TransferConflict; cancelling?: boolean;
 };
 type TransferRecord = {
-  id: string; server: string; name: string; upload: boolean; summary: string; at: number; error?: boolean; retryTargets?: Transfer[];
+  id: string; server: string; name: string; upload: boolean; summary: string; at: number; error?: boolean; retry?: QueuedTransfer;
 };
 type QueuedTransfer = {
   id: string; key: string; server: string; name: string; upload: boolean; targets: Transfer[];
@@ -677,8 +678,8 @@ function TransferStatus({ batch, showProgress }: { batch: TransferBatch; showPro
   </>;
 }
 
-export function FileDock({ mode, setMode, session, serverId, serverName, cwd, options, refreshFiles, dark, onTransferActivity, queueTarget }: {
-  mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; serverId?: string; serverName?: string; cwd?: string;
+export function FileDock({ online, mode, setMode, session, serverId, serverName, cwd, options, refreshFiles, dark, onTransferActivity, queueTarget }: {
+  online: Record<string, boolean>; mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; serverId?: string; serverName?: string; cwd?: string;
   onTransferActivity: (serverId: string, active: boolean) => void;
   options: Preferences["sftp"]; refreshFiles: number; dark: boolean; queueTarget?: HTMLElement | null;
 }) {
@@ -695,7 +696,9 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
   const [manage, setManage] = useState<{ session: string | null; serverId?: string; directory: string; action: FileChange["action"]; entries: Entry[] }>();
   const [batches, setBatches] = useState(new Map<string, TransferBatch>());
   const [queued, setQueued] = useState<QueuedTransfer[]>([]);
-  const pendingQueue = useRef<QueuedTransfer[]>([]);
+  const [scheduler] = useState(() => new TransferQueue<QueuedTransfer>());
+  const live = useRef(online);
+  live.current = online;
   const [history, setHistory] = useState<TransferRecord[]>([]);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [popoverTab, setPopoverTab] = useState<"active" | "completed">("active");
@@ -744,18 +747,15 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
       return current ? new Map(previous).set(key, update(current)) : previous;
     });
   }
-  async function operate(targets: Transfer[], explicitKey?: string, explicitServer?: string) {
-    const resolvedKey = explicitKey ?? transferKey;
-    if (!resolvedKey || !targets.length) return;
-    const key: string = resolvedKey;
-    const server = explicitServer ?? serverName ?? "远端服务器";
-    if (running.current.has(key)) {
-      const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
-      const item: QueuedTransfer = { id: id(), key, server, name: label, upload: targets[0].upload, targets };
-      pendingQueue.current.push(item);
-      setQueued([...pendingQueue.current]);
-      return;
-    }
+  function operate(targets: Transfer[], key = transferKey, server = serverName ?? "远端服务器") {
+    if (!key || !targets.length) return;
+    const name = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
+    void scheduler.submit({ id: id(), key, server, name, upload: targets[0].upload, targets },
+      runBatch, setQueued, () => onTransferActivity(key, false));
+  }
+  async function runBatch(job: QueuedTransfer) {
+    const { key, server, targets } = job;
+    let finished = 0;
     const task: { cancelled: boolean; token?: string; conflict?: TransferConflict } = { cancelled: false };
     running.current.set(key, task);
     onTransferActivity(key, true);
@@ -773,6 +773,7 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
     setOutcomes((previous) => { const next = new Map(previous); next.delete(key); return next; });
     const { upload, session, localDir, remoteDir } = targets[0];
     try {
+      if (!live.current[session]) throw new Error("原会话已断开，请重新连接后重试");
       const sources = targets.filter((target) => !target.file).map((target) => ({
         directory: upload ? target.localDir : target.remoteDir, name: target.name,
       }));
@@ -849,9 +850,10 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
           });
           task.conflict = undefined;
           if (task.cancelled) throw new Error("传输已取消");
-          if (!overwrite) { skipped += fileCounts[index]; continue; }
+          if (!overwrite) { skipped += fileCounts[index]; finished++; continue; }
           fileCount = await send(true);
         }
+        finished++;
         transferredFiles += fileCount;
         total += fileCount - fileCounts[index];
         updateBatch(key, (batch) => ({ ...batch, completed: transferredFiles, total, progress: undefined, rate: undefined, conflict: undefined }));
@@ -868,31 +870,20 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
       const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " / " + Math.max(total, partial) + " 个文件 · " : "") + reason, error: true };
       setOutcomes((previous) => new Map(previous).set(key, outcome));
       const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
-      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true, retryTargets: targets }, ...prev].slice(0, 50));
+      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true, retry: remainingJob(job, finished) }, ...prev].slice(0, 50));
     } finally {
       if (attempted) (upload ? remote : local).refresh();
       running.current.delete(key);
-      const nextIndex = pendingQueue.current.findIndex((item) => item.key === key);
-      const nextQueued = nextIndex >= 0 ? pendingQueue.current.splice(nextIndex, 1)[0] : undefined;
-      if (nextQueued) {
-        setQueued([...pendingQueue.current]);
-      } else {
-        onTransferActivity(key, false);
-      }
       setBatches((previous) => {
         const next = new Map(previous);
         next.delete(key);
         return next;
       });
       setSelectedConflict((current) => current === key ? undefined : current);
-      if (nextQueued) {
-        window.setTimeout(() => void operate(nextQueued.targets, nextQueued.key, nextQueued.server), 0);
-      }
     }
   }
   function removeQueued(itemId: string) {
-    pendingQueue.current = pendingQueue.current.filter((item) => item.id !== itemId);
-    setQueued([...pendingQueue.current]);
+    setQueued(scheduler.remove(itemId));
   }
   function finishConflict(overwrite: boolean) {
     conflict?.resolve(overwrite);
@@ -946,7 +937,7 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
   }
   async function download(entries: Entry[]) {
     const remoteDir = remote.data?.path;
-    if (!session || !remoteDir || remote.pending || (transferKey && running.current.has(transferKey)) || !entries.length) return;
+    if (!session || !remoteDir || remote.pending || !entries.length) return;
     const localDir = await pickDirectory("选择下载目录");
     if (!localDir || activeSession.current !== session) return;
     void operate(entries.map(({ name }) => ({ session, localDir, remoteDir, name, upload: false })));
@@ -1067,8 +1058,9 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
   const recent = fileFeedback && (!transferOutcome || fileFeedback.at >= transferOutcome.at) ? fileFeedback : transferOutcome;
   const total = visibleBatches.reduce((sum, [, batch]) => sum + (batch.total ?? 0), 0);
   const transferred = visibleBatches.reduce((sum, [, batch]) => sum + batch.completed + (batch.progress?.completedFiles ?? 0), 0);
-  const operationBusy = Boolean(currentBatch || picking || moving || changing || permission || manage);
-  const remoteLocked = operationBusy || !session || !remote.data || remote.pending;
+  const transferBlocked = Boolean(picking || moving || changing || permission || manage);
+  const operationBusy = Boolean(currentBatch || transferBlocked);
+  const remoteLocked = transferBlocked || !session || !remote.data || remote.pending;
   const localLocked = remoteLocked || !local.data || local.pending || local.data.path === "此电脑";
   clipboardTarget.current = mode !== "collapsed" && !remoteLocked && session && remote.data
     ? { session, remoteDir: remote.data.path } : undefined;
@@ -1257,10 +1249,12 @@ export function FileDock({ mode, setMode, session, serverId, serverName, cwd, op
                 <div className="transfer-item-meta">
                   <span className={item.error ? "inline-error" : "muted"}>{item.summary}</span>
                   <div className="transfer-item-actions">
-                    {item.error && item.retryTargets && <button type="button" className="text-action" onClick={() => {
-                      setPopoverTab("active");
-                      void operate(item.retryTargets!, undefined, item.server);
-                    }}>重试</button>}
+                    {item.retry && (online[item.retry.targets[0].session] ?
+                      <button type="button" className="text-action" onClick={() => {
+                        if (!item.retry) return;
+                        setPopoverTab("active");
+                        operate(item.retry.targets, item.retry.key, item.retry.server);
+                      }}>重试</button> : <span className="muted">原会话已断开</span>)}
                     <span className="mono muted">{formatTime(item.at)}</span>
                   </div>
                 </div>
