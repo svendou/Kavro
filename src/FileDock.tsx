@@ -927,12 +927,17 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           retry:{...job,name:target.name,targets:[{...item,...target}]}
         }));
         const status = statuses[i];
-        const error = failures.has(i) && failures.get(i) !== "传输已取消";
+        const unfinished = status !== "已完成" && status !== "已跳过";
+        const failure = failures.get(i) ?? (unfinished && !task.cancelled ? reason : undefined);
+        const error = !!failure && failure !== "传输已取消";
         return { id: id(), server, name: item.name, upload: item.upload, at: Date.now(), error,
-          summary: error ? (failures.get(i) ?? (status === "等待" ? "未开始" : status === "待确认" ? status : reason || status)) : task.cancelled && !["已完成","已跳过"].includes(status) ? "已取消" : status,
+          summary: error ? failure! : unfinished && task.cancelled ? "已取消" : status,
           retry: error ? { ...job, name: item.name, targets: [item] } : undefined };
       });
-      setHistory(prev => [...rows, ...prev].slice(0, 500));
+      setHistory(prev => {
+        let completed = 0;
+        return [...rows, ...prev].filter(row => row.retry || ++completed <= 500);
+      });
     };
     let pending = targets;
     const task: { cancelled: boolean; token?: string; conflict?: TransferConflict } = { cancelled: false };

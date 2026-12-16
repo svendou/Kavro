@@ -1306,7 +1306,14 @@ pub async fn transfer(
                 let target = if upload { &remote } else { &local };
                 prepare_transfer_directory(upload.then_some(sftp), target, &name, overwrite).await?;
                 Ok::<_, String>(entries.entries)
-            } => result?
+            } => match result {
+                Ok(entries) => entries,
+                Err(error) if depth == 0 => return Err(error),
+                Err(error) => {
+                    failures.push(TransferFailure {local_dir:local.clone(), remote_dir:remote.clone(), name:name.clone(), error});
+                    continue;
+                }
+            }
         };
         if depth == MAX_TRANSFER_DEPTH && !entries.is_empty() {
             return Err("文件夹层级超过 64 层".into());
@@ -1718,6 +1725,24 @@ mod tests {
         eprintln!("10000 deletions {:?}", start.elapsed());
         assert!(errors.iter().all(Option::is_none));
         assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+        let cancel = super::CancellationToken::new();
+        let from = local.path().join("partial");
+        let to = remote.path().join("partial");
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        std::fs::create_dir(to.join("blocked")).unwrap();
+        for name in ["good","blocked","other"] {
+            std::fs::write(from.join(name),name).unwrap();
+        }
+        let (completed,failed)=super::transfer(&sftp,"fixture",local.path().to_str().unwrap(),dir,"partial",true,true,
+            super::Channel::new(|_|Ok(())),super::Flow::default(),&cancel).await.unwrap();
+        assert_eq!(completed,2);
+        assert_eq!(failed.len(),1);
+        assert_eq!(failed[0].name,"blocked");
+        assert_eq!(std::fs::read_to_string(to.join("other")).unwrap(),"other");
+        std::os::unix::fs::symlink(&to,remote.path().join("link")).unwrap();
+        super::delete_remote(&sftp,remote.path().join("link").to_str().unwrap().to_owned().into(),false,1).await.unwrap();
+        assert!(to.join("good").exists());
         sftp.close().await.unwrap();
         drop(sftp);
         let _ = process.kill();
@@ -1856,7 +1881,12 @@ use super::*;
 use std::{os::{fd::OwnedFd,unix::net::UnixStream},process::{Command,Stdio},time::Instant};
 async fn fixture() -> (SftpSession,std::process::Child) {
  let (client,server)=UnixStream::pair().unwrap();
- let process=Command::new("/usr/lib/openssh/sftp-server")
+ let mut cmd=if std::env::var_os("KAVRO_ISOLATED_HOSTS").is_some() {
+    let mut isolated=Command::new("unshare");
+    isolated.args(["--uts","--net","/usr/lib/openssh/sftp-server"]);
+    isolated
+ } else {Command::new("/usr/lib/openssh/sftp-server")};
+ let process=cmd
  .stdin(Stdio::from(OwnedFd::from(server.try_clone().unwrap())))
  .stdout(Stdio::from(OwnedFd::from(server))).spawn().unwrap();
  client.set_nonblocking(true).unwrap();
@@ -1867,6 +1897,12 @@ async fn fixture() -> (SftpSession,std::process::Child) {
 async fn roadmap_perf(){
  let (s,mut p)=fixture().await;
  let (b,mut q)=fixture().await;
+ let peer=tempfile::tempdir().unwrap();
+ if std::env::var_os("KAVRO_ISOLATED_HOSTS").is_some() {
+   for ns in ["uts","net"] {
+     assert_ne!(std::fs::read_link(format!("/proc/{}/ns/{ns}",p.id())).unwrap(),std::fs::read_link(format!("/proc/{}/ns/{ns}",q.id())).unwrap());
+   }
+ }
  let l=tempfile::tempdir().unwrap();
  let r=tempfile::tempdir().unwrap();
  let d=r.path().to_str().unwrap();
@@ -1893,7 +1929,7 @@ async fn roadmap_perf(){
  for _ in 0..100{
  tokio::time::sleep(std::time::Duration::from_millis(5)).await;
  let start=Instant::now();
- list_remote(&b,d).await.unwrap();
+ list_remote(&b,peer.path().to_str().unwrap()).await.unwrap();
  worst=worst.max(start.elapsed());
  }
  worst
