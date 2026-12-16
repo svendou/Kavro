@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { quoteCommandArgument } from "./commandParameters";
 import { runnableShortcuts, shortcutSuggestions } from "./shortcuts";
+import { buffers, ScrollbackSearch } from "./ScrollbackSearch";
 import type { Terminal } from "@xterm/xterm";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -96,6 +97,7 @@ type Props = {
 };
 
 export function TerminalPane({ pane, connectionName, visible, autoFocus, preferences, dark, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
+  const [globalSearch, setGlobalSearch] = useState(false);
   const holder = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef(autoFocus);
   focusOnOpen.current = autoFocus;
@@ -282,6 +284,7 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
     }, (uri) => void openUrl(uri).catch((error) => notify(message(error))));
     const pasteEcho = createPasteEcho((bytes) => { if (mounted) terminal.write(bytes); });
     term.current = terminal;
+    buffers.set(pane.id, { terminal, name: connectionName });
     finder.current = search;
     let command: string | undefined;
     let suggestion = "";
@@ -1067,6 +1070,7 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
       selection.dispose();
       bell.dispose();
       terminal.dispose();
+      if (buffers.get(pane.id)?.terminal === terminal) buffers.delete(pane.id);
       term.current = null;
       finder.current = null;
       if (opened) void request(closeCommand, { id: pane.id });
@@ -1160,6 +1164,11 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
       {prediction && <code className="terminal-prediction" title="按 Tab 或右方向键接受" aria-hidden="true"
         style={{ transform: "translate3d(" + prediction.left + "px, " + prediction.top + "px, 0)", fontSize: preferences.size, fontFamily, fontWeight, height: prediction.rowHeight, maxWidth: prediction.maxWidth, lineHeight: prediction.rowHeight + "px" }}>{prediction.text}</code>}
       <ActionMenu label="终端操作" contextOnly context={context} restoreFocus={() => term.current?.focus()} items={[
+        { label: "搜索全部终端", action: () => setGlobalSearch(true) },
+        { label: "打开选中目录", disabled: !term.current?.getSelection().trim().startsWith("/"), action: () => {
+          const path = term.current?.getSelection().trim();
+          if (path?.startsWith("/") && !/[\r\n\0]/.test(path)) window.dispatchEvent(new CustomEvent("kavro-directory", { detail: { pane: pane.id, path } }));
+        } },
         { label: "复制", disabled: !term.current?.hasSelection(), action: () => {
           const selection = term.current?.getSelection();
           if (selection) void writeText(selection).catch((error) => notify(message(error)));
@@ -1188,6 +1197,7 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
           })}
         </div>
       </div>}
+      {globalSearch && <ScrollbackSearch close={() => setGlobalSearch(false)} select={key => window.dispatchEvent(new CustomEvent("kavro-focus-pane", { detail: key }))} />}
       {find && <form className="terminal-find" onSubmit={(event) => { event.preventDefault(); search(query); }}
         onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); hideSearch(); } }}>
         <input ref={findInput} aria-label="查找终端内容" placeholder="查找终端内容" value={query}

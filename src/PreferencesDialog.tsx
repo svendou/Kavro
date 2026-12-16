@@ -145,6 +145,12 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
                 </button>)}
             </div>
           </SettingSection>
+          <SettingSection title="显示密度">
+            <div className="theme-options" role="group" aria-label="显示密度">
+              {(["compact", "standard", "relaxed"] as const).map((density,i) => <button type="button" key={density}
+                aria-pressed={value.density === density} onClick={() => update({ ...value, density })}>{["紧凑","标准","宽松"][i]}</button>)}
+            </div>
+          </SettingSection>
           <SettingSection title="液态玻璃通透度">
             <div className="theme-options" role="group" aria-label="液态玻璃通透度">
               {(["clear", "balanced", "frosted"] as const).map((id) => <button type="button" key={id}

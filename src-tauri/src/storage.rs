@@ -10,17 +10,27 @@ fn db_path(config: &Path) -> PathBuf {
 
 pub fn mirror_config(config: &Path, values: &Settings) -> Result<(), String> {
     let path = db_path(config);
-    if path.try_exists().map_err(|e| e.to_string())? && load(config).is_none() {
-        return Err("不能覆盖未知或不可读的配置库".into());
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        let tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("无效目录")?).map_err(|e| e.to_string())?;
+        save(tmp.path(), values, true)?;
+        tmp.persist_noclobber(path).map_err(|e| e.to_string())?;
+        return Ok(());
     }
-    let mut connection = Connection::open(&path).map_err(|e| e.to_string())?;
-    connection.execute_batch(
-        "PRAGMA application_id=1262572114;
-         PRAGMA journal_mode=WAL;
-         CREATE TABLE IF NOT EXISTS config_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS config_values (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-    ).map_err(|e| e.to_string())?;
-    let transaction = connection.transaction().map_err(|e| e.to_string())?;
+    if load(config).is_none() { return Err("不能覆盖未知或不可读的配置库".into()); }
+    save(&path, values, false)
+}
+
+fn save(path: &Path, values: &Settings, new: bool) -> Result<(), String> {
+    let mut connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(|e| e.to_string())?;
+    let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    if new {
+        transaction.execute_batch("PRAGMA application_id=1262572114;
+            CREATE TABLE config_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE config_values (key TEXT PRIMARY KEY, value TEXT NOT NULL);").map_err(|e| e.to_string())?;
+    } else if transaction.query_row("PRAGMA application_id", [], |r| r.get::<_,i64>(0)) != Ok(1262572114)
+        || transaction.query_row("SELECT value FROM config_meta WHERE key='schema_version'", [], |r| r.get::<_,String>(0)).as_deref() != Ok("1") {
+        return Err("配置库版本不兼容".into());
+    }
     for (key, value) in values {
         let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
         transaction.execute(
@@ -47,7 +57,7 @@ pub fn mirror_config(config: &Path, values: &Settings) -> Result<(), String> {
 }
 
 pub fn load(config: &Path) -> Option<Settings> {
-    let db = Connection::open_with_flags(db_path(config), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let db = Connection::open_with_flags(db_path(config), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW).ok()?;
     if db.query_row("PRAGMA application_id", [], |row| row.get::<_,i64>(0)).ok()? != 1262572114 { return None; }
     let version: String = db.query_row("SELECT value FROM config_meta WHERE key='schema_version'", [], |r| r.get(0)).ok()?;
     if version != "1" { return None; }
@@ -60,10 +70,8 @@ pub fn load(config: &Path) -> Option<Settings> {
     Some(values)
 }
 
-pub fn sync(config: &Path, values: &Settings) {
-    if let Err(e) = mirror_config(config, values) {
-        eprintln!("SQLite unavailable, keeping JSON fallback: {e}");
-    }
+pub fn exists(config: &Path) -> Result<bool, String> {
+    db_path(config).try_exists().map_err(|e| e.to_string())
 }
 
 static STORE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

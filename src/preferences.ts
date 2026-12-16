@@ -318,6 +318,7 @@ export function shortcutLabel(chord: string) {
 }
 
 export type Preferences = {
+  density: "compact" | "standard" | "relaxed";
   appTheme: keyof typeof appThemes;
   glassStyle: keyof typeof glassStyles;
   terminalPalette: keyof typeof palettes;
@@ -341,7 +342,7 @@ export type Preferences = {
   ssh: typeof sshDefaults;
 };
 export const defaults: Preferences = {
-  appTheme: "dark", glassStyle: "balanced", terminalPalette: "obsidian", lightTerminal: false, terminalFont: "maple", size: 13.5,
+  density: "standard", appTheme: "dark", glassStyle: "balanced", terminalPalette: "obsidian", lightTerminal: false, terminalFont: "maple", size: 13.5,
   shortcutClick: "paste", windowMode: "fit", windowPreset: "1920x1080", networkProxy: "",
   windowCustomSize: { width: 1440, height: 900 }, rememberOnResize: true,
   hotkeyPlatform: isMac ? "macos" : "other",
@@ -377,6 +378,7 @@ export function readPreferences(): Preferences {
     // The old WebGL flag was persisted with a default of true. Only the new option is explicit.
     const { webgl: _legacyWebgl, ...terminal } = (value.terminal ?? {}) as Partial<Preferences["terminal"]> & { webgl?: boolean };
     return {
+      density: value.density === "compact" || value.density === "relaxed" ? value.density : "standard",
       appTheme: value.appTheme && Object.hasOwn(appThemes, value.appTheme) ? value.appTheme : defaults.appTheme,
       glassStyle: value.glassStyle && Object.hasOwn(glassStyles, value.glassStyle) ? value.glassStyle : defaults.glassStyle,
       terminalPalette: terminalPalette && Object.hasOwn(palettes, terminalPalette) ? terminalPalette : defaults.terminalPalette,

@@ -1,3 +1,4 @@
+import { FileTools, type Tool } from "./FileTools";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft as BackDir, ArrowRight as NextDir, Bookmark, Search as FileSearch } from "lucide-react";
 import { searchTerms, matchRank } from "./workspaceSearch";
@@ -126,13 +127,14 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2
 const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const fileType = (entry: Entry) => entry.dir ? "文件夹" : entry.name.match(/\.([^.]+)$/)?.[1]?.toUpperCase() ?? "文件";
 
-function FileBrowser({ bookmarkHost, remote, serverName, session, enabled, dir, busy, transfer, transferDrop, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles, pasteFiles, browse, operationBusy }: {
+function FileBrowser({ peer, bookmarkHost, remote, serverName, session, enabled, dir, busy, transfer, transferDrop, manual, actions, manage, columns, hiddenFiles, openFile, dropFiles, pasteFiles, browse, operationBusy }: {
   remote: boolean;
   serverName?: string;
   session: string | null;
   enabled: boolean;
   dir: DirectoryState;
   busy: boolean;
+  peer?: Directory;
   bookmarkHost?: string;
   operationBusy: boolean;
   transfer: (entries: Entry[]) => void;
@@ -489,6 +491,21 @@ function FileBrowser({ bookmarkHost, remote, serverName, session, enabled, dir, 
   const [trail, setTrail] = useState({ key: historyKey, paths: [] as string[], index: -1 });
   const destinationIndex = useRef<number | undefined>(undefined);
   const currentPath = dir.data?.path;
+  const [tool, setTool] = useState<Tool>();
+  const [tabs, setTabs] = useState<(typeof trail)[]>([]);
+  function switchDirectoryTab(index: number, close = false) {
+    const selected = tabs[index];
+    const path = selected?.paths[selected.index];
+    if (!path || selected.key !== historyKey) return;
+    setTabs(tabs.flatMap((item,i) => i !== index ? [item] : close ? [] : [trail]));
+    setTrail(selected);
+    destinationIndex.current = undefined;
+    go(path);
+  }
+  useEffect(() => { setTabs([]); setTool(undefined); }, [historyKey]);
+  function inspect(mode: Tool["mode"], entries: Entry[]) {
+    if (dir.data && (!remote || session)) setTool({ mode, entries, directory: dir.data, peer, session: remote ? session : null });
+  }
   const bookmarkKey = "kavro.dirs." + (remote ? "remote." + (bookmarkHost ?? session) : "local");
   const [pinned, setPinned] = useState<string[]>([]);
   useEffect(() => {
@@ -532,6 +549,7 @@ function FileBrowser({ bookmarkHost, remote, serverName, session, enabled, dir, 
   return <section className={"file-browser" + (columns.includes("bytes") ? "" : " no-size") + (columns.includes("modified") ? "" : " no-date") + (columns.includes("type") ? " with-type" : "")} aria-label={remote ? "远端文件" : "本地文件"}
     data-file-side={remote ? "remote" : "local"} data-file-operation-busy={operationBusy || dir.pending}
     data-file-directory={!dir.pending && dir.data?.path !== "此电脑" ? dir.data?.path : undefined}>
+    {tool && <FileTools tool={tool} close={() => setTool(undefined)} refresh={() => dir.refresh()} />}
     <form className="file-toolbar" onSubmit={(event) => { event.preventDefault(); go(input ?? dir.data?.path ?? ""); }}>
       {remote && serverName ? <span className="file-server" title={serverName} aria-label={"远端服务器 " + serverName}>
         <i className="status-dot connected" aria-hidden="true" />{serverName}</span> : <span>{remote ? "远端" : "本地"}</span>}
@@ -545,7 +563,16 @@ function FileBrowser({ bookmarkHost, remote, serverName, session, enabled, dir, 
           <Icon size={14} /></button>;
       })}
       <ActionMenu label="目录收藏" triggerIcon={<Bookmark size={14} />} disabled={!enabled || !currentPath || dir.pending}
-        items={[{ label: pinned.includes(currentPath ?? "") ? "取消收藏当前目录" : "收藏当前目录", action: () => {
+        items={[
+          { label: "在新标签打开当前目录", action: () => {
+            if (!currentPath) return;
+            setTabs([...tabs,trail]);
+            setTrail({key:historyKey, paths:[currentPath], index:0});
+            manual?.();
+          } },
+          ...tabs.map((item,i) => ({ label: "标签 " + (i+1) + " · " + item.paths[item.index], action: () => switchDirectoryTab(i) })),
+          ...(tabs.length ? [{ label: "关闭当前目录标签", action: () => switchDirectoryTab(tabs.length-1,true) }] : []),
+          { label: pinned.includes(currentPath ?? "") ? "取消收藏当前目录" : "收藏当前目录", action: () => {
           if (!currentPath) return;
           const paths = pinned.includes(currentPath) ? pinned.filter(p => p !== currentPath) : [currentPath, ...pinned];
           setPinned(paths);
@@ -725,6 +752,9 @@ function FileBrowser({ bookmarkHost, remote, serverName, session, enabled, dir, 
           onDismiss={() => setContext((current) => current?.name === entry.name ? undefined : current)} items={[
           ...(remote && !entry.dir ? [{ label: "在线编辑", disabled: manageDisabled, action: () => manage("edit", [entry]) }] : []),
           { label: remote ? "下载" : "上传", disabled: busy, action: () => transfer(groupFor(entry)) },
+          { label: "批量重命名", disabled: manageDisabled, action: () => inspect("批量重命名", groupFor(entry)) },
+          ...(entry.dir ? [{ label: "目录大小", disabled: manageDisabled, action: () => inspect("目录大小", [entry]) }] : []),
+          { label: "比较同名文件", disabled: !peer || manageDisabled, action: () => inspect("比较同名文件", groupFor(entry)) },
           { label: "重命名", shortcut: "F2", disabled: manageDisabled, action: () => manage("rename", [entry]) },
           ...(remote || !isWindows ? [{ label: "权限", disabled: manageDisabled, action: () => manage("permissions", [entry]) }] : []),
           { label: "删除", shortcut: "Delete", separated: true, danger: true, disabled: manageDisabled, action: () => manage("delete", groupFor(entry)) },
@@ -827,6 +857,17 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   const [outcomes, setOutcomes] = useState(new Map<string, TransferOutcome>());
   function setResult(result: TransferResult) { setFileFeedback({ ...result, at: Date.now(), serverKey: transferKey }); }
   const local = useDirectory(mode !== "collapsed", null, "", options.timeout, options.localPath, refreshFiles);
+  useEffect(() => {
+    function openSelected(event: Event) {
+      const { pane, path } = (event as CustomEvent).detail;
+      if (session && pane === session && typeof path === "string" && path.startsWith("/")) {
+        setFollow(false);
+        remote.navigate(path);
+      }
+    }
+    window.addEventListener("kavro-directory", openSelected);
+    return () => window.removeEventListener("kavro-directory", openSelected);
+  });
   const remote = useDirectory(mode !== "collapsed" && Boolean(session), session, follow ? cwd ?? "" : "", options.timeout, "", refreshFiles);
   useEffect(() => {
     if (!popoverOpen) return;
@@ -874,16 +915,24 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
         updateBatch(key, batch => ({ ...batch, states }));
       });
     };
+    type FailedChild = Pick<Transfer,"name"|"localDir"|"remoteDir"> & {error:string};
+    type Report = [number,FailedChild[]];
+    const children = new Map<number,FailedChild[]>();
     const record = (reason?: string) => {
       if (frame !== undefined) cancelAnimationFrame(frame);
-      const rows = targets.map((item, i): TransferRecord => {
+      const rows = targets.flatMap((item, i): TransferRecord | TransferRecord[] => {
+        const nested = children.get(i);
+        if (nested?.length) return nested.map(({error,...target}) => ({
+          id:id(),server,name:target.name,upload:item.upload,at:Date.now(),error:true,summary:error,
+          retry:{...job,name:target.name,targets:[{...item,...target}]}
+        }));
         const status = statuses[i];
-        const error = status !== "已完成" && status !== "已跳过";
+        const error = failures.has(i) && failures.get(i) !== "传输已取消";
         return { id: id(), server, name: item.name, upload: item.upload, at: Date.now(), error,
-          summary: error ? (failures.get(i) ?? (status === "等待" ? "未开始" : status === "待确认" ? status : reason || status)) : status,
+          summary: error ? (failures.get(i) ?? (status === "等待" ? "未开始" : status === "待确认" ? status : reason || status)) : task.cancelled && !["已完成","已跳过"].includes(status) ? "已取消" : status,
           retry: error ? { ...job, name: item.name, targets: [item] } : undefined };
       });
-      setHistory(prev => [...rows, ...prev.filter((row, i) => i < 500 || row.retry)]);
+      setHistory(prev => [...rows, ...prev].slice(0, 500));
     };
     let pending = targets;
     const task: { cancelled: boolean; token?: string; conflict?: TransferConflict } = { cancelled: false };
@@ -979,7 +1028,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           try {
             if (!file) {
               attempted = true;
-              return await request<number>("transfer_file", args);
+              return await request<Report>("transfer_file", args);
             }
             const staged = await request<string>("start_dropped_file", { name: target.name });
             try {
@@ -990,7 +1039,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
               }
               check();
               attempted = true;
-              return await request<number>("transfer_file", { ...args, staged });
+              return await request<Report>("transfer_file", { ...args, staged });
             } finally {
               await request("discard_dropped_file", { token: staged }).catch(() => undefined);
             }
@@ -1001,9 +1050,9 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           }
         }
         try {
-        let fileCount: number;
+        let report: Report;
         try {
-          fileCount = await send(false);
+          report = await send(false);
         } catch (error) {
           const failure = message(error);
           const folder = failure === "KAVRO_DIRECTORY_EXISTS";
@@ -1018,9 +1067,14 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           task.conflict = undefined;
           check();
           if (!overwrite) { skipped++; setStateAt(index, "已跳过"); continue; }
-          fileCount = await send(true);
+          report = await send(true);
         }
-        setStateAt(index, "已完成");
+        const [fileCount,failed] = report;
+        if (failed.length) {
+          children.set(index,failed);
+          failures.set(index,failed[0].error);
+        }
+        setStateAt(index, failed.length ? "失败" : "已完成");
         transferredFiles += fileCount;
         updateBatch(key, (batch) => ({ ...batch, completed: transferredFiles, total, progress: undefined, rate: undefined, conflict: undefined }));
         } catch (error) {
@@ -1273,10 +1327,10 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
     {mode !== "collapsed" && <>
       <div className={"file-sides " + options.layout}>
-        {options.layout !== "remote" && <FileBrowser remote={false} session={session} enabled dir={local} busy={localLocked} operationBusy={operationBusy}
+        {options.layout !== "remote" && <FileBrowser peer={remote.data} remote={false} session={session} enabled dir={local} busy={localLocked} operationBusy={operationBusy}
           browse={hasDesktop && !picking ? () => void browseLocal() : undefined} columns={options.localColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => transfer(entries, true)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, true, move)}
           manage={(action, entries) => openAction(false, action, entries)} />}
-        <FileBrowser remote bookmarkHost={serverId} serverName={session ? serverName : undefined} session={session}
+        <FileBrowser peer={options.layout === "remote" ? undefined : local.data} remote bookmarkHost={serverId} serverName={session ? serverName : undefined} session={session}
           dropFiles={!remoteLocked ? uploadDropped : undefined} pasteFiles={!remoteLocked ? () => void pasteFiles() : undefined} enabled={Boolean(session)} dir={remote} busy={remoteLocked} operationBusy={operationBusy} columns={options.remoteColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => void download(entries)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, false, move)}
           manage={(action, entries) => openAction(true, action, entries)} manual={() => setFollow(false)} actions={<div className="panel-actions file-actions">
           <button type="button" className={"icon file-follow" + (follow ? " selected" : "")} title="跟随终端目录" aria-label="跟随终端目录" aria-pressed={follow} onClick={() => setFollow((value) => !value)}>{follow ? <Link2 size={15} /> : <Unlink2 size={15} />}</button>
@@ -1328,7 +1382,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     }} /></Suspense>}
     {queueTarget && createPortal((() => {
       const activeEntries = Array.from(batches.entries());
-      const activeTotal = activeEntries.reduce((n, [, b]) => n + b.files.length, 0) + queued.reduce((n, j) => n + j.targets.length, 0);
+      const activeTotal = activeEntries.reduce((n, [, b]) => n + b.files.filter((_,i) => !["已完成","已跳过","失败"].includes(b.states?.[i] ?? "")).length, 0) + queued.reduce((n, j) => n + j.targets.length, 0);
       const totalRate = activeEntries.reduce((sum, [, batch]) => sum + (batch.rate ?? 0), 0);
       const formatTime = (ts: number) => new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
       return <div className="transfer-center">
@@ -1418,6 +1472,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                 </div>;
               })}
               {queued.map((item) => <div key={item.id} className="transfer-item">
+                <ul className="file-queue-items">{item.targets.map((target,i) => <li key={i} title={target.name}>{target.name} · 等待</li>)}</ul>
                 <div className="transfer-item-head">
                   <span className={"transfer-dir " + (item.upload ? "upload" : "download")} aria-hidden="true">
                     {item.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}

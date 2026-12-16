@@ -970,6 +970,23 @@ function App() {
   function openWindow(host: Host) {
     void request("open_host_window", { profile: host.id }).catch((error) => notify(message(error)));
   }
+  useEffect(() => {
+    function selectPane(event: Event) {
+      const key = (event as CustomEvent<string>).detail;
+      const entry = tabs.find(t => t.panes.some(p => p.id === key));
+      if (entry) { pickTab(entry.id); onFocus(key); }
+    }
+    function directory(event: Event) {
+      const { pane } = (event as CustomEvent).detail;
+      if (pane === fileSession) setFileDock("split");
+    }
+    window.addEventListener("kavro-focus-pane", selectPane);
+    window.addEventListener("kavro-directory", directory);
+    return () => {
+      window.removeEventListener("kavro-focus-pane", selectPane);
+      window.removeEventListener("kavro-directory", directory);
+    };
+  }, [tabs, fileSession, onFocus]);
   function pickTab(key: string, keepLibrary = false) {
     if (!keepLibrary) setLeftPane("assets");
     setActive(key);
@@ -1164,10 +1181,11 @@ function App() {
     return () => scheme.removeEventListener("change", update);
   }, []);
   useLayoutEffect(() => {
+    document.documentElement.dataset.density = preferences.density;
     document.documentElement.dataset.theme = appTheme;
     document.documentElement.dataset.glass = preferences.glassStyle;
     if (customTitleBar || macTitleBar) void desktopWindow?.setTheme(appTheme).catch(() => undefined);
-  }, [appTheme, preferences.glassStyle]);
+  }, [appTheme, preferences.glassStyle, preferences.density]);
   useEffect(() => {
     const root = document.documentElement;
     if (macTitleBar) root.dataset.windowMaterial = "macos-glass";

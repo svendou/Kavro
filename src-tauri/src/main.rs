@@ -939,14 +939,14 @@ async fn read_clipboard_files() -> Reply<Vec<ClipboardFile>> {
 }
 
 #[tauri::command]
-async fn count_transfer_files(
+async fn folder_sizes(
     id: Option<String>,
     sources: Vec<files::TransferSource>,
     token: String,
     window: WebviewWindow,
     state: State<'_, Workspace>,
     transfers: State<'_, Transfers>,
-) -> Reply<Vec<usize>> {
+) -> Reply<Vec<(usize,u64)>> {
     let remote = id.as_deref().map(|id| state.remote(id)).transpose()?;
     let cancel = CancellationToken::new();
     register_transfer(&transfers, &token, window.label(), &cancel)?;
@@ -958,7 +958,7 @@ async fn count_transfer_files(
                 Some(remote) => Some(remote.sftp().await?),
                 None => None,
             };
-            files::count_transfer_files(sftp, sources).await
+            files::folder_sizes(sftp, sources).await
         } => result,
     };
     transfers.0.lock().unwrap().remove(&token);
@@ -1006,7 +1006,7 @@ async fn transfer_file(
     progress: Channel<files::Progress>,
     state: State<'_, Workspace>,
     transfers: State<'_, Transfers>,
-) -> Reply<usize> {
+) -> Reply<files::TransferReport> {
     let stage = if let Some(staged) = staged {
         let mut stages = files.0.lock().unwrap();
         if !upload
@@ -1435,7 +1435,7 @@ fn main() {
             list_files,
             upload_batch,
             transfer_file,
-            count_transfer_files,
+            folder_sizes,
             read_clipboard_files,
             configure_flow,
             cancel_transfer,

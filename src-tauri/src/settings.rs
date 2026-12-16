@@ -239,8 +239,7 @@ pub async fn restore_config(
         write(&path.with_file_name("config.backup.json"), &values)?;
         values.retain(|key, _| !synced_key(key));
         values.extend(snapshot);
-        write(path, &values)?;
-        crate::storage::sync(path, &values);
+        save_config(path, &values)?;
         removed
     };
     if !removed_hosts.is_empty() {
@@ -250,13 +249,37 @@ pub async fn restore_config(
 }
 
 fn read(path: &std::path::Path) -> Reply<Option<Settings>> {
+    if crate::storage::exists(path)? {
+        return crate::storage::load(path).map(Some).ok_or_else(|| "配置库损坏或版本不兼容，已停止写入".into());
+    }
     match fs::read(path) {
         Ok(data) => serde_json::from_slice(&data)
             .map(Some)
             .map_err(|error| format!("无法读取 config.json · {error}")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(crate::storage::load(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
+}
+
+fn save_config(path: &std::path::Path, values: &Settings) -> Reply<()> {
+    create_config_directory(path.parent().ok_or("无效目录")?).map_err(|e| e.to_string())?;
+    crate::storage::mirror_config(path, values)?;
+    write(path, values).map_err(|e| format!("SQLite 已保存，旧版回退文件更新失败 · {e}"))
+}
+
+#[cfg(test)]
+#[test]
+fn migration_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let values = Settings::from([("test".into(), Value::Bool(true))]);
+    write(&path, &values).unwrap();
+    save_config(&path, &read(&path).unwrap().unwrap()).unwrap();
+    fs::write(&path, "{").unwrap();
+    assert_eq!(read(&path).unwrap(), Some(values.clone()));
+    save_config(&path, &values).unwrap();
+    fs::rename(dir.path().join("config.sqlite"),dir.path().join("backup.sqlite")).unwrap();
+    assert_eq!(read(&path).unwrap(), Some(values));
 }
 
 fn create_config_directory(folder: &std::path::Path) -> std::io::Result<()> {
@@ -308,10 +331,9 @@ pub fn load_config(
         write(&path, &legacy)?;
         legacy
     };
-    let values = match crate::storage::load(&path) {
-        Some(stored) if stored == values => stored,
-        _ => { crate::storage::sync(&path, &values); values }
-    };
+    if !crate::storage::exists(&path)? {
+        save_config(&path, &values)?;
+    }
     *selected = Some(path);
     Ok(values)
 }
@@ -353,8 +375,7 @@ pub fn patch_config(
                 values.remove(&key);
             }
         }
-        write(path, &values)?;
-        crate::storage::sync(path, &values);
+        save_config(path, &values)?;
     }
     if !removed_hosts.is_empty() {
         let _ = app.emit("kavro-hosts-removed", removed_hosts);
@@ -455,12 +476,12 @@ pub async fn choose_config_location(
         )?;
     }
     if overwrite || existing.is_none() {
-        write(&target, &current)?;
+        save_config(&target, &current)?;
     } else {
         let folder = target.parent().ok_or("无效的配置目录")?;
         tempfile::NamedTempFile::new_in(folder).map_err(|error| error.to_string())?;
     }
-    if let Some(values) = read(&target)? { crate::storage::sync(&target, &values); }
+    if !crate::storage::exists(&target)? { save_config(&target, &existing.ok_or("目标配置丢失")?)?; }
     let location = fallback.with_file_name("config-location.json");
     write(&location, &target)?;
     let text = target.to_string_lossy().into_owned();
