@@ -313,12 +313,26 @@ fn window_overlapping_scaled_secondary_screen() {
     assert_eq!(overlap(saved,(2000,0),(1920,1080),1.0),0);
 }
 
+#[cfg(target_os="windows")]
+fn frame_path(window:&WebviewWindow)->Option<std::path::PathBuf>{
+    let dir=window.app_handle().path().app_local_data_dir().ok()?;
+    Some(dir.join(if window.label()=="main" {"main-frame.json"} else {"ssh-frame.json"}))
+}
+
 #[tauri::command]
 async fn apply_window_preset(
     window: WebviewWindow,
     preset: String,
     bounds: Option<WindowBounds>,
+    restore_local: Option<bool>,
 ) -> Reply<()> {
+    #[cfg(not(target_os="windows"))]
+    let _ = restore_local;
+    #[cfg(target_os="windows")]
+    let bounds=bounds.or_else(||{
+        if restore_local!=Some(true) {return None;}
+        serde_json::from_slice(&std::fs::read(frame_path(&window)?).ok()?).ok()
+    });
     let minimum = tauri::LogicalSize::<f64>::new(820.0, 570.0);
     let requested = if let Some(bounds) = bounds {
         Some(tauri::LogicalSize::new(
@@ -1378,7 +1392,12 @@ fn main() {
                     tauri::async_runtime::spawn(async move {
                         #[cfg(target_os="windows")]
                         if let Some(view)=window.app_handle().get_webview_window(window.label()) {
-                            if let Ok(Some(bounds))=window_bounds(view).await {
+                            if let Ok(Some(bounds))=window_bounds(view.clone()).await {
+                                if let Some(path)=frame_path(&view) {
+                                    if let Ok(data)=serde_json::to_vec(&bounds) {
+                                        let _=std::fs::write(path,data);
+                                    }
+                                }
                                 if let Err(error)=window.state::<settings::Config>().remember_frame(window.label(),bounds) {
                                     eprintln!("Window state: {error}");
                                 }

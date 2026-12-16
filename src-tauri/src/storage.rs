@@ -12,7 +12,8 @@ pub fn mirror_config(config: &Path, values: &Settings) -> Result<(), String> {
     let path = db_path(config);
     if !path.try_exists().map_err(|e| e.to_string())? {
         let tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("无效目录")?).map_err(|e| e.to_string())?;
-        save(tmp.path(), values, true)?;
+        let tmp = tmp.into_temp_path();
+        save(&tmp, values, true)?;
         tmp.persist_noclobber(path).map_err(|e| e.to_string())?;
         return Ok(());
     }

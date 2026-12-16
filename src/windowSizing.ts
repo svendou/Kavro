@@ -49,7 +49,7 @@ export function useWindowSizing(window: Window | undefined, preferences: Prefere
           }
           return;
         }
-        await request("apply_window_preset", { preset, bounds: saved ?? null });
+        await request("apply_window_preset", { preset, bounds: saved ?? null, restoreLocal: !started.current && mode === "fit" && latest.current.preferences.rememberOnResize });
         const current = await request<WindowBounds | null>("window_bounds");
         if (active) recentBounds.current = current ?? undefined;
       } catch (error) {
