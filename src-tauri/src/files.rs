@@ -1371,7 +1371,7 @@ pub async fn upload_batch(
     sftp: &SftpSession, fingerprint: &str, local: &str, remote: &str,
     names: Vec<String>, events: Channel<Progress>, states: Option<Channel<(usize, String)>>, flow: Flow, cancel: &CancellationToken,
 ) -> Reply<Vec<Option<String>>> {
-    if names.is_empty() || names.iter().any(|name| !valid_name(name))
+    if names.is_empty()
         || names.iter().collect::<std::collections::HashSet<_>>().len() != names.len() {
         return Err("无效的上传批次".into());
     }
@@ -1383,18 +1383,17 @@ pub async fn upload_batch(
     let states = states.as_ref();
     let tracker = &progress;
     let mut results = vec![None; names.len()];
-    for (batch, group) in names.chunks(128).enumerate() {
-        if cancel.is_cancelled() {
-            results[batch * 128..].fill(Some("传输已取消".into()));
-            break;
-        }
-        let sizes = stream::iter(group.iter().cloned()).map(|name| async move {
-            tokio::fs::symlink_metadata(local_path(local).join(name)).await.ok().map(|m| m.len())
-        }).buffer_unordered(12).collect::<Vec<_>>().await;
-        let lanes = file_policy::transfer_lanes(true, sizes.into_iter());
-        let mut jobs = stream::iter(group.iter().cloned().enumerate())
+    let sizes = stream::iter(names.iter().take(32).cloned()).map(|name| async move {
+        if !valid_name(&name) || cancel.is_cancelled() { return None; }
+        tokio::fs::symlink_metadata(local_path(local).join(name)).await.ok().map(|m| m.len())
+    }).buffer_unordered(12).collect::<Vec<_>>().await;
+    let lanes = file_policy::transfer_lanes(true, sizes.into_iter());
+    let mut jobs = stream::iter(names.into_iter().enumerate())
             .map(|(index, name)| async move {
-                let index = batch * 128 + index;
+                if !valid_name(&name) {
+                    if let Some(channel) = states { let _ = channel.send((index, "失败".into())); }
+                    return (index,Some("无效的文件名".into()));
+                }
                 if cancel.is_cancelled() { return (index,Some("传输已取消".into())); }
                 if let Some(channel) = states { let _ = channel.send((index, "传输中".into())); }
                 let result = match transfer_regular(sftp, fingerprint, local, remote, &name, true, false, tracker, cancel).await {
@@ -1411,9 +1410,8 @@ pub async fn upload_batch(
                 if result.is_ok() { tracker.complete_file(); }
                 (index, result.err())
             }).buffer_unordered(lanes);
-        while let Some((index, error)) = jobs.next().await {
-            results[index] = error;
-        }
+    while let Some((index, error)) = jobs.next().await {
+        results[index] = error;
     }
     Ok(results)
 }
@@ -1461,6 +1459,7 @@ async fn transfer_regular(
             .await
             .map_err(|error| error.to_string())?;
         let guard = lease(&key, metadata.len());
+        let mut hashed = false;
         let mut resume = None;
         if let Some(part) = guard.as_ref().and_then(|_| saved_part(&key)) {
             let path = remote_path(remote_dir, &part)?;
@@ -1471,8 +1470,8 @@ async fn transfer_regular(
                     _ = cancel.cancelled() => return Err("传输已取消".into()),
                     ok = resume::matches(&progress.flow, &path, &mut source, &mut file, stat.len(), metadata.len()) => ok.map_err(|e| e.to_string())?,
                 };
-                if matches {
-                    file.seek(std::io::SeekFrom::Start(stat.len())).await.map_err(|e| e.to_string())?;
+                if matches != resume::Check::Mismatch {
+                    hashed = matches == resume::Check::Hashed;
                     resume = Some((path, file, stat.len()));
                 } else {
                     source.rewind().await.map_err(|e| e.to_string())?;
@@ -1488,6 +1487,7 @@ async fn transfer_regular(
         let tracked = guard.is_some() && crate::storage::checkpoint(&key, temp.rsplit('/').next()).is_some();
         let result = async {
             copy_cancellable(offset, &mut source, &mut target, metadata.len(), progress, cancel).await?;
+            if hashed {resume::verify_result(&progress.flow,&temp,&mut source,metadata.len(),cancel).await?;}
             let _commit = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err("传输已取消".into()),
@@ -1557,6 +1557,7 @@ async fn transfer_regular(
             .map_err(|error| error.to_string())?;
         let guard = lease(&key, metadata.len());
         let mut offset = 0;
+        let mut hashed=false;
         let mut previous = None;
         if let Some(part) = guard.as_ref().and_then(|_| saved_part(&key)) {
             let path = local_path(local_dir).join(part);
@@ -1567,7 +1568,8 @@ async fn transfer_regular(
                         _ = cancel.cancelled() => return Err("传输已取消".into()),
                         ok = resume::matches(&progress.flow, &remote, &mut old, &mut source, stat.len(), metadata.len()) => ok.map_err(|e| e.to_string())?,
                     };
-                    if matches {
+                    if matches != resume::Check::Mismatch {
+                        hashed=matches == resume::Check::Hashed;
                         old.rewind().await.map_err(|e| e.to_string())?;
                         offset = tokio::select! {
                             _ = cancel.cancelled() => return Err("传输已取消".into()),
@@ -1589,6 +1591,13 @@ async fn transfer_regular(
             drop(target);
             if tracked { let _ = temp.keep(); }
             return Err(error);
+        }
+        if hashed {
+            if let Err(error)=resume::verify_result(&progress.flow,&remote,&mut target,metadata.len(),cancel).await {
+                drop(target);
+                if tracked {let _=temp.keep();}
+                return Err(error);
+            }
         }
         drop(target);
         if cancel.is_cancelled() {

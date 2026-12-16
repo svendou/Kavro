@@ -21,6 +21,20 @@ pub struct Config {
 }
 
 impl Config {
+    #[cfg(target_os="windows")]
+    pub fn remember_frame(&self, label:&str, bounds:super::WindowBounds) -> Reply<()> {
+        let selected = self.selected_path.lock().unwrap();
+        let Some(path)=selected.as_ref() else {return Ok(())};
+        let Some(mut values)=read(path)? else {return Ok(())};
+        let prefs=values.entry("kavro-preferences".to_owned()).or_insert_with(||serde_json::json!({}));
+        let mode=prefs["windowMode"].as_str().unwrap_or("fit");
+        if mode=="fixed" || (mode=="fit" && prefs["rememberOnResize"]==false) || !prefs.is_object() {return Ok(())}
+        prefs["windowMode"]=Value::String("remember".into());
+        let key=if label=="main" {"kavro-window-bounds"} else {"kavro-ssh-window-bounds"};
+        values.insert(key.into(),serde_json::to_value(bounds).map_err(|e|e.to_string())?);
+        save_config(path,&values)
+    }
+
     pub fn finish_editing(&self, window: &str) {
         self.editors.lock().unwrap().remove(window);
     }

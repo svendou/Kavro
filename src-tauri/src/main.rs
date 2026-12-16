@@ -1372,6 +1372,14 @@ fn main() {
                 if sessions.closing.insert(window.label().into()) && !sessions.quitting {
                     let window = window.clone();
                     tauri::async_runtime::spawn(async move {
+                        #[cfg(target_os="windows")]
+                        if let Some(view)=window.app_handle().get_webview_window(window.label()) {
+                            if let Ok(Some(bounds))=window_bounds(view).await {
+                                if let Err(error)=window.state::<settings::Config>().remember_frame(window.label(),bounds) {
+                                    eprintln!("Window state: {error}");
+                                }
+                            }
+                        }
                         exit_terminals(window.app_handle(), Some(window.label())).await;
                         if window.destroy().is_err() {
                             window

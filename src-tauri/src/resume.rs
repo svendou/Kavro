@@ -1,6 +1,9 @@
 use super::*;
 use tokio::io::{AsyncSeek, AsyncSeekExt};
 
+#[derive(PartialEq)]
+pub(super) enum Check { Mismatch, Compared, Hashed }
+
 fn prefix_command(path: &str, length: u64) -> Option<String> {
     if !path.starts_with('/') || path.contains('\0') || path.len() > 4096 {
         return None;
@@ -27,8 +30,8 @@ async fn local_digest(file: &mut tokio::fs::File, length: u64, flow: &Flow) -> s
 pub(super) async fn matches(
     flow: &Flow, path: &str, local: &mut tokio::fs::File,
     remote_file: &mut (impl AsyncRead + AsyncSeek + Unpin), length: u64, total: u64
-) -> std::io::Result<bool> {
-    if length > total { return Ok(false); }
+) -> std::io::Result<Check> {
+    if length > total { return Ok(Check::Mismatch); }
     if length >= 256 * 1024 {
         if let (Some(remote),Some(command)) = (flow.1.as_ref().and_then(Weak::upgrade),prefix_command(path,length)) {
             flow.acquire(0).await;
@@ -36,14 +39,29 @@ pub(super) async fn matches(
                 if let Some(digest) = output.trim().strip_suffix("  -").filter(|s| s.len()==64 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
                     if local_digest(local,length,flow).await? == digest {
                         remote_file.seek(std::io::SeekFrom::Start(length)).await?;
-                        return Ok(true);
+                        return Ok(Check::Hashed);
                     }
                     local.rewind().await?;
                 }
             }
         }
     }
-    verified_offset(flow,local,remote_file,length,total).await
+    verified_offset(flow,local,remote_file,length,total).await.map(|ok| if ok {Check::Compared} else {Check::Mismatch})
+}
+
+pub(super) async fn verify_result(flow:&Flow, path:&str, local:&mut tokio::fs::File, length:u64, cancel:&CancellationToken) -> Reply<()> {
+    let verify=async {
+        let remote=flow.1.as_ref().and_then(Weak::upgrade).ok_or("连接已关闭")?;
+        let command=prefix_command(path,length).ok_or("无效的校验路径")?;
+        local.rewind().await.map_err(|e|e.to_string())?;
+        let digest=local_digest(local,length,flow).await.map_err(|e|e.to_string())?;
+        if remote.exec(&command).await?.trim() != format!("{digest}  -") {return Err("续传校验失败，请重试".into());}
+        Ok(())
+    };
+    tokio::select! {
+        _=cancel.cancelled()=>Err("传输已取消".into()),
+        result=verify=>result,
+    }
 }
 
 #[cfg(all(test,target_os="linux"))]
