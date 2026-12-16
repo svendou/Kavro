@@ -151,7 +151,11 @@ jobs:
             throw "Kavro update failed to preserve the installation-side user configuration"
           }
           if ('${{ matrix.name }}' -eq 'windows-x64') {
-            & ./.github/scripts/window-startup.ps1 -Installed $installed
+            try { & ./.github/scripts/window-startup.ps1 -Installed $installed }
+            catch {
+              Write-Output "::error::Startup $($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
+              throw
+            }
           }
           Write-Output "Verified $installed, in-place update, configuration directory, and desktop icon"
       - name: Name and verify the Mac installer

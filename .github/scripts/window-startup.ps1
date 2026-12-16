@@ -30,16 +30,18 @@ foreach ($pass in 1,2) {
         $bitmap = [Drawing.Bitmap]::new(180,120)
         $graphics = [Drawing.Graphics]::FromImage($bitmap)
         try {
-            $graphics.CopyFromScreen($frame.X+60,$frame.Y+60,0,0,$bitmap.Size)
-            $white = 0
-            foreach ($x in 0..17) {
-                foreach ($y in 0..11) {
-                    if ($bitmap.GetPixel($x*10,$y*10).GetBrightness() -gt 0.98) { $white++ }
+            foreach ($sample in 1..10) {
+                $graphics.CopyFromScreen($frame.X+60,$frame.Y+60,0,0,$bitmap.Size)
+                $white = 0
+                foreach ($x in 0..17) {
+                    foreach ($y in 0..11) {
+                        if ($bitmap.GetPixel($x*10,$y*10).GetBrightness() -gt 0.98) { $white++ }
+                    }
                 }
+                if ($white -eq 216) { throw "White first frame" }
+                Start-Sleep -Milliseconds 100
             }
-            if ($white -eq 216) { throw "White first frame" }
         } finally { $graphics.Dispose(); $bitmap.Dispose() }
-        Start-Sleep -Seconds 1
         if ($pass -eq 1) {
             if (![WindowProbe]::MoveWindow($handle,41,48,880,600,$true)) { throw "Move failed" }
             Start-Sleep -Seconds 2

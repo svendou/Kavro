@@ -385,18 +385,14 @@ async fn apply_window_preset(
             )
         });
         if let Some(position) = position.filter(|_| restore_position) {
+            // Keep a draggable strip on screen even if the user moved a full-sized window.
+            let grip = (160.0 * scale) as i32;
             let x = position.x.clamp(
-                work.position.x,
-                work.position
-                    .x
-                    .saturating_add((available.width - size.width) as i32),
+                work.position.x.saturating_sub((size.width as i32 - grip).max(0)),
+                work.position.x.saturating_add((available.width as i32 - grip).max(0)),
             );
-            let y = position.y.clamp(
-                work.position.y,
-                work.position
-                    .y
-                    .saturating_add((available.height - size.height) as i32),
-            );
+            let y = position.y.clamp(work.position.y,
+                work.position.y.saturating_add((available.height as i32 - (60.0 * scale) as i32).max(0)));
             // Some Wayland compositors choose the window position themselves.
             let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
         }

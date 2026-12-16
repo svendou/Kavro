@@ -57,7 +57,12 @@ export function useWindowSizing(window: Window | undefined, preferences: Prefere
       } finally {
         if (active) {
           if (!started.current) {
-            const reveal = () => void request("reveal_workspace").catch(error => notify(message(error)));
+            let shown = false;
+            const reveal = () => {
+              if (shown) return;
+              shown = true;
+              void request("reveal_workspace").catch(error => notify(message(error)));
+            };
             const fallback = setTimeout(reveal, 450);
             requestAnimationFrame(() => requestAnimationFrame(() => {
               clearTimeout(fallback);
