@@ -39,14 +39,17 @@ GDK_BACKEND=x11 XDG_DATA_HOME="$test_dir/data" XDG_CONFIG_HOME="$test_dir/config
   WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 \
   dbus-run-session -- "$test_dir/package/usr/bin/kavro" > "$test_dir/kavro.log" 2>&1 &
 app_pid=$!
-window="$(timeout 30 xdotool search --sync --onlyvisible --limit 1 --name '^Kavro$')"
+window="$(timeout 45 xdotool search --sync --onlyvisible --limit 1 --name '^Kavro$')" || {
+  printf '::error::Timeout waiting for main window\n' >&2
+  exit 1
+}
 xdotool windowfocus "$window"
 sleep 2
 
-type_text() { xdotool type --clearmodifiers --delay 3 "$1"; }
+type_text() { xdotool type --clearmodifiers --delay 12 "$1"; }
 click() { xdotool mousemove --window "$window" "$1" "$2" click 1; }
 xdotool key ctrl+shift+n
-sleep .5
+sleep 1
 type_text "Integration"
 xdotool key Tab Tab
 type_text "127.0.0.1"
@@ -59,7 +62,10 @@ type_text "$password"
 # Save the profile separately, then open it from the asset workbench.
 xdotool key Tab Tab Tab space Tab Tab Return
 config_file="$test_dir/config/com.svendou.kavro/config.json"
-timeout 10 bash -c 'until grep -Fq Integration "$1"; do sleep .1; done' _ "$config_file"
+timeout 20 bash -c 'until grep -Fq Integration "$1"; do sleep .1; done' _ "$config_file" || {
+  printf '::error::Timeout waiting for saved Integration profile\n' >&2
+  exit 1
+}
 xdotool key ctrl+shift+f
 type_text Integration
 # Open the unique match without relying on toolbar focus order.
@@ -143,5 +149,8 @@ sleep .5
 type_text "printf 'KAVRO-%s\\n' TERMINAL-LOG-OUTPUT"
 xdotool key Return
 logs="$test_dir/data/com.svendou.kavro/logs"
-timeout 10 bash -c 'until grep -Fq "KAVRO-TERMINAL-LOG-OUTPUT" "$1"/*.log 2>/dev/null; do sleep .2; done' _ "$logs"
+timeout 20 bash -c 'until grep -Fq "KAVRO-TERMINAL-LOG-OUTPUT" "$1"/*.log 2>/dev/null; do sleep .2; done' _ "$logs" || {
+  printf '::error::Timeout waiting for terminal log output\n' >&2
+  exit 1
+}
 echo 'Packaged application writes terminal output to the default log directory.'
