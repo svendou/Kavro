@@ -22,6 +22,7 @@ export function useWindowSizing(window: Window | undefined, preferences: Prefere
   const recentBounds = useRef<WindowBounds>(undefined);
   const started = useRef(false);
   const operations = useRef(Promise.resolve());
+  const resetVersion = useRef(0);
   const mutedUntil = useRef(0);
   const skipRememberRestore = useRef(false);
   const mode = preferences.windowMode;
@@ -87,12 +88,13 @@ export function useWindowSizing(window: Window | undefined, preferences: Prefere
       if (performance.now() < mutedUntil.current) return;
       resized ||= resize;
       const ticket = ++revision;
+      const version = resetVersion.current;
       clearTimeout(timer);
       timer = setTimeout(() => {
         const resize = resized;
         resized = false;
         void request<WindowBounds | null>("window_bounds").then((frame) => {
-          if (!active || !frame || ticket !== revision || performance.now() < mutedUntil.current) return;
+          if (version !== resetVersion.current || !active || !frame || ticket !== revision || performance.now() < mutedUntil.current) return;
           const previous = recentBounds.current;
           recentBounds.current = frame;
           const preferences = latest.current.preferences;
@@ -141,6 +143,7 @@ export function useWindowSizing(window: Window | undefined, preferences: Prefere
   }, [window, key]);
 
   return { bounds, resetBounds: () => {
+    resetVersion.current++;
     mutedUntil.current = Math.max(mutedUntil.current, performance.now() + 300);
     if (window) void request("forget_frame").catch(error => notify(message(error)));
     updateConfig({}, [key]);

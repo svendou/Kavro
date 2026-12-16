@@ -24,8 +24,14 @@ pub struct Config {
 
 impl Config {
     #[cfg(any(test,target_os="windows"))]
+    pub fn reset_frame(&self, label:&str, frame:Option<super::WindowBounds>) {
+        let mut frames=self.frames.lock().unwrap();
+        if let Some(frame)=frame {frames.insert(label.into(),frame);} else {frames.remove(label);}
+    }
+
+    #[cfg(any(test,target_os="windows"))]
     pub fn initial_frame(&self, label:&str, frame:super::WindowBounds) {
-        self.frames.lock().unwrap().insert(label.into(),frame);
+        self.reset_frame(label,Some(frame));
     }
 
     #[cfg(any(test,target_os="windows"))]
@@ -309,7 +315,8 @@ fn remember_only_changed_window() {
     for (enabled,frame,expected) in [(true,start,false),(true,moved,true),(false,moved,false)] {
         let prefs=serde_json::json!({"windowMode":"fit","rememberOnResize":enabled});
         save_config(&path,&Settings::from([("kavro-preferences".into(),prefs)])).unwrap();
-        config.initial_frame("main",start);
+        config.initial_frame("main",moved);
+        config.reset_frame("main",Some(start));
         config.finish_editing("main");
         let backup=dir.path().join(format!("backup-{enabled}-{}.json",frame.position.unwrap().x));
         config.remember_frame("main",frame,Some(backup.clone())).unwrap();

@@ -320,7 +320,12 @@ fn frame_path(window:&WebviewWindow)->Option<std::path::PathBuf>{
 }
 
 #[tauri::command]
-fn forget_frame(window: WebviewWindow) -> Reply<()> {
+async fn forget_frame(window: WebviewWindow) -> Reply<()> {
+    #[cfg(target_os="windows")]
+    {
+        let frame=window_bounds(window.clone()).await?;
+        window.state::<settings::Config>().reset_frame(window.label(),frame);
+    }
     #[cfg(target_os="windows")]
     if let Some(path)=frame_path(&window) {
         match std::fs::remove_file(path) {
