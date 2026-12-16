@@ -6,6 +6,26 @@ using System;
 using System.Runtime.InteropServices;
 public static class WindowProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int X,Y,R,B; }
+    delegate bool Visitor(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visitor visitor, IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,System.Text.StringBuilder title,int count);
+    public static IntPtr Workspace(uint pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h,l) => {
+            GetWindowThreadProcessId(h,out var owner);
+            if (owner!=pid || !IsWindowVisible(h)) return true;
+            var title = new System.Text.StringBuilder(256);
+            GetWindowText(h,title,256);
+            if (title.ToString().Contains("Kavro") && GetWindowRect(h,out var rect) && rect.R-rect.X>400 && rect.B-rect.Y>300) {
+                found=h;
+                return false;
+            }
+            return true;
+        },IntPtr.Zero);
+        return found;
+    }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr handle, out Rect rect);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr handle,int x,int y,int width,int height,bool repaint);
 }
@@ -16,15 +36,16 @@ function Get-KavroFrame($Handle) {
     return $rect
 }
 foreach ($pass in 1,2) {
-    $process = Start-Process -FilePath $Installed -PassThru -WindowStyle Normal
+    $process = Start-Process -FilePath $Installed -PassThru
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         do {
             Start-Sleep -Milliseconds 40
             $process.Refresh()
-            if ($process.HasExited -or $timer.Elapsed.TotalSeconds -gt 20) { throw "No visible workspace" }
-        } until ($process.MainWindowHandle -ne 0)
-        $handle = $process.MainWindowHandle
+            $handle = [WindowProbe]::Workspace($process.Id)
+            if ($process.HasExited -or $timer.Elapsed.TotalSeconds -gt 25) { throw "No visible workspace, title=$($process.MainWindowTitle)" }
+        } until ($handle -ne 0)
+        Write-Output "::notice::Startup pid $($process.Id) main $($process.MainWindowHandle) workspace $handle ms $($timer.ElapsedMilliseconds)"
         $frame = Get-KavroFrame $handle
         Write-Output "Pass $pass visible at $($timer.ElapsedMilliseconds) ms, $($frame.X),$($frame.Y)"
         $bitmap = [Drawing.Bitmap]::new(180,120)
@@ -45,6 +66,9 @@ foreach ($pass in 1,2) {
         $settled = Get-KavroFrame $handle
         $settingsPath = Join-Path (Split-Path $Installed) "config/user-$env:USERNAME/config.json"
         $config = if (Test-Path -LiteralPath $settingsPath) { Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json }
+        $localFrame = Join-Path $env:LOCALAPPDATA 'com.svendou.kavro/main-frame.json'
+        $record = if (Test-Path -LiteralPath $localFrame) {Get-Content -Raw -LiteralPath $localFrame}
+        Write-Output "::notice::Startup config $(Test-Path -LiteralPath $settingsPath) frame $record size $($frame.R-$frame.X)x$($frame.B-$frame.Y)"
         $mode = $config.'kavro-preferences'.windowMode
         $bounds = $config.'kavro-window-bounds' | ConvertTo-Json -Compress
         Write-Output "::notice::Pass $pass, initial $($frame.X),$($frame.Y) settled $($settled.X),$($settled.Y) mode $mode saved $bounds"
@@ -58,7 +82,7 @@ foreach ($pass in 1,2) {
     } finally {
         if (!$process.HasExited) {
             [void]$process.CloseMainWindow()
-            if (!$process.WaitForExit(5000)) { $process.Kill(); $process.WaitForExit() }
+            if (!$process.WaitForExit(10000)) { $process.Kill(); $process.WaitForExit(); throw "Window failed to close normally" }
         }
     }
 }
