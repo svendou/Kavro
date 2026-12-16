@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+report_wait_failure() {
+  local status="$1" stage="$2"
+  if [[ "$status" == 124 ]]; then
+    printf '::error::Timeout waiting for %s\n' "$stage" >&2
+  else
+    printf '::error::Failed waiting for %s (exit %s)\n' "$stage" "$status" >&2
+  fi
+  exit "$status"
+}
+
 test_dir="$(mktemp -d)"
 app_pid=
 sshd_pid=
@@ -39,10 +49,7 @@ GDK_BACKEND=x11 XDG_DATA_HOME="$test_dir/data" XDG_CONFIG_HOME="$test_dir/config
   WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 \
   dbus-run-session -- "$test_dir/package/usr/bin/kavro" > "$test_dir/kavro.log" 2>&1 &
 app_pid=$!
-window="$(timeout 45 xdotool search --sync --onlyvisible --limit 1 --name '^Kavro$')" || {
-  printf '::error::Timeout waiting for main window\n' >&2
-  exit 1
-}
+window="$(timeout 45 xdotool search --sync --onlyvisible --limit 1 --name '^Kavro$')" || report_wait_failure "$?" "main window"
 xdotool windowfocus "$window"
 sleep 2
 
@@ -62,10 +69,7 @@ type_text "$password"
 # Save the profile separately, then open it from the asset workbench.
 xdotool key Tab Tab Tab space Tab Tab Return
 config_file="$test_dir/config/com.svendou.kavro/config.json"
-timeout 20 bash -c 'until grep -Fq Integration "$1"; do sleep .1; done' _ "$config_file" || {
-  printf '::error::Timeout waiting for saved Integration profile\n' >&2
-  exit 1
-}
+timeout 20 bash -c 'until grep -Fq Integration "$1"; do sleep .1; done' _ "$config_file" || report_wait_failure "$?" "saved Integration profile"
 xdotool key ctrl+shift+f
 type_text Integration
 # Open the unique match without relying on toolbar focus order.
@@ -149,8 +153,5 @@ sleep .5
 type_text "printf 'KAVRO-%s\\n' TERMINAL-LOG-OUTPUT"
 xdotool key Return
 logs="$test_dir/data/com.svendou.kavro/logs"
-timeout 20 bash -c 'until grep -Fq "KAVRO-TERMINAL-LOG-OUTPUT" "$1"/*.log 2>/dev/null; do sleep .2; done' _ "$logs" || {
-  printf '::error::Timeout waiting for terminal log output\n' >&2
-  exit 1
-}
+timeout 20 bash -c 'until grep -Fq "KAVRO-TERMINAL-LOG-OUTPUT" "$1"/*.log 2>/dev/null; do sleep .2; done' _ "$logs" || report_wait_failure "$?" "terminal log output"
 echo 'Packaged application writes terminal output to the default log directory.'
