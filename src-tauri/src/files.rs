@@ -20,6 +20,8 @@ use crate::Reply;
 
 #[path = "file_policy.rs"]
 mod file_policy;
+#[path = "resume.rs"]
+mod resume;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,9 +49,13 @@ pub struct Progress {
 }
 
 #[derive(Default, Clone)]
-pub struct Flow(std::sync::Arc<std::sync::Mutex<(bool, u64, Option<Instant>)>>);
+pub struct Flow(std::sync::Arc<std::sync::Mutex<(bool, u64, Option<Instant>)>>, Option<Weak<crate::ssh::Remote>>);
 
 impl Flow {
+    pub fn for_session(mut self, remote: &Arc<crate::ssh::Remote>) -> Self {
+        self.1 = Some(Arc::downgrade(remote));
+        self
+    }
     pub fn configure(&self, paused: bool, limit: u64) {
         *self.0.lock().unwrap() = (paused, limit, None);
     }
@@ -1365,7 +1371,7 @@ pub async fn upload_batch(
     sftp: &SftpSession, fingerprint: &str, local: &str, remote: &str,
     names: Vec<String>, events: Channel<Progress>, states: Option<Channel<(usize, String)>>, flow: Flow, cancel: &CancellationToken,
 ) -> Reply<Vec<Option<String>>> {
-    if names.len() > 128 || names.iter().any(|name| !valid_name(name))
+    if names.is_empty() || names.iter().any(|name| !valid_name(name))
         || names.iter().collect::<std::collections::HashSet<_>>().len() != names.len() {
         return Err("无效的上传批次".into());
     }
@@ -1377,29 +1383,37 @@ pub async fn upload_batch(
     let states = states.as_ref();
     let tracker = &progress;
     let mut results = vec![None; names.len()];
-    let sizes = stream::iter(names.iter().cloned()).map(|name| async move {
-        tokio::fs::symlink_metadata(local_path(local).join(name)).await.ok().map(|m| m.len())
-    }).buffer_unordered(12).collect::<Vec<_>>().await;
-    let lanes = file_policy::transfer_lanes(true, sizes.into_iter());
-    let mut jobs = stream::iter(names.into_iter().enumerate())
-        .map(|(index, name)| async move {
-            if let Some(channel) = states { let _ = channel.send((index, "传输中".into())); }
-            let result = match transfer_regular(sftp, fingerprint, local, remote, &name, true, false, tracker, cancel).await {
-                Err(_) if tokio::fs::symlink_metadata(local_path(local).join(&name)).await.is_ok_and(|m| m.is_dir()) => Err("KAVRO_DIRECTORY".into()),
-                other => other,
-            };
-            let status = match result.as_ref().err().map(String::as_str) {
-                None => "已完成",
-                Some(COLLISION) => "待确认",
-                Some("KAVRO_DIRECTORY") => "等待",
-                _ => "失败",
-            };
-            if let Some(channel) = states { let _ = channel.send((index, status.into())); }
-            if result.is_ok() { tracker.complete_file(); }
-            (index, result.err())
-        }).buffer_unordered(lanes);
-    while let Some((index, error)) = jobs.next().await {
-        results[index] = error;
+    for (batch, group) in names.chunks(128).enumerate() {
+        if cancel.is_cancelled() {
+            results[batch * 128..].fill(Some("传输已取消".into()));
+            break;
+        }
+        let sizes = stream::iter(group.iter().cloned()).map(|name| async move {
+            tokio::fs::symlink_metadata(local_path(local).join(name)).await.ok().map(|m| m.len())
+        }).buffer_unordered(12).collect::<Vec<_>>().await;
+        let lanes = file_policy::transfer_lanes(true, sizes.into_iter());
+        let mut jobs = stream::iter(group.iter().cloned().enumerate())
+            .map(|(index, name)| async move {
+                let index = batch * 128 + index;
+                if cancel.is_cancelled() { return (index,Some("传输已取消".into())); }
+                if let Some(channel) = states { let _ = channel.send((index, "传输中".into())); }
+                let result = match transfer_regular(sftp, fingerprint, local, remote, &name, true, false, tracker, cancel).await {
+                    Err(_) if tokio::fs::symlink_metadata(local_path(local).join(&name)).await.is_ok_and(|m| m.is_dir()) => Err("KAVRO_DIRECTORY".into()),
+                    other => other,
+                };
+                let status = match result.as_ref().err().map(String::as_str) {
+                    None => "已完成",
+                    Some(COLLISION) => "待确认",
+                    Some("KAVRO_DIRECTORY") => "等待",
+                    _ => "失败",
+                };
+                if let Some(channel) = states { let _ = channel.send((index, status.into())); }
+                if result.is_ok() { tracker.complete_file(); }
+                (index, result.err())
+            }).buffer_unordered(lanes);
+        while let Some((index, error)) = jobs.next().await {
+            results[index] = error;
+        }
     }
     Ok(results)
 }
@@ -1455,7 +1469,7 @@ async fn transfer_regular(
                     .await.map_err(|e| e.to_string())?;
                 let matches = tokio::select! {
                     _ = cancel.cancelled() => return Err("传输已取消".into()),
-                    ok = verified_offset(&progress.flow, &mut source, &mut file, stat.len(), metadata.len()) => ok.map_err(|e| e.to_string())?,
+                    ok = resume::matches(&progress.flow, &path, &mut source, &mut file, stat.len(), metadata.len()) => ok.map_err(|e| e.to_string())?,
                 };
                 if matches {
                     file.seek(std::io::SeekFrom::Start(stat.len())).await.map_err(|e| e.to_string())?;
@@ -1551,7 +1565,7 @@ async fn transfer_regular(
                     let mut old = tokio::fs::File::open(&path).await.map_err(|e| e.to_string())?;
                     let matches = tokio::select! {
                         _ = cancel.cancelled() => return Err("传输已取消".into()),
-                        ok = verified_offset(&progress.flow, &mut source, &mut old, stat.len(), metadata.len()) => ok.map_err(|e| e.to_string())?,
+                        ok = resume::matches(&progress.flow, &remote, &mut old, &mut source, stat.len(), metadata.len()) => ok.map_err(|e| e.to_string())?,
                     };
                     if matches {
                         old.rewind().await.map_err(|e| e.to_string())?;
@@ -1702,7 +1716,8 @@ mod tests {
             assert!(events[..6].iter().all(|(_,s)|s=="传输中"));
             for i in 0..6 { assert!(events.contains(&(i,"已完成".to_owned()))); }
         }
-        for chunk in names[6..1000].chunks(128) {
+        {
+            let chunk = &names[6..1000];
             let results = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
                 chunk.to_vec(), super::Channel::new(|_| Ok(())), None, super::Flow::default(), &cancel).await.unwrap();
             assert!(results.iter().all(Option::is_none), "{results:?}");

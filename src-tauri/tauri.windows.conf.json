@@ -7,6 +7,7 @@
     "windows": [
       {
         "label": "main",
+        "visible": false,
         "title": "Kavro",
         "dragDropEnabled": true,
         "browserAcceleratorKeys": false,

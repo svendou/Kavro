@@ -56,6 +56,14 @@ export function useWindowSizing(window: Window | undefined, preferences: Prefere
         if (active) notify(message(error));
       } finally {
         if (active) {
+          if (!started.current) {
+            const reveal = () => void request("reveal_workspace").catch(error => notify(message(error)));
+            const fallback = setTimeout(reveal, 450);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              clearTimeout(fallback);
+              reveal();
+            }));
+          }
           started.current = true;
           mutedUntil.current = performance.now() + 300;
         }
@@ -84,7 +92,9 @@ export function useWindowSizing(window: Window | undefined, preferences: Prefere
           recentBounds.current = frame;
           const preferences = latest.current.preferences;
           const sizeChanged = !previous || previous.width !== frame.width || previous.height !== frame.height;
-          const autoRemember = preferences.windowMode === "fit" && preferences.rememberOnResize && resize && sizeChanged;
+          const moved = previous?.position && frame.position &&
+            (previous.position.x !== frame.position.x || previous.position.y !== frame.position.y);
+          const autoRemember = preferences.windowMode === "fit" && preferences.rememberOnResize && ((resize && sizeChanged) || moved);
           if (preferences.windowMode !== "remember" && !autoRemember) return;
           const saved = readBounds(key);
           if (saved?.width !== frame.width || saved.height !== frame.height
@@ -97,7 +107,7 @@ export function useWindowSizing(window: Window | undefined, preferences: Prefere
             latest.current.remember();
           }
         }).catch(() => undefined);
-      }, 220);
+      }, 120);
     }
     const listeners = [
       window.onResized(() => schedule(true)),
@@ -106,7 +116,10 @@ export function useWindowSizing(window: Window | undefined, preferences: Prefere
         clearTimeout(timer);
         revision++;
         resized = false;
-        mutedUntil.current = Math.max(mutedUntil.current, performance.now() + 350);
+        if (started.current) {
+          mutedUntil.current = 0;
+          schedule(true);
+        }
       }),
     ].map((registration) => registration.catch(() => undefined));
     const restore = () => setBounds(readBounds(key));

@@ -254,6 +254,25 @@ struct WindowBounds {
 }
 
 #[tauri::command]
+fn reveal_workspace(window: WebviewWindow) -> Reply<()> {
+    #[cfg(target_os = "windows")]
+    if !window.is_visible().map_err(|e| e.to_string())? {
+        window.show().map_err(|e| e.to_string())?;
+        let _ = window.set_focus();
+    }
+    let _ = window;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn startup_fallback(window: WebviewWindow) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        if matches!(window.is_visible(), Ok(false)) { let _ = window.show(); }
+    });
+}
+
+#[tauri::command]
 async fn window_bounds(window: WebviewWindow) -> Reply<Option<WindowBounds>> {
     if window.is_fullscreen().map_err(|error| error.to_string())?
         || window.is_maximized().map_err(|error| error.to_string())?
@@ -274,6 +293,24 @@ async fn window_bounds(window: WebviewWindow) -> Reply<Option<WindowBounds>> {
             y: position.y,
         }),
     }))
+}
+
+fn overlap(bounds: WindowBounds, origin: (i32,i32), size: (u32,u32), scale: f64) -> i64 {
+    let Some(p) = bounds.position else { return 0 };
+    let length = |a:i32, width:u32, b:i32, span:u32| {
+        let start = i64::from(a);
+        let edge = i64::from(b);
+        ((start + (width.min(16384) as f64 * scale).round() as i64)
+            .min(edge + i64::from(span)) - start.max(edge)).max(0)
+    };
+    length(p.x,bounds.width,origin.0,size.0) * length(p.y,bounds.height,origin.1,size.1)
+}
+
+#[test]
+fn window_overlapping_scaled_secondary_screen() {
+    let saved = WindowBounds {width:1000,height:600,position:Some(WindowPosition{x:-10,y:20})};
+    assert!(overlap(saved,(0,0),(1920,1080),1.5) > overlap(saved,(-1600,0),(1600,900),1.0));
+    assert_eq!(overlap(saved,(2000,0),(1920,1080),1.0),0);
 }
 
 #[tauri::command]
@@ -306,18 +343,13 @@ async fn apply_window_preset(
         window.unmaximize().map_err(|error| error.to_string())?;
     }
     let position = bounds.and_then(|bounds| bounds.position);
-    let saved_monitor = position.and_then(|position| {
-        window
-            .available_monitors()
-            .ok()?
-            .into_iter()
-            .find(|monitor| {
-                let origin = monitor.position();
-                let size = monitor.size();
-                let x = i64::from(position.x) - i64::from(origin.x);
-                let y = i64::from(position.y) - i64::from(origin.y);
-                (0..i64::from(size.width)).contains(&x) && (0..i64::from(size.height)).contains(&y)
-            })
+    let saved_monitor = bounds.and_then(|saved| {
+        let monitors = window.available_monitors().ok()?;
+        monitors.into_iter().filter_map(|monitor| {
+            let area = overlap(saved,(monitor.position().x,monitor.position().y),
+                (monitor.size().width,monitor.size().height),monitor.scale_factor());
+            (area > 0).then_some((area,monitor))
+        }).max_by_key(|(area,_)| *area).map(|(_,monitor)| monitor)
     });
     let restore_position = saved_monitor.is_some();
     let monitor = saved_monitor
@@ -418,6 +450,7 @@ async fn open_host_window(
         .decorations(!cfg!(target_os = "windows"));
     #[cfg(target_os = "windows")]
     let builder = builder
+        .visible(false)
         .shadow(true)
         .transparent(true)
         .effects(
@@ -441,6 +474,8 @@ async fn open_host_window(
         );
     match builder.build() {
         Ok(_window) => {
+            #[cfg(target_os = "windows")]
+            startup_fallback(_window.clone());
             #[cfg(target_os = "windows")]
             if let Ok(handle) = _window.hwnd() {
                 window_chrome::round_corners(handle.0, true, _window.scale_factor().unwrap_or(1.0));
@@ -985,7 +1020,7 @@ async fn upload_batch(
     register_transfer(&transfers, &token, window.label(), &cancel)?;
     let result = async {
         files::upload_batch(remote.sftp().await?, &remote.host_fingerprint, &local_dir,
-            &remote_dir, names, progress, Some(states), transfers.flow(window.label()), &cancel).await
+            &remote_dir, names, progress, Some(states), transfers.flow(window.label()).for_session(&remote), &cancel).await
     }.await;
     transfers.0.lock().unwrap().remove(&token);
     result
@@ -1039,7 +1074,7 @@ async fn transfer_file(
             upload,
             overwrite,
             progress,
-            transfers.flow(window.label()),
+            transfers.flow(window.label()).for_session(&remote),
             &cancel,
         )
         .await
@@ -1312,6 +1347,7 @@ fn main() {
             install_mac_menu(app.handle())?;
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
+                startup_fallback(window.clone());
                 window.set_decorations(false)?;
                 if let Ok(handle) = window.hwnd() {
                     window_chrome::round_corners(handle.0, true, window.scale_factor().unwrap_or(1.0));
@@ -1387,6 +1423,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_host_window,
             apply_window_preset,
+            reveal_workspace,
             window_bounds,
             window_has_mica,
             update_mac_shortcuts,

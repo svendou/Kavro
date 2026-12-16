@@ -965,9 +965,9 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           t.localDir === localDir && t.remoteDir === remoteDir && t.session === session && t.upload)
           && new Set(targets.map(t => t.name)).size === targets.length) {
         const failed: Transfer[] = [];
-        for (let start = 0; start < targets.length; start += 128) {
+        {
           check();
-          const group = targets.slice(start, start + 128);
+          const group = targets;
           const token = id();
           task.token = token;
           attempted = true;
@@ -985,19 +985,19 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           };
           updateBatch(key, batch => ({ ...batch, token, name: group[0].name }));
           const states = new Channel<[number, string]>();
-          states.onmessage = ([i, status]) => setStateAt(start + i, status);
+          states.onmessage = ([i, status]) => setStateAt(i, status);
           const errors = await request<(string | null)[]>("upload_batch", {
             id: session, localDir, remoteDir, names: group.map(t => t.name), token, progress, states,
           }).finally(() => { states.onmessage = () => undefined; progress.onmessage = () => undefined; });
           group.forEach((item, i) => {
-            if (errors[i] === null) { transferredFiles++; statuses[start+i] = "已完成"; }
+            if (errors[i] === null) { transferredFiles++; statuses[i] = "已完成"; }
             else {
               const reason = errors[i];
               if (reason === "KAVRO_TARGET_EXISTS" || reason === "KAVRO_DIRECTORY") failed.push(item);
-              else { failures.set(start+i, reason || "上传失败"); statuses[start+i] = "失败"; }
+              else { failures.set(i, reason || "上传失败"); statuses[i] = "失败"; }
             }
           });
-          pending = [...failed, ...targets.slice(start + group.length)];
+          pending = failed;
           const completed = transferredFiles;
           updateBatch(key, batch => ({ ...batch, completed, eta: undefined, rate: undefined }));
           check();

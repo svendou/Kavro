@@ -150,6 +150,9 @@ jobs:
           if ($upgrade.ExitCode -ne 0 -or !(Test-Path -LiteralPath $probeConfig) -or (Get-FileHash -LiteralPath $probeConfig).Hash -ne $expected) {
             throw "Kavro update failed to preserve the installation-side user configuration"
           }
+          if ('${{ matrix.name }}' -eq 'windows-x64') {
+            & ./.github/scripts/window-startup.ps1 -Installed $installed
+          }
           Write-Output "Verified $installed, in-place update, configuration directory, and desktop icon"
       - name: Name and verify the Mac installer
         if: runner.os == 'macOS'
