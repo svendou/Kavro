@@ -29,7 +29,7 @@ impl Config {
     }
 
     #[cfg(any(test,target_os="windows"))]
-    pub fn remember_frame(&self, label:&str, bounds:super::WindowBounds) -> Reply<()> {
+    pub fn remember_frame(&self, label:&str, bounds:super::WindowBounds, backup:Option<PathBuf>) -> Reply<()> {
         let initial = self.frames.lock().unwrap().remove(label);
         if initial.is_none() || initial == Some(bounds) { return Ok(()); }
         let selected = self.selected_path.lock().unwrap();
@@ -41,12 +41,18 @@ impl Config {
         prefs["windowMode"]=Value::String("remember".into());
         let key=if label=="main" {"kavro-window-bounds"} else {"kavro-ssh-window-bounds"};
         values.insert(key.into(),serde_json::to_value(bounds).map_err(|e|e.to_string())?);
-        save_config(path,&values)
+        save_config(path,&values)?;
+        if let Some(backup)=backup { write(&backup,&bounds)?; }
+        Ok(())
+    }
+
+    pub fn window_destroyed(&self, window: &str) {
+        #[cfg(any(test,target_os="windows"))]
+        self.frames.lock().unwrap().remove(window);
+        self.finish_editing(window);
     }
 
     pub fn finish_editing(&self, window: &str) {
-        #[cfg(any(test,target_os="windows"))]
-        self.frames.lock().unwrap().remove(window);
         self.editors.lock().unwrap().remove(window);
     }
 }
@@ -304,7 +310,10 @@ fn remember_only_changed_window() {
         let prefs=serde_json::json!({"windowMode":"fit","rememberOnResize":enabled});
         save_config(&path,&Settings::from([("kavro-preferences".into(),prefs)])).unwrap();
         config.initial_frame("main",start);
-        config.remember_frame("main",frame).unwrap();
+        config.finish_editing("main");
+        let backup=dir.path().join(format!("backup-{enabled}-{}.json",frame.position.unwrap().x));
+        config.remember_frame("main",frame,Some(backup.clone())).unwrap();
+        assert_eq!(backup.exists(),expected);
         let stored=read(&path).unwrap().unwrap();
         assert_eq!(stored.contains_key("kavro-window-bounds"),expected);
         if expected { assert_eq!(stored["kavro-window-bounds"]["position"]["x"],41); }

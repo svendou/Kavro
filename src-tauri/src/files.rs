@@ -49,21 +49,24 @@ pub struct Progress {
 }
 
 #[derive(Default, Clone)]
-pub struct Flow(std::sync::Arc<std::sync::Mutex<(bool, u64, Option<Instant>)>>, Option<Weak<crate::ssh::Remote>>);
+pub struct Flow {
+    limits: Arc<Mutex<(bool,u64,Option<Instant>)>>,
+    remote: Option<Weak<crate::ssh::Remote>>,
+}
 
 impl Flow {
     pub fn for_session(mut self, remote: &Arc<crate::ssh::Remote>) -> Self {
-        self.1 = Some(Arc::downgrade(remote));
+        self.remote = Some(Arc::downgrade(remote));
         self
     }
     pub fn configure(&self, paused: bool, limit: u64) {
-        *self.0.lock().unwrap() = (paused, limit, None);
+        *self.limits.lock().unwrap() = (paused, limit, None);
     }
 
     async fn acquire(&self, bytes: usize) {
         loop {
             let delay = {
-                let mut state = self.0.lock().unwrap();
+                let mut state = self.limits.lock().unwrap();
                 let now = Instant::now();
                 if state.0 {
                     Duration::from_millis(100)
@@ -1383,6 +1386,8 @@ pub async fn upload_batch(
     let states = states.as_ref();
     let tracker = &progress;
     let mut results = vec![None; names.len()];
+    let large = tokio::sync::Semaphore::new(4);
+    let large = &large;
     let sizes = stream::iter(names.iter().take(32).cloned()).map(|name| async move {
         if !valid_name(&name) || cancel.is_cancelled() { return None; }
         tokio::fs::symlink_metadata(local_path(local).join(name)).await.ok().map(|m| m.len())
@@ -1395,6 +1400,12 @@ pub async fn upload_batch(
                     return (index,Some("无效的文件名".into()));
                 }
                 if cancel.is_cancelled() { return (index,Some("传输已取消".into())); }
+                let _permit = if lanes > 4 && !tokio::fs::symlink_metadata(local_path(local).join(&name)).await.is_ok_and(|m| m.len()<512*1024) {
+                    tokio::select! {
+                        _ = cancel.cancelled()=>return (index,Some("传输已取消".into())),
+                        permit=large.acquire()=>Some(permit.expect("private semaphore")),
+                    }
+                } else {None};
                 if let Some(channel) = states { let _ = channel.send((index, "传输中".into())); }
                 let result = match transfer_regular(sftp, fingerprint, local, remote, &name, true, false, tracker, cancel).await {
                     Err(_) if tokio::fs::symlink_metadata(local_path(local).join(&name)).await.is_ok_and(|m| m.is_dir()) => Err("KAVRO_DIRECTORY".into()),

@@ -76,7 +76,7 @@ foreach ($pass in 1,2) {
             if (![WindowProbe]::MoveWindow($handle,41,48,880,600,$true)) { throw "Move failed" }
             Start-Sleep -Seconds 2
             $saved = Get-KavroFrame $handle
-        } elseif ([Math]::Abs($frame.X-$saved.X) -gt 2 -or [Math]::Abs($frame.Y-$saved.Y) -gt 2) {
+        } elseif ([Math]::Abs($frame.X-$saved.X) -gt 2 -or [Math]::Abs($frame.Y-$saved.Y) -gt 2 -or [Math]::Abs($settled.X-$saved.X) -gt 2 -or [Math]::Abs($settled.Y-$saved.Y) -gt 2) {
             throw "Position changed from $($saved.X),$($saved.Y) to $($frame.X),$($frame.Y) settled $($settled.X),$($settled.Y) mode $mode saved $bounds"
         }
     } finally {

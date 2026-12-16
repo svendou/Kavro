@@ -320,6 +320,19 @@ fn frame_path(window:&WebviewWindow)->Option<std::path::PathBuf>{
 }
 
 #[tauri::command]
+fn forget_frame(window: WebviewWindow) -> Reply<()> {
+    #[cfg(target_os="windows")]
+    if let Some(path)=frame_path(&window) {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind()!=std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _=>{}
+        }
+    }
+    let _=window;
+    Ok(())
+}
+
+#[tauri::command]
 async fn apply_window_preset(
     window: WebviewWindow,
     preset: String,
@@ -1393,12 +1406,7 @@ fn main() {
                         #[cfg(target_os="windows")]
                         if let Some(view)=window.app_handle().get_webview_window(window.label()) {
                             if let Ok(Some(bounds))=window_bounds(view.clone()).await {
-                                if let Some(path)=frame_path(&view) {
-                                    if let Ok(data)=serde_json::to_vec(&bounds) {
-                                        let _=std::fs::write(path,data);
-                                    }
-                                }
-                                if let Err(error)=window.state::<settings::Config>().remember_frame(window.label(),bounds) {
+                                if let Err(error)=window.state::<settings::Config>().remember_frame(window.label(),bounds,frame_path(&view)) {
                                     eprintln!("Window state: {error}");
                                 }
                             }
@@ -1417,7 +1425,7 @@ fn main() {
                 }
             }
             if matches!(event, WindowEvent::Destroyed) {
-                window.state::<settings::Config>().finish_editing(window.label());
+                window.state::<settings::Config>().window_destroyed(window.label());
                 let state = window.state::<Workspace>();
                 let mut sessions = state.0.lock().unwrap();
                 sessions.windows.remove(window.label());
@@ -1450,6 +1458,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_host_window,
             apply_window_preset,
+            forget_frame,
             reveal_workspace,
             window_bounds,
             window_has_mica,

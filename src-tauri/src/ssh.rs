@@ -555,6 +555,11 @@ impl Remote {
         self.exec_with_status(command).await.map_err(|error| error.message)
     }
 
+    pub async fn exec_digest(&self, command: &str, bytes:u64) -> Reply<String> {
+        let timeout = Duration::from_secs(90 + bytes.div_ceil(2 * 1024 * 1024));
+        self.exec_with_timeout(command,timeout).await.map_err(|error| error.message)
+    }
+
     async fn exec_with_status(&self, command: &str) -> Result<String, RemoteCommandError> {
         self.exec_with_timeout(command, Duration::from_secs(30)).await
     }
