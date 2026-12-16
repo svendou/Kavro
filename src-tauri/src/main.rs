@@ -240,13 +240,13 @@ impl tauri::ipc::IpcResponse for TerminalEvent {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
 struct WindowPosition {
     x: i32,
     y: i32,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
 struct WindowBounds {
     width: u32,
     height: u32,
@@ -415,6 +415,10 @@ async fn apply_window_preset(
     }
     if !restore_position {
         let _ = window.center();
+    }
+    #[cfg(target_os="windows")]
+    if let Ok(Some(frame)) = window_bounds(window.clone()).await {
+        window.state::<settings::Config>().initial_frame(window.label(), frame);
     }
     Ok(())
 }

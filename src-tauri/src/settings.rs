@@ -18,11 +18,20 @@ type Settings = BTreeMap<String, Value>;
 pub struct Config {
     selected_path: Mutex<Option<PathBuf>>,
     editors: Mutex<BTreeSet<String>>,
+    #[cfg(any(test,target_os="windows"))]
+    frames: Mutex<BTreeMap<String, super::WindowBounds>>,
 }
 
 impl Config {
-    #[cfg(target_os="windows")]
+    #[cfg(any(test,target_os="windows"))]
+    pub fn initial_frame(&self, label:&str, frame:super::WindowBounds) {
+        self.frames.lock().unwrap().insert(label.into(),frame);
+    }
+
+    #[cfg(any(test,target_os="windows"))]
     pub fn remember_frame(&self, label:&str, bounds:super::WindowBounds) -> Reply<()> {
+        let initial = self.frames.lock().unwrap().remove(label);
+        if initial.is_none() || initial == Some(bounds) { return Ok(()); }
         let selected = self.selected_path.lock().unwrap();
         let Some(path)=selected.as_ref() else {return Ok(())};
         let Some(mut values)=read(path)? else {return Ok(())};
@@ -36,6 +45,8 @@ impl Config {
     }
 
     pub fn finish_editing(&self, window: &str) {
+        #[cfg(any(test,target_os="windows"))]
+        self.frames.lock().unwrap().remove(window);
         self.editors.lock().unwrap().remove(window);
     }
 }
@@ -279,6 +290,25 @@ fn save_config(path: &std::path::Path, values: &Settings) -> Reply<()> {
     create_config_directory(path.parent().ok_or("无效目录")?).map_err(|e| e.to_string())?;
     crate::storage::mirror_config(path, values)?;
     write(path, values).map_err(|e| format!("SQLite 已保存，旧版回退文件更新失败 · {e}"))
+}
+
+#[test]
+fn remember_only_changed_window() {
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("config.json");
+    let config=Config::default();
+    *config.selected_path.lock().unwrap()=Some(path.clone());
+    let start=super::WindowBounds{width:880,height:600,position:Some(super::WindowPosition{x:0,y:0})};
+    let moved=super::WindowBounds{position:Some(super::WindowPosition{x:41,y:48}),..start};
+    for (enabled,frame,expected) in [(true,start,false),(true,moved,true),(false,moved,false)] {
+        let prefs=serde_json::json!({"windowMode":"fit","rememberOnResize":enabled});
+        save_config(&path,&Settings::from([("kavro-preferences".into(),prefs)])).unwrap();
+        config.initial_frame("main",start);
+        config.remember_frame("main",frame).unwrap();
+        let stored=read(&path).unwrap().unwrap();
+        assert_eq!(stored.contains_key("kavro-window-bounds"),expected);
+        if expected { assert_eq!(stored["kavro-window-bounds"]["position"]["x"],41); }
+    }
 }
 
 #[cfg(test)]
