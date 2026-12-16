@@ -10,6 +10,7 @@ mod logs;
 mod settings;
 mod ssh;
 mod ssh_config;
+mod storage;
 mod terminal;
 #[cfg(target_os = "windows")]
 mod window_chrome;
@@ -976,7 +977,7 @@ fn register_transfer(transfers: &Transfers, token: &str, window: &str, cancel: &
 #[tauri::command]
 async fn upload_batch(
     id: String, local_dir: String, remote_dir: String, names: Vec<String>, token: String,
-    window: WebviewWindow, progress: Channel<files::Progress>,
+    window: WebviewWindow, progress: Channel<files::Progress>, states: Channel<(usize, String)>,
     state: State<'_, Workspace>, transfers: State<'_, Transfers>,
 ) -> Reply<Vec<Option<String>>> {
     let remote = state.remote(&id)?;
@@ -984,7 +985,7 @@ async fn upload_batch(
     register_transfer(&transfers, &token, window.label(), &cancel)?;
     let result = async {
         files::upload_batch(remote.sftp().await?, &remote.host_fingerprint, &local_dir,
-            &remote_dir, names, progress, transfers.flow(window.label()), &cancel).await
+            &remote_dir, names, progress, Some(states), transfers.flow(window.label()), &cancel).await
     }.await;
     transfers.0.lock().unwrap().remove(&token);
     result
@@ -1306,6 +1307,7 @@ fn main() {
         .manage(DirectoryReads::default())
         .manage(DroppedFiles::default())
         .setup(|app| {
+            if let Ok(dir) = app.path().app_local_data_dir() { storage::init(dir); }
             #[cfg(target_os = "macos")]
             install_mac_menu(app.handle())?;
             #[cfg(target_os = "windows")]

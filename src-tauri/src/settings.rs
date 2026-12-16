@@ -240,6 +240,7 @@ pub async fn restore_config(
         values.retain(|key, _| !synced_key(key));
         values.extend(snapshot);
         write(path, &values)?;
+        crate::storage::sync(path, &values);
         removed
     };
     if !removed_hosts.is_empty() {
@@ -253,7 +254,7 @@ fn read(path: &std::path::Path) -> Reply<Option<Settings>> {
         Ok(data) => serde_json::from_slice(&data)
             .map(Some)
             .map_err(|error| format!("无法读取 config.json · {error}")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(crate::storage::load(path)),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -307,6 +308,10 @@ pub fn load_config(
         write(&path, &legacy)?;
         legacy
     };
+    let values = match crate::storage::load(&path) {
+        Some(stored) if stored == values => stored,
+        _ => { crate::storage::sync(&path, &values); values }
+    };
     *selected = Some(path);
     Ok(values)
 }
@@ -349,6 +354,7 @@ pub fn patch_config(
             }
         }
         write(path, &values)?;
+        crate::storage::sync(path, &values);
     }
     if !removed_hosts.is_empty() {
         let _ = app.emit("kavro-hosts-removed", removed_hosts);
@@ -454,6 +460,7 @@ pub async fn choose_config_location(
         let folder = target.parent().ok_or("无效的配置目录")?;
         tempfile::NamedTempFile::new_in(folder).map_err(|error| error.to_string())?;
     }
+    if let Some(values) = read(&target)? { crate::storage::sync(&target, &values); }
     let location = fallback.with_file_name("config-location.json");
     write(&location, &target)?;
     let text = target.to_string_lossy().into_owned();

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft as BackDir, ArrowRight as NextDir, Bookmark, Search as FileSearch } from "lucide-react";
 import { searchTerms, matchRank } from "./workspaceSearch";
-import { TransferQueue, checkTransfer, remainingJob } from "./transferQueue";
+import { TransferQueue, checkTransfer } from "./transferQueue";
 import type { FormEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Channel } from "@tauri-apps/api/core";
@@ -25,7 +25,7 @@ type TransferConflict = { server: string; name: string; directory: string; uploa
 type TransferResult = { text: string; error?: boolean; path?: string };
 type TransferOutcome = TransferResult & { at: number };
 type TransferBatch = {
-  server: string; files: string[]; token?: string; name: string; upload: boolean; progress?: Progress; rate?: number; eta?: number;
+  server: string; states?: string[]; files: string[]; token?: string; name: string; upload: boolean; progress?: Progress; rate?: number; eta?: number;
   completed: number; total?: number; conflict?: TransferConflict; cancelling?: boolean;
 };
 type TransferRecord = {
@@ -787,6 +787,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     }
     return { indexes, totals };
   }, [queued]);
+  const [ratesOpen, setRatesOpen] = useState(false);
   const [flow, setFlow] = useState({ paused: false, limit: 0 });
   const [adjusting, setAdjusting] = useState(false);
   async function configureFlow(paused: boolean, limit: number) {
@@ -861,7 +862,29 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   }
   async function runBatch(job: QueuedTransfer) {
     const { key, server, targets } = job;
-    let finished = 0;
+    const statuses = targets.map((): string => "等待");
+    const failures = new Map<number, string>();
+    let frame: number | undefined;
+    const setStateAt = (index: number, status: string) => {
+      statuses[index] = status;
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        const states = statuses.slice();
+        updateBatch(key, batch => ({ ...batch, states }));
+      });
+    };
+    const record = (reason?: string) => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      const rows = targets.map((item, i): TransferRecord => {
+        const status = statuses[i];
+        const error = status !== "已完成" && status !== "已跳过";
+        return { id: id(), server, name: item.name, upload: item.upload, at: Date.now(), error,
+          summary: error ? (failures.get(i) ?? (status === "等待" ? "未开始" : status === "待确认" ? status : reason || status)) : status,
+          retry: error ? { ...job, name: item.name, targets: [item] } : undefined };
+      });
+      setHistory(prev => [...rows, ...prev.filter((row, i) => i < 500 || row.retry)]);
+    };
     let pending = targets;
     const task: { cancelled: boolean; token?: string; conflict?: TransferConflict } = { cancelled: false };
     running.current.set(key, task);
@@ -884,7 +907,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       check();
       updateBatch(key, (batch) => ({ ...batch, total }));
 
-      if (upload && targets.length > 1 && targets.every(t => t.regular && !t.file &&
+      if (upload && targets.length > 1 && targets.every(t => !t.file &&
           t.localDir === localDir && t.remoteDir === remoteDir && t.session === session && t.upload)
           && new Set(targets.map(t => t.name)).size === targets.length) {
         const failed: Transfer[] = [];
@@ -907,21 +930,29 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
             updateBatch(key, batch => ({ ...batch, rate, eta, completed: base + value.completedFiles }));
           };
           updateBatch(key, batch => ({ ...batch, token, name: group[0].name }));
+          const states = new Channel<[number, string]>();
+          states.onmessage = ([i, status]) => setStateAt(start + i, status);
           const errors = await request<(string | null)[]>("upload_batch", {
-            id: session, localDir, remoteDir, names: group.map(t => t.name), token, progress,
-          }).finally(() => { progress.onmessage = () => undefined; });
+            id: session, localDir, remoteDir, names: group.map(t => t.name), token, progress, states,
+          }).finally(() => { states.onmessage = () => undefined; progress.onmessage = () => undefined; });
           group.forEach((item, i) => {
-            if (errors[i] === null) transferredFiles++;
-            else failed.push(item);
+            if (errors[i] === null) { transferredFiles++; statuses[start+i] = "已完成"; }
+            else {
+              const reason = errors[i];
+              if (reason === "KAVRO_TARGET_EXISTS" || reason === "KAVRO_DIRECTORY") failed.push(item);
+              else { failures.set(start+i, reason || "上传失败"); statuses[start+i] = "失败"; }
+            }
           });
           pending = [...failed, ...targets.slice(start + group.length)];
           const completed = transferredFiles;
           updateBatch(key, batch => ({ ...batch, completed, eta: undefined, rate: undefined }));
-          const reason = errors.find(e => e && e !== "KAVRO_TARGET_EXISTS");
-          if (reason) throw new Error(reason);
+          check();
         }
       }
-      for (const { file, ...target } of pending) {
+      for (const entry of pending) {
+        const { file, ...target } = entry;
+        const index = targets.indexOf(entry);
+        setStateAt(index, "传输中");
         currentFiles = 0;
         async function send(overwrite: boolean) {
           check();
@@ -969,6 +1000,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
             progressTimer = undefined;
           }
         }
+        try {
         let fileCount: number;
         try {
           fileCount = await send(false);
@@ -985,26 +1017,31 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           });
           task.conflict = undefined;
           check();
-          if (!overwrite) { skipped++; finished++; continue; }
+          if (!overwrite) { skipped++; setStateAt(index, "已跳过"); continue; }
           fileCount = await send(true);
         }
-        finished++;
+        setStateAt(index, "已完成");
         transferredFiles += fileCount;
         updateBatch(key, (batch) => ({ ...batch, completed: transferredFiles, total, progress: undefined, rate: undefined, conflict: undefined }));
+        } catch (error) {
+          check();
+          failures.set(index, message(error));
+          setStateAt(index, "失败");
+          updateBatch(key, batch => ({ ...batch, conflict: undefined, progress: undefined, rate: undefined }));
+        }
       }
+      if (failures.size) throw new Error(failures.size + " 项失败，请查看传输记录");
       const success = (upload ? "已上传 " : "已下载 ") + transferredFiles + " 个文件";
       const omissions = skipped ? "已跳过 " + skipped + " 项" : "";
       const outcome = { at: Date.now(), text: [server, success, omissions].filter(Boolean).join(" · "), path: upload ? remoteDir : localDir };
       setOutcomes((previous) => new Map(previous).set(key, outcome));
-      const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
-      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: [success, omissions].filter(Boolean).join(" · "), at: Date.now() }, ...prev].slice(0, 50));
+      record();
     } catch (error) {
       const partial = transferredFiles + currentFiles;
       const reason = message(error);
       const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " 个文件 · " : "") + reason, error: true };
       setOutcomes((previous) => new Map(previous).set(key, outcome));
-      const label = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
-      setHistory((prev) => [{ id: id(), server, name: label, upload, summary: reason, at: Date.now(), error: true, retry: pending.length > finished ? remainingJob({ ...job, targets: pending }, finished) : undefined }, ...prev].slice(0, 50));
+      record(reason);
     } finally {
       running.current.delete(key);
       setBatches((previous) => {
@@ -1291,7 +1328,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     }} /></Suspense>}
     {queueTarget && createPortal((() => {
       const activeEntries = Array.from(batches.entries());
-      const activeTotal = activeEntries.length + queued.length;
+      const activeTotal = activeEntries.reduce((n, [, b]) => n + b.files.length, 0) + queued.reduce((n, j) => n + j.targets.length, 0);
       const totalRate = activeEntries.reduce((sum, [, batch]) => sum + (batch.rate ?? 0), 0);
       const formatTime = (ts: number) => new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
       return <div className="transfer-center">
@@ -1313,6 +1350,13 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
               {totalRate > 0 && <span className="transfer-speed-badge mono">{bytes(totalRate)}/s</span>}
             </div>
             <div className="transfer-popover-actions">
+              {history.some(row => row.retry && online[row.retry.targets[0].session]) && <button type="button" className="text-action" onClick={() => {
+                const rows = history.filter(row => row.retry && online[row.retry.targets[0].session]);
+                const ids = new Set(rows.map(row => row.id));
+                setHistory(prev => prev.map(row => ids.has(row.id) ? { ...row, retry: undefined } : row));
+                for (const row of rows) if (row.retry) operate(row.retry.targets, row.retry.key, row.retry.server);
+                setPopoverTab("active");
+              }}>重试失败</button>}
               {history.length > 0 && <button type="button" className="text-action" onClick={() => setHistory([])}>清空记录</button>}
               <button type="button" className="icon" aria-label="关闭传输队列" onClick={() => setPopoverOpen(false)}><X size={14} /></button>
             </div>
@@ -1320,11 +1364,14 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           <div className="workspace-scopes">
             <button type="button" aria-pressed={flow.paused} disabled={adjusting}
               onClick={() => void configureFlow(!flow.paused, flow.limit)}>{flow.paused ? "继续全部" : "暂停全部"}</button>
-            <select aria-label="传输限速" style={{ width: "auto" }} value={flow.limit} disabled={adjusting}
-              onChange={e => void configureFlow(flow.paused, Number(e.target.value))}>
-              <option value={0}>不限速</option>
-              {[1, 2, 5, 10, 20, 50].map(n => <option key={n} value={n * 1048576}>{n} MiB/s</option>)}
-            </select>
+            <button type="button" aria-expanded={ratesOpen} aria-pressed={ratesOpen} onClick={() => setRatesOpen(!ratesOpen)}>
+              限速 · {flow.limit ? flow.limit / 1048576 + " MiB/s" : "不限速"} {ratesOpen ? "▴" : "▾"}
+            </button>
+            {ratesOpen && <div className="workspace-scopes" role="group" aria-label="传输限速">
+              {[0,1,2,5,10,20,50].map(n => <button type="button" key={n} aria-pressed={flow.limit === n*1048576}
+                disabled={adjusting} onClick={() => { setRatesOpen(false); void configureFlow(flow.paused,n*1048576); }}>
+                {n ? n+" MiB/s" : "不限速"}</button>)}
+            </div>}
           </div>
           <div className="transfer-popover-tabs" role="tablist">
             <button type="button" role="tab" aria-selected={popoverTab === "active"}
@@ -1335,7 +1382,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
             <button type="button" role="tab" aria-selected={popoverTab === "completed"}
               className={popoverTab === "completed" ? "selected" : ""}
               onClick={() => setPopoverTab("completed")}>
-              已完成 <span className="mono">{history.length}</span>
+              传输记录 <span className="mono">{history.length}</span>
             </button>
           </div>
           <div className="transfer-popover-list">
@@ -1349,10 +1396,14 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                     <span className={"transfer-dir " + (batch.upload ? "upload" : "download")} aria-hidden="true">
                       {batch.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
                     </span>
-                    <strong title={batch.name}>{batch.name}</strong>
+                    <strong title={batch.name}>{batch.files.length > 1 ? batch.files.length + " 项" : batch.name}</strong>
                     <span className="transfer-server-tag">{batch.server}</span>
                   </div>
-                  <progress max={100} value={pct} />
+                  <progress max={100} value={batch.total || batch.progress?.total ? pct : undefined} />
+                  {batch.files.map((name, i) => <div className="transfer-item-head" key={i}>
+                    <strong title={name}>{name}</strong>
+                    <span className="muted">{flow.paused && batch.states?.[i] === "传输中" ? "已暂停" : batch.states?.[i] ?? "等待"}</span>
+                  </div>)}
                   <div className="transfer-item-meta">
                     <span className="mono">
                       {batch.total === undefined ? "已传 " + (batch.completed + (batch.progress?.completedFiles ?? 0)) + " 个文件" : pct + "%"}{batch.total ? ` · ${batch.completed}/${batch.total}` : ""}
@@ -1375,7 +1426,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                   <span className="transfer-server-tag">{item.server}</span>
                 </div>
                 <div className="transfer-item-meta">
-                  <span className="muted">排队 {positions.indexes.get(item.id)} / {positions.totals.get(item.key)}</span>
+                  <span className="muted">{item.targets.length} 项 · 排队 {positions.indexes.get(item.id)} / {positions.totals.get(item.key)}</span>
                   <div className="transfer-item-actions">
                     {positions.indexes.get(item.id) !== 1 ?
                       <button type="button" className="text-action" onClick={() => setQueued(scheduler.prioritize(item.id))}>置顶</button>

@@ -430,6 +430,9 @@
 .transfer-count { font-weight: 620; }
 .transfer-rate { font-size: 11px; opacity: .88; }
 .transfer-popover {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 60px);
   position: fixed;
   top: 48px;
   right: 12px;
@@ -444,6 +447,19 @@
   overflow: hidden;
   animation: host-options-enter var(--motion-duration) var(--motion-easing);
   transform-origin: top right;
+}
+.transfer-popover .workspace-scopes[role="group"] {
+  display: grid;
+  flex: 1 0 100%;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  padding: 4px 0;
+  border-bottom: 0;
+}
+.transfer-popover .workspace-scopes[role="group"] > button[aria-pressed] {
+  padding-inline: 2px;
+  min-width: 0;
 }
 .transfer-popover-header {
   display: flex;
@@ -496,6 +512,8 @@
 }
 .transfer-popover-tabs button.selected > span { color: var(--accent); background: var(--accent-soft); }
 .transfer-popover-list {
+  min-height: 0;
+  grid-template-columns: minmax(0,1fr);
   max-height: min(340px, 55dvh);
   overflow: auto;
   padding: 6px;

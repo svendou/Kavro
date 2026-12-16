@@ -287,14 +287,52 @@ pub fn valid_name(name: &str) -> bool {
     true
 }
 
+async fn verified_offset(
+    flow: &Flow,
+    source: &mut (impl AsyncRead + Unpin),
+    part: &mut (impl AsyncRead + Unpin),
+    length: u64,
+    total: u64,
+) -> std::io::Result<bool> {
+    if length > total { return Ok(false); }
+    let mut left = length;
+    let mut a = vec![0; 65536];
+    let mut b = vec![0; 65536];
+    while left > 0 {
+        let n = left.min(65536) as usize;
+        flow.acquire(n).await;
+        source.read_exact(&mut a[..n]).await?;
+        part.read_exact(&mut b[..n]).await?;
+        if a[..n] != b[..n] { return Ok(false); }
+        left -= n as u64;
+    }
+    Ok(true)
+}
+
+static ACTIVE_PARTS: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
+struct Lease(String);
+impl Drop for Lease {
+    fn drop(&mut self) { ACTIVE_PARTS.lock().unwrap().remove(&self.0); }
+}
+fn lease(key: &str, size: u64) -> Option<Lease> {
+    if size < 1048576 || !ACTIVE_PARTS.lock().unwrap().insert(key.to_owned()) { return None; }
+    Some(Lease(key.to_owned()))
+}
+
+fn saved_part(key: &str) -> Option<String> {
+    let name = crate::storage::checkpoint(key, None)?;
+    if name.starts_with(".kavro-") && name.ends_with(".part") && valid_name(&name) { Some(name) } else { None }
+}
+
 async fn copy(
+    offset: u64,
     reader: &mut (impl AsyncRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
     total: u64,
     progress: &TransferProgress,
 ) -> std::io::Result<()> {
     let mut last = Instant::now();
-    let mut copied = 0;
+    let mut copied = offset;
     let mut buffer = vec![0; 64 * 1024];
     progress.send(copied, total);
     loop {
@@ -311,6 +349,7 @@ async fn copy(
             last = Instant::now();
         }
     }
+    if copied != total { return Err(std::io::Error::other("文件大小已变化，请重试")); }
     writer.flush().await?;
     writer.shutdown().await?;
     progress.send(copied, total);
@@ -1290,6 +1329,7 @@ pub async fn transfer(
 }
 
 async fn copy_cancellable(
+    offset: u64,
     reader: &mut (impl AsyncRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
     total: u64,
@@ -1299,13 +1339,13 @@ async fn copy_cancellable(
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Err("传输已取消".into()),
-        result = copy(reader, writer, total, progress) => result.map_err(|error| error.to_string()),
+        result = copy(offset, reader, writer, total, progress) => result.map_err(|error| error.to_string()),
     }
 }
 
 pub async fn upload_batch(
     sftp: &SftpSession, fingerprint: &str, local: &str, remote: &str,
-    names: Vec<String>, events: Channel<Progress>, flow: Flow, cancel: &CancellationToken,
+    names: Vec<String>, events: Channel<Progress>, states: Option<Channel<(usize, String)>>, flow: Flow, cancel: &CancellationToken,
 ) -> Reply<Vec<Option<String>>> {
     if names.len() > 128 || names.iter().any(|name| !valid_name(name))
         || names.iter().collect::<std::collections::HashSet<_>>().len() != names.len() {
@@ -1316,11 +1356,23 @@ pub async fn upload_batch(
         reported: std::sync::Mutex::new(None),
         events, completed_files: AtomicUsize::new(0), transferred_bytes: AtomicU64::new(0),
     };
+    let states = states.as_ref();
     let tracker = &progress;
     let mut results = vec![None; names.len()];
     let mut jobs = stream::iter(names.into_iter().enumerate())
         .map(|(index, name)| async move {
-            let result = transfer_regular(sftp, fingerprint, local, remote, &name, true, false, tracker, cancel).await;
+            if let Some(channel) = states { let _ = channel.send((index, "传输中".into())); }
+            let result = match transfer_regular(sftp, fingerprint, local, remote, &name, true, false, tracker, cancel).await {
+                Err(_) if tokio::fs::symlink_metadata(local_path(local).join(&name)).await.is_ok_and(|m| m.is_dir()) => Err("KAVRO_DIRECTORY".into()),
+                other => other,
+            };
+            let status = match result.as_ref().err().map(String::as_str) {
+                None => "已完成",
+                Some(COLLISION) => "待确认",
+                Some("KAVRO_DIRECTORY") => "等待",
+                _ => "失败",
+            };
+            if let Some(channel) = states { let _ = channel.send((index, status.into())); }
             if result.is_ok() { tracker.complete_file(); }
             (index, result.err())
         }).buffer_unordered(6);
@@ -1351,6 +1403,8 @@ async fn transfer_regular(
     }
     let remote = remote_path(remote_dir, name)?;
     let local = local_path(local_dir).join(name);
+    use tokio::io::AsyncSeekExt;
+    let key = format!("{:x}", Sha256::digest(format!("{fingerprint:?}:{upload}:{local:?}:{remote:?}")));
     if upload {
         let metadata = tokio::fs::symlink_metadata(&local)
             .await
@@ -1370,22 +1424,45 @@ async fn transfer_regular(
         let mut source = tokio::fs::File::open(&local)
             .await
             .map_err(|error| error.to_string())?;
-        let (temp, mut target) = remote_stage(
-            sftp,
-            remote_dir,
-            existing.and_then(|metadata| metadata.permissions),
-        )
-        .await?;
+        let guard = lease(&key, metadata.len());
+        let mut resume = None;
+        if let Some(part) = guard.as_ref().and_then(|_| saved_part(&key)) {
+            let path = remote_path(remote_dir, &part)?;
+            if let Some(stat) = remote_metadata(sftp, &path).await?.filter(|m| m.is_regular()) {
+                let mut file = sftp.open_with_flags(path.as_str(), OpenFlags::READ | OpenFlags::WRITE)
+                    .await.map_err(|e| e.to_string())?;
+                let matches = tokio::select! {
+                    _ = cancel.cancelled() => return Err("传输已取消".into()),
+                    ok = verified_offset(&progress.flow, &mut source, &mut file, stat.len(), metadata.len()) => ok.map_err(|e| e.to_string())?,
+                };
+                if matches {
+                    file.seek(std::io::SeekFrom::Start(stat.len())).await.map_err(|e| e.to_string())?;
+                    resume = Some((path, file, stat.len()));
+                } else {
+                    source.rewind().await.map_err(|e| e.to_string())?;
+                    drop(file);
+                    sftp.remove_file(path.as_str()).await.map_err(|e|e.to_string())?;
+                }
+            }
+        }
+        let (temp, mut target, offset) = if let Some(pair) = resume { pair } else {
+            let (path,file) = remote_stage(sftp, remote_dir, existing.and_then(|m| m.permissions)).await?;
+            (path,file,0)
+        };
+        let tracked = guard.is_some() && crate::storage::checkpoint(&key, temp.rsplit('/').next()).is_some();
         let result = async {
-            copy_cancellable(&mut source, &mut target, metadata.len(), progress, cancel).await?;
+            copy_cancellable(offset, &mut source, &mut target, metadata.len(), progress, cancel).await?;
             let _commit = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err("传输已取消".into()),
                 lock = lock_remote_commit(sftp, fingerprint, remote_dir, name) => lock?,
             };
             if overwrite {
-                if remote_metadata(sftp, &remote).await?.is_some_and(|entry| !entry.is_regular()) {
-                    return Err("远端目标不是普通文件".into());
+                if let Some(entry) = remote_metadata(sftp, &remote).await? {
+                    if !entry.is_regular() { return Err("远端目标不是普通文件".into()); }
+                    sftp.set_metadata(temp.as_str(), russh_sftp::protocol::FileAttributes {
+                        permissions: Some(entry.permissions.unwrap_or(0o600) & 0o777), ..Default::default()
+                    }).await.map_err(|e|e.to_string())?;
                 }
                 replace_remote(sftp, &temp, &remote).await
             } else {
@@ -1406,7 +1483,8 @@ async fn transfer_regular(
         }
         .await;
         drop(target);
-        if result.is_err() {
+        if result.is_ok() && tracked { crate::storage::checkpoint(&key, Some("")); }
+        if result.is_err() && !tracked {
             let _ = sftp.remove_file(temp.as_str()).await;
         }
         result
@@ -1441,7 +1519,41 @@ async fn transfer_regular(
             .open(remote.as_str())
             .await
             .map_err(|error| error.to_string())?;
-        copy_cancellable(&mut source, &mut target, metadata.len(), progress, cancel).await?;
+        let guard = lease(&key, metadata.len());
+        let mut offset = 0;
+        let mut previous = None;
+        if let Some(part) = guard.as_ref().and_then(|_| saved_part(&key)) {
+            let path = local_path(local_dir).join(part);
+            if let Ok(stat) = tokio::fs::symlink_metadata(&path).await {
+                if stat.is_file() && stat.len() <= metadata.len() {
+                    let mut old = tokio::fs::File::open(&path).await.map_err(|e| e.to_string())?;
+                    let matches = tokio::select! {
+                        _ = cancel.cancelled() => return Err("传输已取消".into()),
+                        ok = verified_offset(&progress.flow, &mut source, &mut old, stat.len(), metadata.len()) => ok.map_err(|e| e.to_string())?,
+                    };
+                    if matches {
+                        old.rewind().await.map_err(|e| e.to_string())?;
+                        offset = tokio::select! {
+                            _ = cancel.cancelled() => return Err("传输已取消".into()),
+                            result = async { tokio::io::copy(&mut old.take(stat.len()), &mut target).await } => result.map_err(|e|e.to_string())?,
+                        };
+                        if offset != stat.len() { return Err("断点文件已变化".into()); }
+                    } else {
+                        source.rewind().await.map_err(|e| e.to_string())?;
+                    }
+                    previous = Some(path);
+                }
+            }
+        }
+        let tracked = guard.is_some() && crate::storage::checkpoint(&key, temp.path().file_name().and_then(|s| s.to_str())).is_some();
+        if tracked {
+            if let Some(old) = previous { let _ = tokio::fs::remove_file(old).await; }
+        }
+        if let Err(error) = copy_cancellable(offset, &mut source, &mut target, metadata.len(), progress, cancel).await {
+            drop(target);
+            if tracked { let _ = temp.keep(); }
+            return Err(error);
+        }
         if cancel.is_cancelled() {
             return Err("传输已取消".into());
         }
@@ -1451,7 +1563,9 @@ async fn transfer_regular(
         } else {
             temp.persist_noclobber(&local)
         };
+        if tracked && persisted.is_ok() { crate::storage::checkpoint(&key, Some("")); }
         persisted.map(|_| ()).map_err(|error| {
+            if tracked { let _ = error.file.keep(); }
             if error.error.kind() == std::io::ErrorKind::AlreadyExists {
                 COLLISION.into()
             } else {
@@ -1515,25 +1629,71 @@ mod tests {
             .stdout(Stdio::from(OwnedFd::from(server))).spawn().unwrap();
         client.set_nonblocking(true).unwrap();
         let sftp = super::SftpSession::new(tokio::net::UnixStream::from_std(client).unwrap()).await.unwrap();
+        use sha2::Digest;
+        let db = tempfile::tempdir().unwrap();
+        crate::storage::init(db.path().to_owned());
+        for upload in [true,false] {
+            let data = vec![42u8; 1048576];
+            let name = if upload { "up" } else { "down" };
+            let l = local.path().join(name);
+            let r = remote.path().join(name);
+            let (src,dst) = if upload { (&l,&r) } else { (&r,&l) };
+            std::fs::write(src,&data).unwrap();
+            let part = ".kavro-test.part";
+            std::fs::write(dst.with_file_name(part),&data[..524288]).unwrap();
+            let key = format!("{:x}",sha2::Sha256::digest(format!("{:?}:{upload}:{l:?}:{r:?}", "fixture")));
+            crate::storage::checkpoint(&key,Some(part)).unwrap();
+            let first = std::sync::Arc::new(std::sync::OnceLock::new());
+            let seen = first.clone();
+            let events = super::Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(value) = body {
+                    seen.get_or_init(||serde_json::from_str::<serde_json::Value>(&value).unwrap()["copied"].as_u64().unwrap());
+                }
+                Ok(())
+            });
+            super::transfer(&sftp,"fixture",local.path().to_str().unwrap(),dir,name,upload,false,events,
+                super::Flow::default(),&super::CancellationToken::new()).await.unwrap();
+            assert_eq!(first.get(),Some(&524288));
+            assert!(std::fs::read(dst).unwrap()==data);
+            assert!(crate::storage::checkpoint(&key,None).is_none());
+            std::fs::remove_file(r).unwrap();
+        }
         let names: Vec<_> = (0..10000).map(|i| format!("sample-{i}")).collect();
         for name in &names[..1000] { std::fs::write(local.path().join(name), name).unwrap(); }
         let cancel = super::CancellationToken::new();
         let start = std::time::Instant::now();
-        for chunk in names[..1000].chunks(128) {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = log.clone();
+        let states = super::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(value) = body {
+                recorded.lock().unwrap().push(serde_json::from_str::<(usize,String)>(&value).unwrap());
+            }
+            Ok(())
+        });
+        let six = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
+            names[..6].to_vec(), super::Channel::new(|_| Ok(())), Some(states), super::Flow::default(), &cancel).await.unwrap();
+        assert_eq!(six, vec![None; 6]);
+        {
+            let events = log.lock().unwrap();
+            assert_eq!(events.len(),12);
+            assert!(events[..6].iter().all(|(_,s)|s=="传输中"));
+            for i in 0..6 { assert!(events.contains(&(i,"已完成".to_owned()))); }
+        }
+        for chunk in names[6..1000].chunks(128) {
             let results = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
-                chunk.to_vec(), super::Channel::new(|_| Ok(())), super::Flow::default(), &cancel).await.unwrap();
+                chunk.to_vec(), super::Channel::new(|_| Ok(())), None, super::Flow::default(), &cancel).await.unwrap();
             assert!(results.iter().all(Option::is_none), "{results:?}");
         }
         eprintln!("1000 uploads {:?}", start.elapsed());
         for name in &names[..1000] { assert_eq!(&std::fs::read_to_string(remote.path().join(name)).unwrap(), name); }
         std::fs::write(local.path().join(&names[0]), "new").unwrap();
         let collision = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
-            names[..1].to_vec(), super::Channel::new(|_| Ok(())), super::Flow::default(), &cancel).await.unwrap();
+            names[..1].to_vec(), super::Channel::new(|_| Ok(())), None, super::Flow::default(), &cancel).await.unwrap();
         assert_eq!(collision[0].as_deref(), Some(super::COLLISION));
         assert_eq!(std::fs::read_to_string(remote.path().join(&names[0])).unwrap(), names[0]);
         cancel.cancel();
         let stopped = super::upload_batch(&sftp, "fixture", local.path().to_str().unwrap(), dir,
-            names[..2].to_vec(), super::Channel::new(|_| Ok(())), super::Flow::default(), &cancel).await.unwrap();
+            names[..2].to_vec(), super::Channel::new(|_| Ok(())), None, super::Flow::default(), &cancel).await.unwrap();
         assert!(stopped.iter().all(|err| err.as_deref() == Some("传输已取消")));
         for name in &names[1000..] { std::fs::write(remote.path().join(name), name).unwrap(); }
         let items = names.into_iter().map(|name| super::DeleteItem { name, recursive: false }).collect();
