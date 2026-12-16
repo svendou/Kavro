@@ -273,7 +273,7 @@ fn startup_fallback(window: WebviewWindow) {
 }
 
 #[tauri::command]
-async fn window_bounds(window: WebviewWindow) -> Reply<Option<WindowBounds>> {
+fn window_bounds(window: WebviewWindow) -> Reply<Option<WindowBounds>> {
     if window.is_fullscreen().map_err(|error| error.to_string())?
         || window.is_maximized().map_err(|error| error.to_string())?
         || window.is_minimized().map_err(|error| error.to_string())?
@@ -320,10 +320,10 @@ fn frame_path(window:&WebviewWindow)->Option<std::path::PathBuf>{
 }
 
 #[tauri::command]
-async fn forget_frame(window: WebviewWindow) -> Reply<()> {
+fn forget_frame(window: WebviewWindow) -> Reply<()> {
     #[cfg(target_os="windows")]
     {
-        let frame=window_bounds(window.clone()).await?;
+        let frame=window_bounds(window.clone())?;
         window.state::<settings::Config>().reset_frame(window.label(),frame);
     }
     #[cfg(target_os="windows")]
@@ -449,7 +449,7 @@ async fn apply_window_preset(
         let _ = window.center();
     }
     #[cfg(target_os="windows")]
-    if let Ok(Some(frame)) = window_bounds(window.clone()).await {
+    if let Ok(Some(frame)) = window_bounds(window.clone()) {
         window.state::<settings::Config>().initial_frame(window.label(), frame);
     }
     Ok(())
@@ -1410,7 +1410,7 @@ fn main() {
                     tauri::async_runtime::spawn(async move {
                         #[cfg(target_os="windows")]
                         if let Some(view)=window.app_handle().get_webview_window(window.label()) {
-                            if let Ok(Some(bounds))=window_bounds(view.clone()).await {
+                            if let Ok(Some(bounds))=window_bounds(view.clone()) {
                                 if let Err(error)=window.state::<settings::Config>().remember_frame(window.label(),bounds,frame_path(&view)) {
                                     eprintln!("Window state: {error}");
                                 }

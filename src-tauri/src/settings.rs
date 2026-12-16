@@ -19,14 +19,14 @@ pub struct Config {
     selected_path: Mutex<Option<PathBuf>>,
     editors: Mutex<BTreeSet<String>>,
     #[cfg(any(test,target_os="windows"))]
-    frames: Mutex<BTreeMap<String, super::WindowBounds>>,
+    frames: Mutex<BTreeMap<String, Option<super::WindowBounds>>>,
 }
 
 impl Config {
     #[cfg(any(test,target_os="windows"))]
     pub fn reset_frame(&self, label:&str, frame:Option<super::WindowBounds>) {
-        let mut frames=self.frames.lock().unwrap();
-        if let Some(frame)=frame {frames.insert(label.into(),frame);} else {frames.remove(label);}
+        // None means reset while maximized. A later normal frame can still be saved.
+        self.frames.lock().unwrap().insert(label.into(), frame);
     }
 
     #[cfg(any(test,target_os="windows"))]
@@ -37,7 +37,7 @@ impl Config {
     #[cfg(any(test,target_os="windows"))]
     pub fn remember_frame(&self, label:&str, bounds:super::WindowBounds, backup:Option<PathBuf>) -> Reply<()> {
         let initial = self.frames.lock().unwrap().remove(label);
-        if initial.is_none() || initial == Some(bounds) { return Ok(()); }
+        if initial.is_none() || initial == Some(Some(bounds)) { return Ok(()); }
         let selected = self.selected_path.lock().unwrap();
         let Some(path)=selected.as_ref() else {return Ok(())};
         let Some(mut values)=read(path)? else {return Ok(())};
@@ -324,6 +324,11 @@ fn remember_only_changed_window() {
         let stored=read(&path).unwrap().unwrap();
         assert_eq!(stored.contains_key("kavro-window-bounds"),expected);
         if expected { assert_eq!(stored["kavro-window-bounds"]["position"]["x"],41); }
+        if enabled {
+            config.reset_frame("main",None);
+            config.remember_frame("main",moved,None).unwrap();
+            assert_eq!(read(&path).unwrap().unwrap()["kavro-window-bounds"]["position"]["x"],41);
+        }
     }
 }
 
