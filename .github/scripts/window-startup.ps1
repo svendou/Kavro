@@ -42,12 +42,18 @@ foreach ($pass in 1,2) {
                 Start-Sleep -Milliseconds 100
             }
         } finally { $graphics.Dispose(); $bitmap.Dispose() }
+        $settled = Get-KavroFrame $handle
+        $settingsPath = Join-Path (Split-Path $Installed) "config/user-$env:USERNAME/config.json"
+        $config = if (Test-Path -LiteralPath $settingsPath) { Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json }
+        $mode = $config.'kavro-preferences'.windowMode
+        $bounds = $config.'kavro-window-bounds' | ConvertTo-Json -Compress
+        Write-Output "::notice::Pass $pass, initial $($frame.X),$($frame.Y) settled $($settled.X),$($settled.Y) mode $mode saved $bounds"
         if ($pass -eq 1) {
             if (![WindowProbe]::MoveWindow($handle,41,48,880,600,$true)) { throw "Move failed" }
             Start-Sleep -Seconds 2
             $saved = Get-KavroFrame $handle
         } elseif ([Math]::Abs($frame.X-$saved.X) -gt 2 -or [Math]::Abs($frame.Y-$saved.Y) -gt 2) {
-            throw "Position changed from $($saved.X),$($saved.Y) to $($frame.X),$($frame.Y)"
+            throw "Position changed from $($saved.X),$($saved.Y) to $($frame.X),$($frame.Y) settled $($settled.X),$($settled.Y) mode $mode saved $bounds"
         }
     } finally {
         if (!$process.HasExited) {
