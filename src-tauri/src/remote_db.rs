@@ -85,6 +85,20 @@ macro_rules! read_page {
     }};
 }
 
+fn mysql_options(p: &Profile) -> sqlx::mysql::MySqlConnectOptions {
+    let options = sqlx::mysql::MySqlConnectOptions::new()
+        .host(&p.host)
+        .port(p.port)
+        .username(&p.user)
+        .password(&p.password)
+        .ssl_mode(sqlx::mysql::MySqlSslMode::VerifyIdentity);
+    if p.database.is_empty() {
+        options
+    } else {
+        options.database(&p.database)
+    }
+}
+
 async fn read(p: Profile, sql: String) -> Result<Page, String> {
     match p.engine.as_str() {
         "PostgreSQL" => read_page!(
@@ -97,16 +111,7 @@ async fn read(p: Profile, sql: String) -> Result<Page, String> {
                 .ssl_mode(sqlx::postgres::PgSslMode::VerifyFull),
             sql, pg_cell
         ),
-        "MySQL" | "MariaDB" => read_page!(
-            sqlx::mysql::MySqlConnectOptions::new()
-                .host(&p.host)
-                .port(p.port)
-                .username(&p.user)
-                .password(&p.password)
-                .database(&p.database)
-                .ssl_mode(sqlx::mysql::MySqlSslMode::VerifyIdentity),
-            sql, mysql_cell
-        ),
+        "MySQL" | "MariaDB" => read_page!(mysql_options(&p), sql, mysql_cell),
         _ => Err("未知数据库类型".into()),
     }
 }
@@ -125,6 +130,16 @@ pub async fn remote_read(profile: Profile, sql: String, offset: u32) -> Result<P
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mysql_without_default_database() {
+        let mut profile = Profile {
+            engine: "MySQL".into(), host: "localhost".into(), port: 4000,
+            user: "reader".into(), password: String::new(), database: String::new(),
+        };
+        assert_eq!(mysql_options(&profile).get_database(), None);
+        profile.database = "reports".into();
+        assert_eq!(mysql_options(&profile).get_database(), Some("reports"));
+    }
     #[test]
     fn single_page() {
         assert!(select("DELETE FROM t", 0).is_err());

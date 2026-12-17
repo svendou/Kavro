@@ -5,12 +5,21 @@ import {DatabaseConnect, caption, initial, remote, type Profile, type Credential
 import { request } from "./data";
 import "./styles/database.css";
 
-type DatabaseInfo = { path: string; objects: {name: string; kind: string}[] };
+type DatabaseInfo = { path: string; objects: {name: string; kind: string}[]; databases?: string[] };
 type QueryResult = RemotePage & { affected?: number };
 type Preview = { sql: string; label: string; objectName?: string; offset: number; write?: boolean };
 const savedKey = "kavro-db-profiles";
 async function discover(p:Credentials):Promise<DatabaseInfo>{
   if(p.engine==="SQLite") return inspect(p.path);
+  if(!p.database && (p.engine==="MySQL" || p.engine==="MariaDB")){
+    const databases:string[]=[];
+    for(;;){
+      const page=await remote(p,"SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",databases.length);
+      for(const [name] of page.rows) if(name) databases.push(name);
+      if(!page.hasMore || !page.rows.length) break;
+    }
+    return {path:caption(p),objects:[],databases};
+  }
   const scope=p.engine==="PostgreSQL"?"current_schema()":"DATABASE()";
   const sql="SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = "+scope+" ORDER BY table_name";
   const objects:DatabaseInfo["objects"]=[];
@@ -29,6 +38,7 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
   });
   const [editing,setEditing]=useState<Profile|undefined>(initial);
   const [active,setActive]=useState<Credentials>();
+  const [server,setServer]=useState<Credentials>();
   const local=active?.engine==="SQLite";
   const [info, setInfo] = useState<DatabaseInfo>();
   const [filter, setFilter] = useState("");
@@ -37,21 +47,29 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const confirm = useRef<HTMLDialogElement>(null);
+  const databases = info?.databases?.filter(name=>name.toLowerCase().includes(filter.trim().toLowerCase()));
   const objects = info?.objects.filter(o => o.name.toLowerCase().includes(filter.trim().toLowerCase()));
   const ready = !busy && info && active && !editing;
   const canRun = ready && !!sql.trim();
 
-  async function connect(profile:Credentials,test:boolean) {
+  async function connect(profile:Credentials,test:boolean,save=true) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
+      if(test && profile.engine!=="SQLite"){
+        await remote(profile,"SELECT 1");
+        return;
+      }
       const next=await discover(profile);
       if(test)return;
-      const {password,...safe}=profile;
-      const saved=[safe,...profiles.filter(p=>p!==editing && JSON.stringify(p)!==JSON.stringify(safe))];
-      localStorage.setItem(savedKey,JSON.stringify(saved));
-      setProfiles(saved);
+      if(save){
+        const {password,...safe}=profile;
+        const saved=[safe,...profiles.filter(p=>p!==editing && JSON.stringify(p)!==JSON.stringify(safe))];
+        localStorage.setItem(savedKey,JSON.stringify(saved));
+        setProfiles(saved);
+      }
+      setServer(next.databases ? profile : undefined);
       setActive(profile);
       setEditing(undefined);
       setResult(undefined);
@@ -60,6 +78,21 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function selectDatabase(database:string){
+    if(!server || busy || editing) return;
+    setBusy(true);
+    setError("");
+    try {
+      const target={...server,database};
+      const next=database ? await discover(target) : await discover(server);
+      setActive(target);
+      setInfo(database ? {...next,databases:info?.databases} : next);
+      setFilter("");
+      setResult(undefined);
+    } catch(e){setError(String(e));}
+    finally{setBusy(false);}
   }
 
   async function run({sql, label, objectName, offset, write = false}: Preview) {
@@ -90,7 +123,7 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
   return <section className="db-workspace" aria-label="数据库工作区" aria-busy={busy}>
     {sidebar && createPortal(<aside>
       <header><Database size={16}/><strong>数据库</strong>
-        <button className="icon" title="刷新对象" aria-label="刷新对象" disabled={!ready} onClick={() => active && void connect(active,false).catch(e=>setError(String(e)))}><RefreshCw size={15}/></button>
+        <button className="icon" title="刷新对象" aria-label="刷新对象" disabled={!ready} onClick={() => server ? void selectDatabase(active!.database) : active && void connect(active,false,false).catch(e=>setError(String(e)))}><RefreshCw size={15}/></button>
       </header>
       <button className="pill" disabled={busy} onClick={()=>setEditing(initial)}><Plus size={15}/>新建连接</button>
       <div className="db-profiles">
@@ -98,10 +131,13 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
           <Database size={14}/><span>{caption(p)}</span><small>{p.engine}</small>
         </button>)}
       </div>
-      {info && <label><Search size={14}/><input type="search" placeholder="搜索表和视图" aria-label="搜索表和视图" value={filter} onChange={e => setFilter(e.target.value)}/></label>}
+      {server && active?.database && <button className="pill" disabled={!ready} onClick={()=>void selectDatabase("")}><ChevronLeft size={14}/>切换数据库</button>}
+      {info && <label><Search size={14}/><input type="search" placeholder={server && !active?.database?"搜索数据库":"搜索表和视图"} aria-label="搜索对象" value={filter} onChange={e => setFilter(e.target.value)}/></label>}
       <div className="db-tree">
         {info && objects && <details key={filter} open>
-          <summary title={info.path}>{active && caption(active)}</summary>
+          <summary title={info.path}>{server && active?.database || active && caption(active)}</summary>
+          {!active?.database && databases?.map(name=>
+            <div key={name}><button disabled={!ready} title={name} onClick={()=>void selectDatabase(name)}><Database size={14}/><span>{name}</span><ChevronRight size={14}/></button></div>)}
           {["table", "view"].map(kind => {
             const group = objects.filter(item => item.kind === kind);
             return group.length ? <details key={kind} open>
@@ -119,13 +155,15 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
             </details> : null;
           })}
         </details>}
-        {!objects?.length && <p>{info ? filter ? "无匹配对象" : "暂无表或视图" : "未连接"}</p>}
+        {server && !active?.database
+          ? !databases?.length && <p>{filter ? "无匹配数据库" : "没有可见数据库"}</p>
+          : !objects?.length && <p>{info ? filter ? "无匹配对象" : "暂无表或视图" : "未连接"}</p>}
       </div>
     </aside>,sidebar)}
     {editing ? <DatabaseConnect key={profiles.indexOf(editing)} profile={editing} connect={connect} busy={busy} cancel={active?()=>setEditing(undefined):undefined}/> : <div className="db-panel">
       <header>
-        <strong title={info?.path}>{active && caption(active)}</strong>
-        <button className="icon" title="断开连接" aria-label="断开连接" disabled={busy} onClick={()=>{setActive(undefined);setInfo(undefined);setResult(undefined);setEditing(initial);}}><Unplug size={15}/></button>
+        <strong title={info?.path}>{active && caption(server ?? active)}{server && active?.database && " / " + active.database}</strong>
+        <button className="icon" title="断开连接" aria-label="断开连接" disabled={busy} onClick={()=>{setServer(undefined);setActive(undefined);setInfo(undefined);setResult(undefined);setEditing(initial);}}><Unplug size={15}/></button>
         {local && <button className="pill" disabled={!canRun} onClick={() => confirm.current?.showModal()}><Pencil size={13}/>写入…</button>}
         <button className="pill primary" disabled={!canRun} onClick={() => execute()} title="执行只读查询"><Play size={14}/>查询</button>
       </header>
