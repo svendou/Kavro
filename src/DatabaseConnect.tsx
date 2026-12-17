@@ -13,16 +13,23 @@ export type RemotePage = {
   hasMore: boolean;
   pageSize: number;
 };
-export const remote = (profile:Credentials, sql:string, offset=0) => request<RemotePage>("remote_read",{profile,sql,offset});
+export const remote = (profile:Credentials, sql:string, offset=0, mode:"query"|"catalog"="query") =>
+  request<RemotePage>("remote_read",{profile,sql,offset,catalog:mode==="catalog"});
 
 export function DatabaseConnect({profile,busy,connect,cancel}:{
-  profile:Profile; busy:boolean; connect:(p:Credentials,test:boolean)=>Promise<void>; cancel?:()=>void;
+  profile:Profile; busy:boolean; connect:(p:Credentials,action:"test"|"save")=>Promise<void>; cancel?:()=>void;
 }) {
   const [form,setForm]=useState({...profile,password:""});
   const [message,setMessage]=useState("");
   const [failed,setFailed]=useState(false);
   const [testing,setTesting]=useState(false);
   const local=form.engine==="SQLite";
+  const showDatabaseField=form.engine==="PostgreSQL" || (!!profile.database && profile.engine===form.engine);
+  const [drafts,setDrafts]=useState<Record<string,Pick<Profile,"database"|"port">>>({});
+  function switchEngine(engine:string){
+    setDrafts({...drafts,[form.engine]:{database:form.database,port:form.port}});
+    change({engine,password:"",...drafts[engine] ?? {port:engine==="PostgreSQL"?5432:3306,database:""}});
+  }
   function change(values:Partial<Credentials>){
     setMessage("");
     setForm({...form,...values});
@@ -31,7 +38,7 @@ export function DatabaseConnect({profile,busy,connect,cancel}:{
     setTesting(test);
     setMessage("");
     try {
-      await connect(form,test);
+      await connect(form,test?"test":"save");
       if(test){setFailed(false);setMessage("连接成功");}
     } catch(e){setFailed(true);setMessage(String(e));}
   }
@@ -56,7 +63,7 @@ export function DatabaseConnect({profile,busy,connect,cancel}:{
         {["MySQL","PostgreSQL","MariaDB","SQLite"].map(engine=>
           <label key={engine}>
             <input type="radio" name="engine" value={engine} checked={form.engine===engine}
-              onChange={()=>change({engine,port:engine==="PostgreSQL"?5432:3306,password:"",database:""})}/>
+              onChange={()=>switchEngine(engine)}/>
             {engine}
           </label>)}
       </div>
@@ -65,8 +72,8 @@ export function DatabaseConnect({profile,busy,connect,cancel}:{
         <button type="button" className="pill" onClick={()=>void browse()}><FolderOpen size={15}/>浏览</button></div> : <>
         <div className="db-pair"><label>主机<input required placeholder="db.example.com" value={form.host} onChange={e=>change({host:e.target.value.trim(),password:""})}/></label>
         <label>端口<input required type="number" min={1} max={65535} value={form.port||""} onChange={e=>change({port:Number(e.target.value),password:""})}/></label></div>
-        <div className={form.engine==="PostgreSQL" || profile.database && profile.engine===form.engine ? "db-pair db-account" : ""}>
-          {(form.engine==="PostgreSQL" || profile.database && profile.engine===form.engine) &&
+        <div className={showDatabaseField ? "db-pair db-account" : ""}>
+          {showDatabaseField &&
             <label>{form.engine==="PostgreSQL"?"数据库":"默认库（可选）"}<input required={form.engine==="PostgreSQL"} value={form.database} onChange={e=>change({database:e.target.value})}/></label>}
           <label>用户名<input required autoComplete="username" value={form.user} onChange={e=>change({user:e.target.value})}/></label>
         </div>

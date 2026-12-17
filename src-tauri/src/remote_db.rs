@@ -21,7 +21,7 @@ pub struct Page {
     elapsed_ms: u128,
 }
 
-fn select(sql: &str, offset: u32) -> Result<String, String> {
+fn select(sql: &str, offset: u32, catalog: bool) -> Result<String, String> {
     let sql = sql.trim().strip_suffix(';').unwrap_or(sql.trim()).trim();
     if sql.contains([';', '\0'])
         || !sql
@@ -31,8 +31,9 @@ fn select(sql: &str, offset: u32) -> Result<String, String> {
     {
         return Err("远程查询仅支持单条 SELECT".into());
     }
+    let order = if catalog { " ORDER BY 1" } else { "" };
     Ok(format!(
-        "SELECT * FROM (\n{sql}\n) AS kavro_page LIMIT 101 OFFSET {offset}"
+        "SELECT * FROM (\n{sql}\n) AS kavro_page{order} LIMIT 101 OFFSET {offset}"
     ))
 }
 
@@ -116,11 +117,11 @@ async fn read(p: Profile, sql: String) -> Result<Page, String> {
     }
 }
 #[tauri::command]
-pub async fn remote_read(profile: Profile, sql: String, offset: u32) -> Result<Page, String> {
+pub async fn remote_read(profile: Profile, sql: String, offset: u32, catalog: Option<bool>) -> Result<Page, String> {
     let started = std::time::Instant::now();
     let mut page = tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        read(profile, select(&sql, offset)?),
+        read(profile, select(&sql, offset, catalog.unwrap_or(false))?),
     )
     .await
     .map_err(|_| "连接或查询超时")??;
@@ -142,8 +143,10 @@ mod tests {
     }
     #[test]
     fn single_page() {
-        assert!(select("DELETE FROM t", 0).is_err());
-        assert!(select("SELECT 1; DROP TABLE t", 0).is_err());
-        assert!(select("select 1;", 100).unwrap().ends_with("OFFSET 100"));
+        assert!(select("DELETE FROM t", 0, false).is_err());
+        assert!(select("SELECT 1; DROP TABLE t", 0, false).is_err());
+        assert!(select("select 1;", 100, false).unwrap().ends_with("kavro_page LIMIT 101 OFFSET 100"));
+        assert!(select("select schema_name from information_schema.schemata", 100, true)
+            .unwrap().ends_with("kavro_page ORDER BY 1 LIMIT 101 OFFSET 100"));
     }
 }

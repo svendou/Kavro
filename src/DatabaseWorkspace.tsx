@@ -9,24 +9,27 @@ type DatabaseInfo = { path: string; objects: {name: string; kind: string}[]; dat
 type QueryResult = RemotePage & { affected?: number };
 type Preview = { sql: string; label: string; objectName?: string; offset: number; write?: boolean };
 const savedKey = "kavro-db-profiles";
+async function catalogRows(profile:Credentials,sql:string){
+  const rows:RemotePage["rows"]=[];
+  for(;;){
+    const page=await remote(profile,sql,rows.length,"catalog");
+    rows.push(...page.rows);
+    if(!page.hasMore || !page.rows.length) return rows;
+  }
+}
+
 async function discover(p:Credentials):Promise<DatabaseInfo>{
   if(p.engine==="SQLite") return inspect(p.path);
   if(!p.database && (p.engine==="MySQL" || p.engine==="MariaDB")){
-    const databases:string[]=[];
-    for(;;){
-      const page=await remote(p,"SELECT schema_name FROM information_schema.schemata ORDER BY schema_name",databases.length);
-      for(const [name] of page.rows) if(name) databases.push(name);
-      if(!page.hasMore || !page.rows.length) break;
-    }
+    const rows=await catalogRows(p,"SELECT schema_name FROM information_schema.schemata");
+    const databases=rows.flatMap(([name])=>name ? [name] : []);
     return {path:caption(p),objects:[],databases};
   }
   const scope=p.engine==="PostgreSQL"?"current_schema()":"DATABASE()";
-  const sql="SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = "+scope+" ORDER BY table_name";
+  const sql="SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = "+scope;
   const objects:DatabaseInfo["objects"]=[];
-  for(;;){
-    const page=await remote(p,sql,objects.length);
-    for(const [name,type] of page.rows) if(name!==null) objects.push({name,kind:type==="VIEW"?"view":"table"});
-    if(!page.hasMore) break;
+  for(const [name,type] of await catalogRows(p,sql)){
+    if(name!==null) objects.push({name,kind:type==="VIEW"?"view":"table"});
   }
   return {path:caption(p),objects};
 }
@@ -52,18 +55,18 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
   const ready = !busy && info && active && !editing;
   const canRun = ready && !!sql.trim();
 
-  async function connect(profile:Credentials,test:boolean,save=true) {
+  async function connect(profile:Credentials,action:"test"|"save"|"refresh") {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      if(test && profile.engine!=="SQLite"){
+      if(action==="test" && profile.engine!=="SQLite"){
         await remote(profile,"SELECT 1");
         return;
       }
       const next=await discover(profile);
-      if(test)return;
-      if(save){
+      if(action==="test")return;
+      if(action==="save"){
         const {password,...safe}=profile;
         const saved=[safe,...profiles.filter(p=>p!==editing && JSON.stringify(p)!==JSON.stringify(safe))];
         localStorage.setItem(savedKey,JSON.stringify(saved));
@@ -123,7 +126,7 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
   return <section className="db-workspace" aria-label="数据库工作区" aria-busy={busy}>
     {sidebar && createPortal(<aside>
       <header><Database size={16}/><strong>数据库</strong>
-        <button className="icon" title="刷新对象" aria-label="刷新对象" disabled={!ready} onClick={() => server ? void selectDatabase(active!.database) : active && void connect(active,false,false).catch(e=>setError(String(e)))}><RefreshCw size={15}/></button>
+        <button className="icon" title="刷新对象" aria-label="刷新对象" disabled={!ready} onClick={() => server ? void selectDatabase(active!.database) : active && void connect(active,"refresh").catch(e=>setError(String(e)))}><RefreshCw size={15}/></button>
       </header>
       <button className="pill" disabled={busy} onClick={()=>setEditing(initial)}><Plus size={15}/>新建连接</button>
       <div className="db-profiles">
