@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod credentials;
+mod database;
 mod docker;
 mod files;
 mod github;
@@ -271,6 +272,12 @@ fn startup_fallback(window: WebviewWindow) {
         if matches!(window.is_visible(), Ok(false)) { let _ = window.show(); }
     });
 }
+
+#[tauri::command]
+fn database_inspect(request: database::DatabaseOpen) -> Reply<database::DatabaseInfo> { database::inspect(request) }
+
+#[tauri::command]
+fn database_query(request: database::DatabaseOpen, sql: String, limit: usize) -> Reply<database::QueryResult> { database::query(request, sql, limit) }
 
 #[tauri::command]
 fn window_bounds(window: WebviewWindow) -> Reply<Option<WindowBounds>> {
@@ -1461,6 +1468,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            database_inspect,
+            database_query,
             open_host_window,
             apply_window_preset,
             forget_frame,

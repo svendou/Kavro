@@ -3,9 +3,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { Activity, CheckCircle2, Copy, FolderPlus, ChevronDown, ChevronRight, ChevronUp, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
+import { Activity, CheckCircle2, Copy, Database, FolderPlus, ChevronDown, ChevronRight, ChevronUp, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
+import { DatabaseWorkspace } from "./DatabaseWorkspace";
 import type { DockMode } from "./FileDock";
 
 import { ClearDisplayIcon, ScriptIcon, TextEditorIcon } from "./ToolbarIcons";
@@ -450,7 +451,7 @@ function App() {
   const [tabContext, setTabContext] = useState<{ id: string; x: number; y: number }>();
   const [renameTab, setRenameTab] = useState<WorkspaceTab>();
   const [active, setActive] = useState(() => tabs[0]?.id ?? "");
-  const [page, setPage] = useState<"assets" | "terminal" | "docker">(() => tabs.length ? "terminal" : "assets");
+  const [page, setPage] = useState<"assets" | "terminal" | "docker" | "database">(() => tabs.length ? "terminal" : "assets");
   const assetSearch = useRef<HTMLInputElement>(null);
   const assetLatency = useAssetLatency();
   const [remoteDock, setRemoteDock] = useState<DockMode>("collapsed");
@@ -1110,7 +1111,7 @@ function App() {
     setPage("assets");
     if (dock === "full") setDock("collapsed");
   }
-  function navigate(destination: "terminal" | "docker") {
+  function navigate(destination: "terminal" | "docker" | "database") {
     setLeftPane("assets");
     setPage(destination);
     setDock((current) => current === "full" ? "split" : current);
@@ -1475,6 +1476,8 @@ function App() {
           onClick={() => navigate("terminal")}><SquareTerminal size={18} /></IconButton>
         <IconButton label="Docker" caption="Docker" active={activeView === "docker"}
           onClick={() => navigate("docker")}><DockerIcon size={19} /></IconButton>
+        <IconButton label="数据库工作区" caption="数据库" active={activeView === "database"}
+          onClick={() => navigate("database")}><Database size={18} /></IconButton>
       </nav>
       {sessionTabs}
       <div className="title-drag" data-tauri-drag-region />
@@ -1593,6 +1596,7 @@ function App() {
                 </div>;
                 })}
               </div>
+              {page === "database" && <DatabaseWorkspace />}
               {page === "docker" && <Suspense fallback={<span role="status">正在加载容器…</span>}><Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
                 tools={dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id} variant="connected-host"
