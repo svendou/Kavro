@@ -2,6 +2,7 @@
 
 mod credentials;
 mod database;
+mod remote_db;
 mod docker;
 mod files;
 mod github;
@@ -1473,6 +1474,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             database_inspect,
+            remote_db::remote_read,
             database_query,
             open_host_window,
             apply_window_preset,

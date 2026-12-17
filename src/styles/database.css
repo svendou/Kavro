@@ -1,12 +1,12 @@
 .db-workspace {
-  position: absolute; inset: 0; display: grid; grid-template-columns: clamp(156px, 26%, 270px) minmax(0,1fr);
+  position: absolute; inset: 0; display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr);
   background: var(--panel); color: var(--text); font-size: 13px; container-type: inline-size;
 }
-.db-workspace :is(aside,.db-panel) { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.db-workspace aside { padding: 0 10px; gap: 9px; border-right: 1px solid var(--edge); background: var(--surface-sidebar); }
-.db-workspace :is(header,label,form,footer,.db-tree div,.db-tree button) { display: flex; gap: 7px; align-items: center; }
-.db-workspace header { min-height: 43px; flex-wrap: wrap; }
-.db-workspace :is(strong,.db-tree span) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-sidebar aside,.db-panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.db-sidebar aside { height:100%; padding: 0 10px; gap: 9px; background: var(--surface-sidebar); font-size:13px; }
+:is(.db-sidebar,.db-workspace) :is(header,label,footer,.db-tree div,.db-tree button,.db-profiles button) { display: flex; gap: 7px; align-items: center; }
+:is(.db-sidebar,.db-workspace) header { min-height: 43px; flex-wrap: wrap; }
+:is(.db-sidebar,.db-workspace) :is(strong,.db-tree span,.db-profiles span) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .db-workspace input { min-width: 0; flex: 1; padding: 6px; }
 .db-tree,.db-grid { flex: 1; overflow: auto; }
 .db-tree summary { padding: 6px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -29,9 +29,25 @@
 .db-workspace pre { white-space: pre-wrap; overflow: auto; max-height: 38vh; user-select: text; }
 .db-workspace footer { justify-content: flex-end; }
 .db-workspace p[role=alert],.db-workspace footer button:last-child { color: var(--danger); }
-@container (max-width: 510px) {
-  .db-workspace > aside:first-child { grid-column: 1/-1; grid-row: 1; max-height: 36%; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: auto auto 1fr; overflow: auto; padding: 6px; }
-  .db-workspace aside header { min-height: 28px; }
-  .db-tree { grid-column: 1/-1; }
-  .db-panel { grid-column: 1/-1; grid-row: 1; margin-top: 0; align-self: end; height: 64%; }
+.db-sidebar input { width:100%; min-width:0; padding:7px; }
+.db-profiles { max-height:32%; overflow:auto; }
+.db-profiles button { width:100%; padding:8px 5px; text-align:left; }
+.db-profiles button:hover { background:var(--accent-soft); }
+.db-profiles small,.db-sidebar p,.db-connect span { color:var(--muted); font-size:12px; }
+.db-connect { overflow:auto; padding:clamp(12px,5cqw,48px); }
+.db-connect fieldset { display:grid; gap:15px; margin:auto; width:min(100%,480px); min-width:0; border:0; padding:0; }
+.db-connect legend,.db-connect span { display:flex; align-items:center; gap:8px; }
+.db-connect legend { font-size:16px; font-weight:600; padding:0 0 22px; }
+.db-workspace .db-connect label { display:grid; min-width:0; }
+.db-connect :is(input,select) { width:100%; min-width:0; height:34px; color:var(--text); border:1px solid var(--edge); background:var(--surface-subtle); border-radius:6px; padding:6px 9px; }
+.db-connect option { background:var(--panel); }
+.db-pair { display:grid; grid-template-columns:minmax(0,1fr) 95px; gap:12px; align-items:end; }
+.db-connect footer { flex-wrap:wrap; padding-top:15px; border-top:1px solid var(--edge); }
+.db-connect footer button:first-child { margin-right:auto; }
+.db-connect output { overflow-wrap:anywhere; user-select:text; color:var(--accent); }
+.db-connect output[role=alert] { color:var(--danger); }
+@container (max-width:330px) { .db-pair { grid-template-columns: minmax(0,1fr); } }
+@media (max-width:790px) {
+  .desk.with-assets:has(> .db-sidebar) { grid-template-columns: min(180px,40%) 6px minmax(0,1fr); }
+  .db-sidebar .db-profiles small { display:none; }
 }

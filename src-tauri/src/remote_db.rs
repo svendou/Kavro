@@ -1,0 +1,134 @@
+use futures_util::TryStreamExt;
+use serde::{Deserialize, Serialize};
+use sqlx::{Column, ConnectOptions, Executor, Row};
+
+#[derive(Deserialize)]
+pub struct Profile {
+    engine: String,
+    host: String,
+    port: u16,
+    user: String,
+    password: String,
+    database: String,
+}
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    columns: Vec<String>,
+    rows: Vec<Vec<Option<String>>>,
+    has_more: bool,
+    page_size: usize,
+    elapsed_ms: u128,
+}
+
+fn select(sql: &str, offset: u32) -> Result<String, String> {
+    let sql = sql.trim().strip_suffix(';').unwrap_or(sql.trim()).trim();
+    if sql.contains([';', '\0'])
+        || !sql
+            .split_whitespace()
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("select"))
+    {
+        return Err("远程查询仅支持单条 SELECT".into());
+    }
+    Ok(format!(
+        "SELECT * FROM (\n{sql}\n) AS kavro_page LIMIT 101 OFFSET {offset}"
+    ))
+}
+
+// Raw SQL uses the text protocol. PostgreSQL's byte slice decoder expects binary bytea.
+fn pg_cell(row: &sqlx::postgres::PgRow, i: usize) -> sqlx::Result<Option<&[u8]>> {
+    Ok(row.try_get_unchecked::<Option<&str>, _>(i)?.map(str::as_bytes))
+}
+
+fn mysql_cell(row: &sqlx::mysql::MySqlRow, i: usize) -> sqlx::Result<Option<&[u8]>> {
+    row.try_get_unchecked(i)
+}
+
+macro_rules! read_page {
+    ($opts:expr,$sql:expr,$cell:ident) => {{
+        let mut db = $opts.connect().await.map_err(|e| e.to_string())?;
+        db.execute("START TRANSACTION READ ONLY")
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut stream = db.fetch($sql.as_str());
+        let mut page = Page {
+            page_size: 100,
+            ..Default::default()
+        };
+        let mut bytes = 0;
+        while let Some(row) = stream.try_next().await.map_err(|e| e.to_string())? {
+            if page.rows.len() == 100 {
+                page.has_more = true;
+                break;
+            }
+            if page.columns.is_empty() {
+                page.columns = row.columns().iter().map(|c| c.name().to_owned()).collect();
+            }
+            let mut cells = Vec::new();
+            for i in 0..row.len() {
+                let value = $cell(&row, i).map_err(|e| e.to_string())?;
+                cells.push(match value {
+                    None => None,
+                    Some(v) => {
+                        bytes += v.len() + 16;
+                        if bytes > 8388608 {
+                            return Err("结果超过 8 MB，请减少列或行数".into());
+                        }
+                        Some(String::from_utf8_lossy(v).into_owned())
+                    }
+                });
+            }
+            page.rows.push(cells)
+        }
+        Ok(page)
+    }};
+}
+
+async fn read(p: Profile, sql: String) -> Result<Page, String> {
+    match p.engine.as_str() {
+        "PostgreSQL" => read_page!(
+            sqlx::postgres::PgConnectOptions::new_without_pgpass()
+                .host(&p.host)
+                .port(p.port)
+                .username(&p.user)
+                .password(&p.password)
+                .database(&p.database)
+                .ssl_mode(sqlx::postgres::PgSslMode::VerifyFull),
+            sql, pg_cell
+        ),
+        "MySQL" | "MariaDB" => read_page!(
+            sqlx::mysql::MySqlConnectOptions::new()
+                .host(&p.host)
+                .port(p.port)
+                .username(&p.user)
+                .password(&p.password)
+                .database(&p.database)
+                .ssl_mode(sqlx::mysql::MySqlSslMode::VerifyIdentity),
+            sql, mysql_cell
+        ),
+        _ => Err("未知数据库类型".into()),
+    }
+}
+#[tauri::command]
+pub async fn remote_read(profile: Profile, sql: String, offset: u32) -> Result<Page, String> {
+    let started = std::time::Instant::now();
+    let mut page = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        read(profile, select(&sql, offset)?),
+    )
+    .await
+    .map_err(|_| "连接或查询超时")??;
+    page.elapsed_ms = started.elapsed().as_millis();
+    Ok(page)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn single_page() {
+        assert!(select("DELETE FROM t", 0).is_err());
+        assert!(select("SELECT 1; DROP TABLE t", 0).is_err());
+        assert!(select("select 1;", 100).unwrap().ends_with("OFFSET 100"));
+    }
+}

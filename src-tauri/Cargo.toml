@@ -1,12 +1,13 @@
 [package]
 name = "kavro"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2" }
 
 [dependencies]
+sqlx = { version = "0.8.6", default-features = false, features = ["mysql", "postgres", "runtime-tokio", "tls-rustls-ring-webpki"] }
 arboard = { version = "3.7", default-features = false }
 chrono = "0.4"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

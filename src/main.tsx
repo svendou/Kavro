@@ -495,6 +495,7 @@ function App() {
   }, [layout]);
   const hasAssets = hosts.length > 0 || folders.length > 0;
   const [showLeftPane, setShowLeftPane] = useState(hasAssets);
+  const [databaseSidebar, setDatabaseSidebar] = useState<HTMLDivElement | null>(null);
   const [expandedAssetFolders, setExpandedAssetFolders] = useState<Record<string, boolean>>({});
   const [expandedCommandFolders, setExpandedCommandFolders] = useState<Record<string, boolean>>({});
   useEffect(() => { if (hasAssets) setShowLeftPane(true); }, [hasAssets]);
@@ -1112,6 +1113,7 @@ function App() {
     if (dock === "full") setDock("collapsed");
   }
   function navigate(destination: "terminal" | "docker" | "database") {
+    if (destination === "database") setShowLeftPane(true);
     setLeftPane("assets");
     setPage(destination);
     setDock((current) => current === "full" ? "split" : current);
@@ -1518,7 +1520,8 @@ function App() {
           insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark}
           folderExpansion={{ expanded: expandedCommandFolders, setExpanded: setExpandedCommandFolders }}
           create={createCommandItem} onCreateHandled={clearCommandRequest} /></Suspense>}
-        {showLeftPane && workspaceView !== "commands" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : fileTab?.host?.id} connectedCounts={connectedCounts} transferring={transferring}
+        {showLeftPane && workspaceView !== "commands" && page === "database" && <div className="island db-sidebar" ref={setDatabaseSidebar}/>}
+        {showLeftPane && workspaceView !== "commands" && page !== "database" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : fileTab?.host?.id} connectedCounts={connectedCounts} transferring={transferring}
           expandedFolders={expandedAssetFolders} setExpandedFolders={setExpandedAssetFolders} onPick={pickHost}
           onCopyHost={(host) => void writeText(host.hostname).then(() => notify("已复制地址 " + host.hostname)).catch((error) => notify(message(error)))}
           actions={hostActions}
@@ -1596,7 +1599,7 @@ function App() {
                 </div>;
                 })}
               </div>
-              <div hidden={page !== "database"}><DatabaseWorkspace /></div>
+              <div hidden={page !== "database"}><DatabaseWorkspace sidebar={databaseSidebar} /></div>
               {page === "docker" && <Suspense fallback={<span role="status">正在加载容器…</span>}><Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
                 tools={dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id} variant="connected-host"
