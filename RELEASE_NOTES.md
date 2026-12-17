@@ -1,4 +1,7 @@
-## Kavro v0.7.3
+## Kavro v0.7.4
 
-- 远程数据库默认使用 TLS 并验证服务器证书。对于不支持 TLS 的服务器，可在可信网络中为单个连接手动关闭加密。更换主机、端口或数据库类型会恢复 TLS。
-- 单击眼睛显示或隐藏密码，窗口失焦或提交时自动隐藏。可直接复制密码到系统剪贴板。
+- 修正 TiDB 1235 只读事务兼容问题。TiDB 不支持该事务时仅限制单条 SELECT，请使用只读账号。
+- 左侧加号或右键选择数据库类型，再打开连接设置。主机默认 localhost，端口按类型填写。
+- MongoDB、Redis、SQL Server、Oracle、ClickHouse、Elasticsearch 和 OpenSearch 提供有限只读预览。Oracle 需另装 Instant Client。云服务按兼容协议提供预设。
+- 按驱动提供超时、默认库、SSL、已连接 SSH 资产与 HTTP 代理设置。TCP 转发需显式关闭数据库 TLS，仅限可信网络。ClickHouse、Elasticsearch 与 OpenSearch 使用原生 HTTP 代理，可保留 HTTPS。
+- GitHub 同步包含数据库连接配置和 SQLite 文件路径，不包含数据库密码、文件内容和会话 ID。

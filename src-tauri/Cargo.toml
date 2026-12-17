@@ -1,12 +1,16 @@
 [package]
 name = "kavro"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2" }
 
 [dependencies]
+oracle = "0.6"
+tiberius = { version = "0.12", default-features = false, features = ["tds73","rustls"] }
+mongodb = { version = "=3.3.0", default-features = false, features = ["compat-3-0-0", "rustls-tls"] }
+redis = { version = "0.32", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["mysql", "postgres", "runtime-tokio", "tls-rustls-ring-webpki"] }
 arboard = { version = "3.7", default-features = false }
 chrono = "0.4"
@@ -32,7 +36,7 @@ tempfile = "3"
 encoding_rs = "0.8"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid = { version = "1", features = ["v4"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio-util = { version = "0.7", features = ["rt","compat"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

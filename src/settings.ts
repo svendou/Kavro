@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { SavedGitHub } from "./automaticSync";
 import configFields from "./configFields.json";
+import { cleanProfiles, recoverProfiles, savedKey } from "./dbProfiles";
 
 export const syncable = (key: string) => configFields.snapshotKeys.includes(key)
   || configFields.snapshotPrefixes.some((prefix) => key.startsWith(prefix));
@@ -26,7 +27,15 @@ export async function initConfig() {
   for (const key of Object.keys(localStorage).filter(allowed)) {
     try { legacy[key] = JSON.parse(localStorage.getItem(key) ?? "null"); } catch { continue; }
   }
+  if(Object.hasOwn(legacy,savedKey))legacy[savedKey]=recoverProfiles(legacy[savedKey]);
   const values = await invoke<Record<string, unknown>>("load_config", { legacy });
+  const source=Object.hasOwn(values,savedKey)?values[savedKey]:legacy[savedKey];
+  const recovered=source===undefined?undefined:recoverProfiles(source);
+  if (recovered && JSON.stringify(values[savedKey])!==JSON.stringify(recovered)) {
+    const changes = { [savedKey]:recovered };
+    await invoke("patch_config",{changes,deleted:[]});
+    Object.assign(values,changes);
+  }
   for (const key of Object.keys(legacy)) {
     if (!Object.hasOwn(values, key)) localStorage.removeItem(key);
   }
@@ -74,6 +83,7 @@ export function configSnapshot() {
 
 export function portableSnapshot(snapshot: Record<string, unknown>) {
   const portable = { ...snapshot };
+  if (Object.hasOwn(portable,savedKey)) portable[savedKey]=cleanProfiles(portable[savedKey]);
   delete portable["kavro-layout"];
   const preferences = portable["kavro-preferences"];
   if (preferenceRecord(preferences)) {
@@ -120,6 +130,7 @@ function preferenceRecord(value: unknown): value is Record<string, unknown> {
 
 export function withDevicePreferences(snapshot: Record<string, unknown>, previous: Record<string, unknown>) {
   const portable = portableSnapshot(snapshot);
+  if(!Object.hasOwn(portable,savedKey) && previous[savedKey]) portable[savedKey]=cleanProfiles(previous[savedKey]);
   const active = previous["kavro-preferences"];
   const incoming = portable["kavro-preferences"];
   if (preferenceRecord(active)) {

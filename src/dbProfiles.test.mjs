@@ -1,0 +1,28 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {ports,cleanProfiles,driver,recoverProfiles} from "./dbProfiles.ts";
+test("bad entries do not erase valid profiles",()=>{
+ const backups=[];
+ Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{setItem:(k,v)=>backups.push(JSON.parse(v))}});
+ const good={engine:"TiDB",host:"localhost",port:4000};
+ assert.equal(recoverProfiles([null,good,{password:"secret",session:"abc"}]).length,1);
+ assert.deepEqual(backups,[2]);
+ delete globalThis.localStorage;
+});
+
+test("database sync strips credentials and sessions while retaining routes",()=>{
+ const profile={engine:"TiDB",host:"localhost",port:4000,user:"reader",password:"secret",sshHost:"asset",session:"temp",privateKey:"secret",path:"secret",timeout:32};
+ const [safe]=cleanProfiles([profile]);
+ assert.equal(safe.sshHost,"asset");
+ assert.equal(safe.port,4000);
+ assert.equal(safe.timeout,32);
+ assert.equal(safe.path,"");
+ for(const key of ["password","session","privateKey"])assert.ok(!(key in safe));
+ assert.deepEqual(cleanProfiles([safe]),[safe]);
+ assert.throws(()=>cleanProfiles([{...profile,host:"reader:secret@host"}]));
+});
+test("engine defaults and compatibility presets",()=>{
+ assert.deepEqual([ports.TiDB,ports.Redis,ports.Oracle,ports.MongoDB,ports.PostgreSQL],[4000,6379,1521,27017,5432]);
+ assert.equal(driver("Valkey"),"Redis");
+ assert.equal(driver("Aurora PostgreSQL"),"PostgreSQL");
+});

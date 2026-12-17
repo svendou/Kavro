@@ -45,7 +45,8 @@ function snapshotStats(snapshot: Record<string, unknown>) {
 }
 function snapshotCounts(snapshot: Record<string, unknown>) {
   const { hosts, groups, commands } = snapshotStats(snapshot);
-  return hosts + " 台主机 · " + groups + " 个分组 · " + commands + " 条指令";
+  const databases = snapshot["kavro-db-profiles"];
+  return hosts + " 台主机 · " + groups + " 个分组 · " + commands + " 条指令 · " + (Array.isArray(databases) ? databases.length : 0) + " 个数据库连接";
 }
 const minimumPassphraseLength = 12;
 const devicePage = "https://github.com/login/device";

@@ -3,9 +3,11 @@ import { Copy, Database, Eye, EyeOff, FolderOpen, Plug, ShieldCheck } from "luci
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
-export const initial = {engine:"MySQL", host:"", port:3306, database:"", user:"", name:"", path:"", disableTls:false};
+import {driver,type SshSessionOption} from "./dbProfiles";
+export const initial = {engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:false,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080};
 export type Profile = typeof initial;
-export type Credentials = Profile & {password:string};
+export type Credentials = Profile & {password:string;session?:string};
+export const previewOnly=(engine:string)=>["Redis","MongoDB","Oracle","SQL Server","ClickHouse","Elasticsearch","OpenSearch"].includes(driver(engine));
 export const caption = (p:Profile) => p.name || (p.engine === "SQLite" ? p.path.split(/[\\/]/).pop()! : p.database ? p.database + " @ " + p.host : p.host + ":" + p.port);
 export type RemotePage = {
   columns: string[];
@@ -15,9 +17,10 @@ export type RemotePage = {
   pageSize: number;
 };
 export const remote = (profile:Credentials, sql:string, offset=0, mode:"query"|"catalog"="query") =>
-  request<RemotePage>("remote_read",{profile,sql,offset,catalog:mode==="catalog"});
+  request<RemotePage>("remote_read",{profile:{...profile,engine:driver(profile.engine)},sql,offset,catalog:mode==="catalog"});
 
-export function DatabaseConnect({profile,busy,connect,cancel}:{
+export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
+  sessions:SshSessionOption[];
   profile:Profile; busy:boolean; connect:(p:Credentials,action:"test"|"save")=>Promise<void>; cancel?:()=>void;
 }) {
   const [form,setForm]=useState({...profile,disableTls:profile.disableTls===true,password:""});
@@ -50,12 +53,12 @@ export function DatabaseConnect({profile,busy,connect,cancel}:{
   const [failed,setFailed]=useState(false);
   const [testing,setTesting]=useState(false);
   const local=form.engine==="SQLite";
-  const showDatabaseField=form.engine==="PostgreSQL" || (!!profile.database && profile.engine===form.engine);
-  const [drafts,setDrafts]=useState<Record<string,Pick<Profile,"database"|"port">>>({});
-  function switchEngine(engine:string){
-    setDrafts({...drafts,[form.engine]:{database:form.database,port:form.port}});
-    change({engine,password:"",...drafts[engine] ?? {port:engine==="PostgreSQL"?5432:3306,database:""}});
-  }
+  const engine=driver(form.engine);
+  const requiredDb=["Oracle","PostgreSQL"].includes(engine);
+  const [tab,setTab]=useState("常规");
+  const tabs=["常规","高级",...(!["Elasticsearch","OpenSearch"].includes(engine)?["数据库"]:[]),"SSL",
+    ...(["MySQL","TiDB","MariaDB","PostgreSQL","Redis","SQL Server"].includes(engine)?["SSH","HTTP"]:
+      ["Elasticsearch","OpenSearch","ClickHouse"].includes(engine)?["HTTP"]:[])];
   function change(values:Partial<Credentials>){
     setCopyStatus("");
     if("engine" in values || "host" in values || "port" in values) {
@@ -70,7 +73,13 @@ export function DatabaseConnect({profile,busy,connect,cancel}:{
     setTesting(test);
     setMessage("");
     try {
-      await connect(form,test?"test":"save");
+      if(!local && (!form.host || !form.port || (!form.user && !["Redis","MongoDB","Elasticsearch","OpenSearch","ClickHouse"].includes(engine)))){
+        setTab("常规");throw Error("请检查主机、端口和用户名");
+      }
+      if(requiredDb && !form.database.trim()){setTab("数据库");throw Error(engine==="Oracle"?"请输入服务名":"请填写初始数据库");}
+      const session=form.sshHost?sessions.find(s=>s.id===form.sshHost)?.session:undefined;
+      if(form.sshHost && !session)throw Error("请先连接选中的 SSH 资产");
+      await connect({...form,session},test?"test":"save");
       if(test){setFailed(false);setMessage("连接成功");}
     } catch(e){
       setFailed(true);
@@ -95,25 +104,15 @@ export function DatabaseConnect({profile,busy,connect,cancel}:{
     void submit((e.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="test");
   }}>
     <fieldset disabled={busy}>
-      <legend><Database size={18}/>{profile===initial?"新建连接":"连接设置"}</legend>
-      <div role="radiogroup" aria-label="数据库类型" className="db-engines">
-        {["MySQL","PostgreSQL","MariaDB","SQLite"].map(engine=>
-          <label key={engine}>
-            <input type="radio" name="engine" value={engine} checked={form.engine===engine}
-              onChange={()=>switchEngine(engine)}/>
-            {engine}
-          </label>)}
-      </div>
+      <legend><Database size={18}/>{profile.engine} 连接</legend>
+      {!local && <nav className="db-tabs">{tabs.map(t=><button type="button" key={t} aria-pressed={tab===t} onClick={()=>{hide();setTab(t)}}>{t}</button>)}</nav>}
+      {tab==="常规" && <>
       <label>连接名称<input value={form.name} placeholder="可选" onChange={e=>change({name:e.target.value})}/></label>
       {local ? <div className="db-pair"><label>数据库文件<input required value={form.path} onChange={e=>change({path:e.target.value})}/></label>
         <button type="button" className="pill" onClick={()=>void browse()}><FolderOpen size={15}/>浏览</button></div> : <>
         <div className="db-pair"><label>主机<input required placeholder="db.example.com" value={form.host} onChange={e=>change({host:e.target.value.trim(),password:""})}/></label>
         <label>端口<input required type="number" min={1} max={65535} value={form.port||""} onChange={e=>change({port:Number(e.target.value),password:""})}/></label></div>
-        <div className={showDatabaseField ? "db-pair db-account" : ""}>
-          {showDatabaseField &&
-            <label>{form.engine==="PostgreSQL"?"数据库":"默认库（可选）"}<input required={form.engine==="PostgreSQL"} value={form.database} onChange={e=>change({database:e.target.value})}/></label>}
-          <label>用户名<input required autoComplete="username" value={form.user} onChange={e=>change({user:e.target.value})}/></label>
-        </div>
+        <label>用户名<input autoComplete="username" value={form.user} onChange={e=>change({user:e.target.value})}/></label>
         <div className="db-password">
           <label>密码<input type={visible?"text":"password"} autoComplete="off" spellCheck={false} placeholder="仅当前会话" value={form.password} onChange={e=>change({password:e.target.value})}/></label>
           <button type="button" className="icon db-toggle" aria-label={visible?"隐藏密码":"显示密码"}
@@ -124,10 +123,24 @@ export function DatabaseConnect({profile,busy,connect,cancel}:{
             disabled={!form.password} onClick={()=>void copyPassword()}><Copy size={16}/></button>
           <span role="status">{copyStatus}</span>
         </div>
+        {engine==="Oracle" && <span>需要 Oracle Instant Client</span>}
+        {engine==="TiDB" && <span>建议使用只读账号</span>}
+      </>}
+      </>}
+      {tab==="高级" && <label>请求超时（秒）<input type="number" min={1} max={120} value={form.timeout||""} onChange={e=>change({timeout:Number(e.target.value)})}/></label>}
+      {tab==="数据库" && <label>{engine==="Oracle"?"服务名":engine==="Redis"?"数据库编号":requiredDb?"初始数据库":"默认数据库（可选）"}<input value={form.database} onChange={e=>change({database:e.target.value})}/></label>}
+      {tab==="SSH" && <label>已连接的 SSH 资产<select value={form.sshHost} onChange={e=>change({sshHost:e.target.value,proxyHost:""})}>
+        <option value="">不使用隧道</option>
+        {form.sshHost && !sessions.some(s=>s.id===form.sshHost) && <option value={form.sshHost}>资产未连接</option>}
+        {sessions.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}
+      </select></label>}
+      {tab==="HTTP" && <div className="db-pair"><label>HTTP 代理主机<input value={form.proxyHost} placeholder="留空直连" onChange={e=>change({proxyHost:e.target.value,sshHost:""})}/></label>
+        <label>代理端口<input type="number" min={1} max={65535} value={form.proxyPort||""} onChange={e=>change({proxyPort:Number(e.target.value)})}/></label></div>}
+      {tab==="SSL" && <>
         <label className="db-tls"><input type="checkbox" checked={!form.disableTls}
           onChange={e=>change({disableTls:!e.target.checked})}/><ShieldCheck size={14}/>使用 TLS 并验证服务器证书</label>
-        {form.disableTls && <output role="alert">连接未加密，登录信息和数据可能被截获。仅在可信网络中使用。</output>}
       </>}
+      {!local && form.disableTls && <output role="alert">TLS 已关闭，请仅在可信网络中使用。</output>}
       {message && <output role={failed?"alert":"status"}>{message}</output>}
       <footer><button className="pill" value="test"><Plug size={14}/>{busy && testing?"测试中…":"测试连接"}</button>
         {cancel && <button type="button" className="pill" onClick={cancel}>取消</button>}

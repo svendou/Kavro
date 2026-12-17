@@ -1599,7 +1599,7 @@ function App() {
                 </div>;
                 })}
               </div>
-              <div hidden={page !== "database"}><DatabaseWorkspace sidebar={databaseSidebar} /></div>
+              <div hidden={page !== "database"}><DatabaseWorkspace sidebar={databaseSidebar} sessions={dockerHosts.map(t=>({id:t.host!.id,name:t.name,session:t.panes.find(p=>online[p.id])!.id}))} /></div>
               {page === "docker" && <Suspense fallback={<span role="status">正在加载容器…</span>}><Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
                 tools={dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id} variant="connected-host"

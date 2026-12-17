@@ -1,14 +1,15 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Columns3, Database, Eye, Plus, Pencil, Play, RefreshCw, Search, ShieldCheck, Table2, Unplug } from "lucide-react";
 import { createPortal } from "react-dom";
-import {DatabaseConnect, caption, initial, remote, type Profile, type Credentials, type RemotePage} from "./DatabaseConnect";
+import {DatabaseConnect, caption, initial, remote, previewOnly, type Profile, type Credentials, type RemotePage} from "./DatabaseConnect";
 import { request } from "./data";
 import "./styles/database.css";
 
 type DatabaseInfo = { path: string; objects: {name: string; kind: string}[]; databases?: string[] };
 type QueryResult = RemotePage & { affected?: number };
 type Preview = { sql: string; label: string; objectName?: string; offset: number; write?: boolean };
-const savedKey = "kavro-db-profiles";
+import {cleanProfiles,savedKey,ports,driver,recoverProfiles,type SshSessionOption} from "./dbProfiles";
+import {updateConfig} from "./settings";
 async function catalogRows(profile:Credentials,sql:string){
   const rows:RemotePage["rows"]=[];
   for(;;){
@@ -18,14 +19,22 @@ async function catalogRows(profile:Credentials,sql:string){
   }
 }
 
+function browse(profile:Credentials,object?:string){
+  return request<RemotePage>("remote_read",{profile:{...profile,engine:driver(profile.engine)},object,sql:"",offset:0});
+}
 async function discover(p:Credentials):Promise<DatabaseInfo>{
   if(p.engine==="SQLite") return inspect(p.path);
-  if(!p.database && (p.engine==="MySQL" || p.engine==="MariaDB")){
+  if(previewOnly(p.engine)){
+    const names=(await browse(p)).rows.flatMap(([name])=>name===null?[]:[name]);
+    if(!p.database && p.engine==="MongoDB")return {path:caption(p),objects:[],databases:names};
+    return {path:caption(p),objects:names.map(name=>({name,kind:"table"}))};
+  }
+  if(!p.database && ["MySQL","MariaDB","TiDB"].includes(driver(p.engine))){
     const rows=await catalogRows(p,"SELECT schema_name FROM information_schema.schemata");
     const databases=rows.flatMap(([name])=>name ? [name] : []);
     return {path:caption(p),objects:[],databases};
   }
-  const scope=p.engine==="PostgreSQL"?"current_schema()":"DATABASE()";
+  const scope=driver(p.engine)==="PostgreSQL"?"current_schema()":"DATABASE()";
   const sql="SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = "+scope;
   const objects:DatabaseInfo["objects"]=[];
   for(const [name,type] of await catalogRows(p,sql)){
@@ -35,14 +44,34 @@ async function discover(p:Credentials):Promise<DatabaseInfo>{
 }
 const inspect = (path: string) => request<DatabaseInfo>("database_inspect", { request: { path, readOnly: true } });
 
-export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
-  const [profiles,setProfiles]=useState<Profile[]>(()=>{
-    try {const saved=JSON.parse(localStorage.getItem(savedKey)??"[]");return Array.isArray(saved)?saved:[];}catch{return [];}
-  });
-  const [editing,setEditing]=useState<Profile|undefined>(initial);
+export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|null;sessions:SshSessionOption[]}) {
+  function loadProfiles(){
+    const raw=localStorage.getItem(savedKey)??"[]";
+    try{return recoverProfiles(JSON.parse(raw));}catch{return recoverProfiles(null);}
+  }
+  const [profiles,setProfiles]=useState<Profile[]>(loadProfiles);
+  const [search,setSearch]=useState("");
+  useEffect(()=>{
+    const reload=()=>{setProfiles(loadProfiles());setEditing(undefined);};
+    window.addEventListener("kavro-config-restored",reload);
+    return ()=>window.removeEventListener("kavro-config-restored",reload);
+  },[]);
+  const [editing,setEditing]=useState<Profile>();
+  const editor=useRef<HTMLDialogElement>(null);
+  const picker=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    if(editing) editor.current?.showModal();
+    else editor.current?.close();
+  },[editing]);
+  function openPicker(){
+    setSearch("");
+    if(!busy)picker.current?.showModal();
+  }
   const [active,setActive]=useState<Credentials>();
   const [server,setServer]=useState<Credentials>();
   const local=active?.engine==="SQLite";
+  const preview=active && previewOnly(active.engine);
+  const groupName=active && ({MongoDB:"集合",Redis:"键",Elasticsearch:"索引",OpenSearch:"索引"} as Record<string,string>)[driver(active.engine)] || "表";
   const [info, setInfo] = useState<DatabaseInfo>();
   const [filter, setFilter] = useState("");
   const [sql, setSql] = useState("");
@@ -60,16 +89,16 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
     setBusy(true);
     setError("");
     try {
-      if(action==="test" && profile.engine!=="SQLite"){
+      if(action==="test" && profile.engine!=="SQLite" && !previewOnly(profile.engine)){
         await remote(profile,"SELECT 1");
         return;
       }
       const next=await discover(profile);
       if(action==="test")return;
       if(action==="save"){
-        const {password,...safe}=profile;
+        const [safe]=cleanProfiles([profile]);
         const saved=[safe,...profiles.filter(p=>p!==editing && JSON.stringify(p)!==JSON.stringify(safe))];
-        localStorage.setItem(savedKey,JSON.stringify(saved));
+        updateConfig({[savedKey]:cleanProfiles(saved)});
         setProfiles(saved);
       }
       setServer(next.databases ? profile : undefined);
@@ -104,7 +133,7 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
     setError("");
     setResult(undefined);
     try {
-      const data = !local ? await remote(active!,sql,offset) : await request<QueryResult>("database_query", {
+      const data = preview ? await browse(active!,objectName) : !local ? await remote(active!,sql,offset) : await request<QueryResult>("database_query", {
         request: { path: info.path, readOnly: !write }, sql, limit: 100, offset
       });
       setResult({...data, sql, label, objectName, offset, write});
@@ -124,11 +153,15 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
   }
 
   return <section className="db-workspace" aria-label="数据库工作区" aria-busy={busy}>
-    {sidebar && createPortal(<aside>
+    {sidebar && createPortal(<aside onContextMenu={e=>{
+      if((e.target as HTMLElement).closest("input,button,summary"))return;
+      e.preventDefault();
+      openPicker();
+    }}>
       <header><Database size={16}/><strong>数据库</strong>
+        <button className="icon" disabled={busy} title="新建连接" aria-label="新建连接" onClick={openPicker}><Plus size={16}/></button>
         <button className="icon" title="刷新对象" aria-label="刷新对象" disabled={!ready} onClick={() => server ? void selectDatabase(active!.database) : active && void connect(active,"refresh").catch(e=>setError(String(e)))}><RefreshCw size={15}/></button>
       </header>
-      <button className="pill" disabled={busy} onClick={()=>setEditing(initial)}><Plus size={15}/>新建连接</button>
       <div className="db-profiles">
         {profiles.map((p,i)=><button key={i} disabled={busy} onClick={()=>setEditing(p)} title={caption(p)}>
           <Database size={14}/><span>{caption(p)}</span><small>{p.engine}</small>
@@ -144,9 +177,9 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
           {["table", "view"].map(kind => {
             const group = objects.filter(item => item.kind === kind);
             return group.length ? <details key={kind} open>
-              <summary>{kind === "table" ? "表" : "视图"} ({group.length})</summary>
+              <summary>{kind === "table" ? groupName : "视图"} ({group.length})</summary>
               {group.map(({name}) => {
-          const quote = local || active?.engine==="PostgreSQL" ? '"' : String.fromCharCode(96);
+          const quote = local || (active && driver(active.engine)==="PostgreSQL") ? '"' : String.fromCharCode(96);
           const quoted = quote + name.replaceAll(quote,quote+quote) + quote;
           return <div key={name} data-active={result?.objectName === name}>
             <button disabled={!ready} title={"预览数据 · " + name} onClick={() => void run({sql:"SELECT * FROM " + quoted, label:name, objectName:name, offset:0})}>
@@ -163,21 +196,39 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
           : !objects?.length && <p>{info ? filter ? "无匹配对象" : "暂无表或视图" : "未连接"}</p>}
       </div>
     </aside>,sidebar)}
-    {editing ? <DatabaseConnect key={profiles.indexOf(editing)} profile={editing} connect={connect} busy={busy} cancel={active?()=>setEditing(undefined):undefined}/> : <div className="db-panel">
+    <dialog ref={picker} className="db-picker" aria-label="选择数据库类型">
+      <h3>新建连接</h3>
+      <input type="search" autoFocus placeholder="搜索数据库类型" aria-label="搜索数据库类型" value={search} onChange={e=>setSearch(e.target.value)}/>
+      {Object.entries(ports).filter(([engine])=>engine.toLowerCase().includes(search.trim().toLowerCase())).map(([engine,port])=>
+        <button key={engine} onClick={()=>{
+          picker.current?.close();
+          setEditing({...initial,engine,port,database:driver(engine)==="PostgreSQL"?"postgres":driver(engine)==="Redis"?"0":""});
+        }}>
+          <Database size={16}/><strong>{engine}</strong><small>{port || "本地文件"}</small><ChevronRight size={14}/>
+        </button>)}
+      <footer><button className="pill" onClick={()=>picker.current?.close()}>取消</button></footer>
+    </dialog>
+    <dialog ref={editor} className="db-edit" aria-label="连接设置" onCancel={e=>{
+      e.preventDefault();
+      if(!busy)setEditing(undefined);
+    }}>
+      {editing && <DatabaseConnect sessions={sessions} profile={editing} connect={connect} busy={busy} cancel={()=>setEditing(undefined)}/>}
+    </dialog>
+    {!active ? <div className="db-idle"><Database size={28}/><button className="pill" onClick={openPicker}><Plus size={15}/>新建连接</button></div> : <div className="db-panel">
       <header>
         <strong title={info?.path}>{active && caption(server ?? active)}{server && active?.database && " / " + active.database}</strong>
-        <button className="icon" title="断开连接" aria-label="断开连接" disabled={busy} onClick={()=>{setServer(undefined);setActive(undefined);setInfo(undefined);setResult(undefined);setEditing(initial);}}><Unplug size={15}/></button>
+        <button className="icon" title="断开连接" aria-label="断开连接" disabled={busy} onClick={()=>{setServer(undefined);setActive(undefined);setInfo(undefined);setResult(undefined);setEditing(undefined);}}><Unplug size={15}/></button>
         {local && <button className="pill" disabled={!canRun} onClick={() => confirm.current?.showModal()}><Pencil size={13}/>写入…</button>}
-        <button className="pill primary" disabled={!canRun} onClick={() => execute()} title="执行只读查询"><Play size={14}/>查询</button>
+        {!preview && <button className="pill primary" disabled={!canRun} onClick={() => execute()} title="执行只读查询"><Play size={14}/>查询</button>}
       </header>
-      <textarea className="mono" aria-label="SQL 编辑器" value={sql} spellCheck={false} onChange={e => setSql(e.target.value)}
+      {!preview && <textarea className="mono" aria-label="SQL 编辑器" value={sql} spellCheck={false} onChange={e => setSql(e.target.value)}
         onKeyDown={e => {
           if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
             if (!e.repeat) execute();
           }
-        }}/>
+        }}/>}
       {error && <p role="alert">{error}</p>}
       <header role="status">
         <strong title={result?.sql}>{result?.label ?? "结果"}</strong>
@@ -185,7 +236,7 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
           {result.write ? "影响 " + result.affected + " 行" + (result.hasMore ? " · 部分显示" : "") :
             result.rows.length ? (result.offset + 1) + "–" + (result.offset + result.rows.length) + " 行" : "0 行"}
           <span>{result.elapsedMs} ms</span>
-          {!result.write && <>
+          {!result.write && !preview && <>
             <button className="icon" disabled={!result.offset} aria-label="上一页" title="上一页" onClick={() => void run({...result,offset:Math.max(0,result.offset-result.pageSize)})}><ChevronLeft size={15}/></button>
             <button className="icon" disabled={!result.hasMore} aria-label="下一页" title="下一页" onClick={() => void run({...result,offset:result.offset+result.rows.length})}><ChevronRight size={15}/></button>
           </>}
@@ -202,7 +253,7 @@ export function DatabaseWorkspace({sidebar}:{sidebar:HTMLDivElement|null}) {
         {result && !result.rows.length && <p>{result.write ? "执行完成" : "无结果"}</p>}
       </div>
     </div>}
-    <dialog ref={confirm} aria-label="确认写入">
+    <dialog ref={confirm} className="db-confirm" aria-label="确认写入">
       <strong>确认写入数据库？</strong>
       <p>{info?.path}</p><pre>{sql}</pre>
       <p>影响范围未知，执行后将立即提交，无法撤销。</p>

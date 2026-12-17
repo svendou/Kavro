@@ -1,5 +1,5 @@
 {
-  "snapshotKeys": ["kavro-hosts", "kavro-layout", "kavro-docker-launch", "kavro-preferences"],
+  "snapshotKeys": ["kavro-hosts", "kavro-layout", "kavro-docker-launch", "kavro-preferences", "kavro-db-profiles"],
   "snapshotPrefixes": ["kavro-host:", "kavro-group:", "kavro-command:", "kavro-command-folder:"],
   "localKeys": ["kavro-sync-target", "kavro-sync-schedule", "kavro-sync-checkpoint", "kavro-window-bounds", "kavro-ssh-window-bounds"],
   "localPrefixes": ["kavro-sync-checkpoint:"],
