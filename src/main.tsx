@@ -1596,7 +1596,7 @@ function App() {
                 </div>;
                 })}
               </div>
-              {page === "database" && <DatabaseWorkspace />}
+              <div hidden={page !== "database"}><DatabaseWorkspace /></div>
               {page === "docker" && <Suspense fallback={<span role="status">正在加载容器…</span>}><Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
                 tools={dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id} variant="connected-host"

@@ -1,0 +1,37 @@
+.db-workspace {
+  position: absolute; inset: 0; display: grid; grid-template-columns: clamp(156px, 26%, 270px) minmax(0,1fr);
+  background: var(--panel); color: var(--text); font-size: 13px; container-type: inline-size;
+}
+.db-workspace :is(aside,.db-panel) { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.db-workspace aside { padding: 0 10px; gap: 9px; border-right: 1px solid var(--edge); background: var(--surface-sidebar); }
+.db-workspace :is(header,label,form,footer,.db-tree div,.db-tree button) { display: flex; gap: 7px; align-items: center; }
+.db-workspace header { min-height: 43px; flex-wrap: wrap; }
+.db-workspace :is(strong,.db-tree span) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-workspace input { min-width: 0; flex: 1; padding: 6px; }
+.db-tree,.db-grid { flex: 1; overflow: auto; }
+.db-tree summary { padding: 6px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-tree details details { padding-left: 8px; }
+.db-tree div { padding: 2px; border-radius: 5px; }
+.db-tree div:hover,.db-grid tr:hover { background: var(--surface-subtle); }
+.db-tree div[data-active=true] { color: var(--accent); background: var(--accent-soft); }
+.db-tree button:first-child { text-align: left; flex: 1; min-width: 0; padding: 6px; }
+.db-panel header { padding: 4px 12px; border-block: 1px solid var(--edge); background: var(--surface-toolbar); }
+.db-panel textarea { flex: 0 1 32%; width: 100%; min-height: 58px; resize: vertical; padding: 15px; line-height: 1.65; border: none; border-radius: 0; background: var(--workbench-canvas); color: var(--text); user-select: text; }
+.db-panel [role=status],.db-grid em,.db-workspace p { color: var(--muted); font-size: 12px; }
+.db-grid table { width: 100%; border-spacing: 0; user-select: text; text-align: left; font-variant-numeric: tabular-nums; }
+.db-grid :is(td,th) { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: pre; padding: 7px 11px; border: solid var(--edge); border-width: 0 1px 1px 0; }
+.db-grid th { position: sticky; top: 0; background: var(--panel); }
+.db-grid td:first-child { width: 1%; color: var(--muted); text-align: right; }
+.db-workspace p { display: flex; justify-content: center; align-items: center; gap: 6px; margin: 16px 8px; overflow-wrap: anywhere; }
+.db-workspace p[role=alert] { display: block; overflow: auto; max-height: 25%; user-select: text; }
+.db-workspace dialog { margin: auto; padding: 20px; width: min(460px,90vw); background: var(--panel); color: var(--text); border: 1px solid var(--edge); border-radius: 8px; }
+.db-workspace dialog::backdrop { background: #0006; }
+.db-workspace pre { white-space: pre-wrap; overflow: auto; max-height: 38vh; user-select: text; }
+.db-workspace footer { justify-content: flex-end; }
+.db-workspace p[role=alert],.db-workspace footer button:last-child { color: var(--danger); }
+@container (max-width: 510px) {
+  .db-workspace > aside:first-child { grid-column: 1/-1; grid-row: 1; max-height: 36%; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: auto auto 1fr; overflow: auto; padding: 6px; }
+  .db-workspace aside header { min-height: 28px; }
+  .db-tree { grid-column: 1/-1; }
+  .db-panel { grid-column: 1/-1; grid-row: 1; margin-top: 0; align-self: end; height: 64%; }
+}

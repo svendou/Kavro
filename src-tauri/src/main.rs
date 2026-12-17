@@ -274,10 +274,14 @@ fn startup_fallback(window: WebviewWindow) {
 }
 
 #[tauri::command]
-fn database_inspect(request: database::DatabaseOpen) -> Reply<database::DatabaseInfo> { database::inspect(request) }
+async fn database_inspect(request: database::DatabaseOpen) -> Reply<database::DatabaseInfo> {
+    tokio::task::spawn_blocking(move || database::inspect(request)).await.map_err(|e| e.to_string())?
+}
 
 #[tauri::command]
-fn database_query(request: database::DatabaseOpen, sql: String, limit: usize) -> Reply<database::QueryResult> { database::query(request, sql, limit) }
+async fn database_query(request: database::DatabaseOpen, sql: String, limit: usize, offset: usize) -> Reply<database::QueryResult> {
+    tokio::task::spawn_blocking(move || database::query(request, sql, limit, offset)).await.map_err(|e| e.to_string())?
+}
 
 #[tauri::command]
 fn window_bounds(window: WebviewWindow) -> Reply<Option<WindowBounds>> {

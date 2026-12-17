@@ -1,76 +1,224 @@
-use rusqlite::{Connection, OpenFlags};
-use serde::{Deserialize, Serialize};
-
 use crate::Reply;
+use rusqlite::{
+    hooks::{AuthAction, AuthContext, Authorization},
+    limits::Limit,
+    types::ValueRef,
+    Batch, Connection, OpenFlags,
+};
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseOpen {
-    pub path: String,
-    pub read_only: bool,
+    path: String,
+    read_only: bool,
 }
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize)]
 pub struct DatabaseInfo {
-    pub path: String,
-    pub tables: Vec<String>,
+    path: String,
+    objects: Vec<DatabaseObject>,
 }
-
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
+struct DatabaseObject {
+    name: String,
+    kind: String,
+}
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryResult {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<String>>,
-    pub affected: usize,
-    pub elapsed_ms: u128,
+    columns: Vec<String>,
+    rows: Vec<Vec<Option<String>>>,
+    affected: u64,
+    elapsed_ms: u128,
+    has_more: bool,
+    page_size: usize,
 }
 
-fn open(request: &DatabaseOpen) -> Reply<Connection> {
-    let flags = if request.read_only { OpenFlags::SQLITE_OPEN_READ_ONLY } else { OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE };
-    Connection::open_with_flags(&request.path, flags).map_err(|e| e.to_string())
-}
-
-pub fn inspect(request: DatabaseOpen) -> Reply<DatabaseInfo> {
-    let connection = open(&request)?;
-    let mut statement = connection.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map_err(|e| e.to_string())?;
-    let tables = statement.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?.collect::<Result<Vec<String>, _>>().map_err(|e| e.to_string())?;
-    Ok(DatabaseInfo { path: request.path, tables })
-}
-
-pub fn query(request: DatabaseOpen, sql: String, limit: usize) -> Reply<QueryResult> {
-    let started = std::time::Instant::now();
-    let connection = open(&request)?;
-    let mut statement = connection.prepare(&sql).map_err(|e| e.to_string())?;
-    let columns = statement.column_names().into_iter().map(str::to_owned).collect::<Vec<_>>();
-    let mut rows = Vec::new();
-    let mut query = statement.query([]).map_err(|e| e.to_string())?;
-    while let Some(row) = query.next().map_err(|e| e.to_string())? {
-        let mut values = Vec::with_capacity(columns.len());
-        for index in 0..columns.len() {
-            let value: rusqlite::types::Value = row.get(index).map_err(|e| e.to_string())?;
-            values.push(match value { rusqlite::types::Value::Null => "NULL".into(), rusqlite::types::Value::Integer(v) => v.to_string(), rusqlite::types::Value::Real(v) => v.to_string(), rusqlite::types::Value::Text(v) => v, rusqlite::types::Value::Blob(v) => format!("<blob {} bytes>", v.len()) });
-        }
-        rows.push(values);
-        if rows.len() >= limit.clamp(1, 1000) { break; }
+fn open_database(request: &DatabaseOpen) -> Reply<Connection> {
+    let flags = if request.read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    if !std::path::Path::new(&request.path).is_file() {
+        return Err("请选择已有的 SQLite 文件".into());
     }
-    Ok(QueryResult { columns, rows, affected: 0, elapsed_ms: started.elapsed().as_millis() })
+    let db = Connection::open_with_flags(&request.path, flags).map_err(|e| e.to_string())?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")
+        .map_err(|e| e.to_string())?;
+    if request.read_only {
+        db.execute_batch("PRAGMA query_only=ON")
+            .map_err(|e| e.to_string())?;
+    }
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024);
+    let start = Instant::now();
+    db.progress_handler(10000, Some(move || start.elapsed().as_secs() >= 30));
+    db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Attach { .. }
+        | AuthAction::Detach { .. }
+        | AuthAction::Transaction { .. }
+        | AuthAction::Savepoint { .. } => Authorization::Deny,
+        AuthAction::Pragma { pragma_name, .. }
+            if ![
+                "table_info",
+                "table_xinfo",
+                "index_list",
+                "index_info",
+                "foreign_key_list",
+            ]
+            .iter()
+            .any(|n| pragma_name.eq_ignore_ascii_case(n)) =>
+        {
+            Authorization::Deny
+        }
+        _ => Authorization::Allow,
+    }));
+    Ok(db)
+}
+
+pub fn inspect(mut request: DatabaseOpen) -> Reply<DatabaseInfo> {
+    request.read_only = true;
+    let db = open_database(&request)?;
+    let mut stmt=db.prepare("SELECT name,type FROM sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' ORDER BY type,name COLLATE NOCASE").map_err(|e|e.to_string())?;
+    let objects = stmt
+        .query_map([], |r| {
+            Ok(DatabaseObject {
+                name: r.get(0)?,
+                kind: r.get(1)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|e| e.to_string())?;
+    Ok(DatabaseInfo {
+        path: request.path,
+        objects,
+    })
+}
+
+fn cell(value: ValueRef<'_>) -> Option<String> {
+    Some(match value {
+        ValueRef::Null => return None,
+        ValueRef::Integer(v) => v.to_string(),
+        ValueRef::Real(v) => v.to_string(),
+        ValueRef::Text(v) => {
+            String::from_utf8_lossy(&v[..v.len().min(4096)]).into_owned()
+                + if v.len() > 4096 { "…" } else { "" }
+        }
+        ValueRef::Blob(v) => format!("<BLOB {} bytes>", v.len()),
+    })
+}
+
+pub fn query(
+    request: DatabaseOpen,
+    sql: String,
+    limit: usize,
+    offset: usize,
+) -> Reply<QueryResult> {
+    let started = Instant::now();
+    if !request.read_only && offset != 0 {
+        return Err("写操作不支持翻页".into());
+    }
+    if sql.contains('\0') {
+        return Err("SQL 包含空字符".into());
+    }
+    let db = open_database(&request)?;
+    let mut batch = Batch::new(&db, &sql);
+    let mut stmt = batch
+        .next()
+        .map_err(|e| e.to_string())?
+        .ok_or("请输入 SQL")?;
+    if batch.next().map_err(|e| e.to_string())?.is_some() {
+        return Err("一次只能执行一条 SQL".into());
+    }
+    if request.read_only && !stmt.readonly() {
+        return Err("只读模式禁止修改，请使用「写入」并确认".into());
+    }
+    let columns: Vec<_> = stmt.column_names().into_iter().map(str::to_owned).collect();
+    let mut rows = Vec::new();
+    let mut has_more = false;
+    let cap = limit
+        .clamp(1, 1000)
+        .min((2048 / columns.len().max(1)).max(1));
+    if columns.is_empty() {
+        stmt.execute([]).map_err(|e| e.to_string())?;
+    } else {
+        let mut cursor = stmt.query([]).map_err(|e| e.to_string())?;
+        let mut skipped = 0;
+        while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            if rows.len() >= cap {
+                has_more = true;
+                if request.read_only {
+                    break;
+                }
+                continue;
+            }
+            let values = (0..columns.len())
+                .map(|idx| row.get_ref(idx).map(cell))
+                .collect::<rusqlite::Result<_>>()
+                .map_err(|e| e.to_string())?;
+            rows.push(values);
+        }
+    }
+    Ok(QueryResult {
+        columns,
+        rows,
+        affected: db.changes(),
+        elapsed_ms: started.elapsed().as_millis(),
+        has_more,
+        page_size: cap,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn inspects_and_queries_sqlite() {
+    fn browse_and_protect_database() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let path = file.path().to_string_lossy().into_owned();
-        let connection = Connection::open(&path).unwrap();
-        connection.execute("CREATE TABLE users (id INTEGER, name TEXT)", []).unwrap();
-        connection.execute("INSERT INTO users VALUES (1,'Ada')", []).unwrap();
-        drop(connection);
-        let info = inspect(DatabaseOpen { path: path.clone(), read_only: true }).unwrap();
-        assert_eq!(info.tables, vec!["users"]);
-        let result = query(DatabaseOpen { path, read_only: true }, "SELECT * FROM users".into(), 100).unwrap();
-        assert_eq!(result.rows[0][1], "Ada");
+        let req = DatabaseOpen {
+            path: file.path().to_string_lossy().into_owned(),
+            read_only: true,
+        };
+        Connection::open(file.path()).unwrap().execute_batch("CREATE TABLE users(id INTEGER,name TEXT); INSERT INTO users VALUES(1,'Ada'),(2,NULL);CREATE VIEW names AS SELECT name FROM users").unwrap();
+        assert_eq!(inspect(req.clone()).unwrap().objects.len(), 2);
+        let run = |sql: &str, read_only, offset| {
+            query(
+                DatabaseOpen {
+                    read_only,
+                    ..req.clone()
+                },
+                sql.into(),
+                1,
+                offset,
+            )
+        };
+        assert!(run("PRAGMA table_info(users)", true, 0).unwrap().has_more);
+        let sql = "SELECT name FROM users ORDER BY id";
+        let first = run(sql, true, 0).unwrap();
+        assert_eq!(first.rows[0][0].as_deref(), Some("Ada"));
+        assert!(first.has_more);
+        let last = run(sql, true, 1).unwrap();
+        assert!(!last.has_more);
+        assert_eq!(last.rows[0][0], None);
+        for statement in [
+            "DELETE FROM users",
+            "WITH t AS (SELECT 1) DELETE FROM users RETURNING id",
+            "PRAGMA query_only=OFF",
+            "ATTACH ':memory:' AS aux",
+        ] {
+            assert!(run(statement, true, 0).is_err());
+        }
+        assert!(run("DELETE FROM users; SELECT 1", false, 0).is_err());
+        assert!(run("DELETE FROM users RETURNING id", false, 1).is_err());
+        let changed = run("DELETE FROM users RETURNING id", false, 0).unwrap();
+        assert_eq!(changed.affected, 2);
+        assert!(changed.has_more);
+        assert!(run(sql, true, 0).unwrap().rows.is_empty());
     }
 }
