@@ -47,11 +47,19 @@
 .db-connect legend { font-size:18px; font-weight:600; padding:0 0 18px; }
 .db-connect legend svg { color:var(--accent); }
 .db-workspace .db-connect label { display:grid; min-width:0; }
-.db-connect input:not([type=radio]) {
+.db-connect input:not([type=radio],[type=checkbox]) {
   width:100%; min-width:0; height:38px; font:inherit; font-size:16px; user-select:text;
   color:var(--text); border:1px solid var(--edge); background:var(--surface-subtle); border-radius:7px; padding:6px 10px;
 }
 .db-connect input:not([type=radio]):focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.db-password { position:relative; }
+.db-connect .db-password input { padding-right:76px; }
+.db-password button.icon.db-toggle { right:37px; }
+.db-password span[role=status] { position:absolute; top:0; right:0; }
+.db-password input::-ms-reveal { display:none; }
+.db-password button.icon { position:absolute; bottom:2px; right:3px; width:34px; height:34px; touch-action:none; }
+.db-workspace .db-connect label.db-tls { display:flex; cursor:pointer; width:fit-content; }
+.db-connect .db-tls input { flex:none; width:16px; height:16px; padding:0; margin:0; accent-color:var(--accent); }
 .db-engines {
   backdrop-filter:blur(12px);
   display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding:4px; border-radius:10px;

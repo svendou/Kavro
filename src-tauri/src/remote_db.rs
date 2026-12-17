@@ -10,6 +10,8 @@ pub struct Profile {
     user: String,
     password: String,
     database: String,
+    #[serde(default, rename = "disableTls")]
+    disable_tls: bool,
 }
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,7 +94,11 @@ fn mysql_options(p: &Profile) -> sqlx::mysql::MySqlConnectOptions {
         .port(p.port)
         .username(&p.user)
         .password(&p.password)
-        .ssl_mode(sqlx::mysql::MySqlSslMode::VerifyIdentity);
+        .ssl_mode(if p.disable_tls {
+            sqlx::mysql::MySqlSslMode::Disabled
+        } else {
+            sqlx::mysql::MySqlSslMode::VerifyIdentity
+        });
     if p.database.is_empty() {
         options
     } else {
@@ -109,7 +115,11 @@ async fn read(p: Profile, sql: String) -> Result<Page, String> {
                 .username(&p.user)
                 .password(&p.password)
                 .database(&p.database)
-                .ssl_mode(sqlx::postgres::PgSslMode::VerifyFull),
+                .ssl_mode(if p.disable_tls {
+                    sqlx::postgres::PgSslMode::Disable
+                } else {
+                    sqlx::postgres::PgSslMode::VerifyFull
+                }),
             sql, pg_cell
         ),
         "MySQL" | "MariaDB" => read_page!(mysql_options(&p), sql, mysql_cell),
@@ -134,12 +144,23 @@ mod tests {
     #[test]
     fn mysql_without_default_database() {
         let mut profile = Profile {
-            engine: "MySQL".into(), host: "localhost".into(), port: 4000,
+            engine: "MySQL".into(), host: "localhost".into(), port: 4000, disable_tls: false,
             user: "reader".into(), password: String::new(), database: String::new(),
         };
         assert_eq!(mysql_options(&profile).get_database(), None);
         profile.database = "reports".into();
         assert_eq!(mysql_options(&profile).get_database(), Some("reports"));
+    }
+    #[test]
+    fn tls_requires_explicit_opt_out() {
+        use sqlx::mysql::MySqlSslMode;
+        let mut data = serde_json::json!({"engine":"MariaDB","host":"localhost","port":4000,
+            "user":"reader","database":"","password":""});
+        let secure: Profile = serde_json::from_value(data.clone()).unwrap();
+        assert!(matches!(mysql_options(&secure).get_ssl_mode(), MySqlSslMode::VerifyIdentity));
+        data["disableTls"] = true.into();
+        let plain: Profile = serde_json::from_value(data).unwrap();
+        assert!(matches!(mysql_options(&plain).get_ssl_mode(), MySqlSslMode::Disabled));
     }
     #[test]
     fn single_page() {

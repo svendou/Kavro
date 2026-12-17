@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { Database, FolderOpen, Plug, ShieldCheck } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Copy, Database, Eye, EyeOff, FolderOpen, Plug, ShieldCheck } from "lucide-react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
-export const initial = {engine:"MySQL", host:"", port:3306, database:"", user:"", name:"", path:""};
+export const initial = {engine:"MySQL", host:"", port:3306, database:"", user:"", name:"", path:"", disableTls:false};
 export type Profile = typeof initial;
 export type Credentials = Profile & {password:string};
 export const caption = (p:Profile) => p.name || (p.engine === "SQLite" ? p.path.split(/[\\/]/).pop()! : p.database ? p.database + " @ " + p.host : p.host + ":" + p.port);
@@ -19,7 +20,32 @@ export const remote = (profile:Credentials, sql:string, offset=0, mode:"query"|"
 export function DatabaseConnect({profile,busy,connect,cancel}:{
   profile:Profile; busy:boolean; connect:(p:Credentials,action:"test"|"save")=>Promise<void>; cancel?:()=>void;
 }) {
-  const [form,setForm]=useState({...profile,password:""});
+  const [form,setForm]=useState({...profile,disableTls:profile.disableTls===true,password:""});
+  const [visible,setVisible]=useState(false);
+  const [copyStatus,setCopyStatus]=useState("");
+  async function copyPassword(){
+    if(!form.password)return;
+    try {
+      await writeText(form.password);
+      setCopyStatus("密码已复制");
+    } catch {
+      setCopyStatus("复制失败，请检查剪贴板权限");
+    }
+  }
+  useEffect(()=>{
+    if(!copyStatus)return;
+    const timer=window.setTimeout(()=>setCopyStatus(""),2200);
+    return ()=>window.clearTimeout(timer);
+  },[copyStatus]);
+  function hide(){ setVisible(false); }
+  useEffect(()=>{
+    window.addEventListener("blur",hide);
+    document.addEventListener("visibilitychange",hide);
+    return ()=>{
+      window.removeEventListener("blur",hide);
+      document.removeEventListener("visibilitychange",hide);
+    };
+  },[]);
   const [message,setMessage]=useState("");
   const [failed,setFailed]=useState(false);
   const [testing,setTesting]=useState(false);
@@ -31,16 +57,27 @@ export function DatabaseConnect({profile,busy,connect,cancel}:{
     change({engine,password:"",...drafts[engine] ?? {port:engine==="PostgreSQL"?5432:3306,database:""}});
   }
   function change(values:Partial<Credentials>){
+    setCopyStatus("");
+    if("engine" in values || "host" in values || "port" in values) {
+      hide();
+      values.disableTls=false;
+    }
     setMessage("");
     setForm({...form,...values});
   }
   async function submit(test:boolean){
+    hide();
     setTesting(test);
     setMessage("");
     try {
       await connect(form,test?"test":"save");
       if(test){setFailed(false);setMessage("连接成功");}
-    } catch(e){setFailed(true);setMessage(String(e));}
+    } catch(e){
+      setFailed(true);
+      setMessage(/server does not support TLS/i.test(String(e))
+        ? "服务器不支持 TLS。请先确认网络可信，再取消勾选「使用 TLS」并重试。"
+        : String(e));
+    }
   }
   async function browse(){
     try {
@@ -77,8 +114,19 @@ export function DatabaseConnect({profile,busy,connect,cancel}:{
             <label>{form.engine==="PostgreSQL"?"数据库":"默认库（可选）"}<input required={form.engine==="PostgreSQL"} value={form.database} onChange={e=>change({database:e.target.value})}/></label>}
           <label>用户名<input required autoComplete="username" value={form.user} onChange={e=>change({user:e.target.value})}/></label>
         </div>
-        <label>密码<input type="password" autoComplete="off" placeholder="仅当前会话" value={form.password} onChange={e=>change({password:e.target.value})}/></label>
-        <span><ShieldCheck size={14}/> TLS · 验证服务器证书</span>
+        <div className="db-password">
+          <label>密码<input type={visible?"text":"password"} autoComplete="off" spellCheck={false} placeholder="仅当前会话" value={form.password} onChange={e=>change({password:e.target.value})}/></label>
+          <button type="button" className="icon db-toggle" aria-label={visible?"隐藏密码":"显示密码"}
+            title={visible?"隐藏密码":"显示密码"} onClick={()=>setVisible(value=>!value)}>
+            {visible?<EyeOff size={16}/>:<Eye size={16}/>}
+          </button>
+          <button type="button" className="icon" title="复制密码" aria-label="复制密码"
+            disabled={!form.password} onClick={()=>void copyPassword()}><Copy size={16}/></button>
+          <span role="status">{copyStatus}</span>
+        </div>
+        <label className="db-tls"><input type="checkbox" checked={!form.disableTls}
+          onChange={e=>change({disableTls:!e.target.checked})}/><ShieldCheck size={14}/>使用 TLS 并验证服务器证书</label>
+        {form.disableTls && <output role="alert">连接未加密，登录信息和数据可能被截获。仅在可信网络中使用。</output>}
       </>}
       {message && <output role={failed?"alert":"status"}>{message}</output>}
       <footer><button className="pill" value="test"><Plug size={14}/>{busy && testing?"测试中…":"测试连接"}</button>
