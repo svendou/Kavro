@@ -35,10 +35,9 @@ export function cleanProfiles(value:unknown){
     const text=(key:string)=>typeof p[key]==="string"?p[key]:"";
     const host=text("host");
     if(/[\s/@?#]/.test(host))throw Error("主机仅支持域名或 IP");
-    return {id:text("id")||profileIdentity(p),engine:text("engine"),name:text("name"),host,port:Number(p.port),database:text("database"),
+    return {id:text("id")||profileIdentity(p),engine:text("engine"),name:text("name"),host,port:Number(p.port),database:text("database"),authSource:text("authSource"),
       user:text("user"),path:p.engine==="SQLite"?text("path"):"",disableTls:p.disableTls===true,
       timeout:Number.isInteger(p.timeout)?p.timeout:20,sshHost:text("sshHost"),
-      proxyHost:/^[a-zA-Z0-9.:-]+$/.test(text("proxyHost"))?text("proxyHost"):"",
-      proxyPort:Number.isInteger(p.proxyPort)?p.proxyPort:8080};
-  });
+      proxyHost:/^[^\s/@?#]+$/.test(text("proxyHost"))?text("proxyHost"): "",
+      proxyPort:Number.isInteger(p.proxyPort)?p.proxyPort:8080};  });
 }

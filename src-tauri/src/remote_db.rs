@@ -96,6 +96,8 @@ pub struct Profile {
     user: String,
     password: String,
     database: String,
+    #[serde(default, rename = "authSource")]
+    auth_source: String,
     #[serde(default, rename = "disableTls")]
     disable_tls: bool,
     #[serde(default)]
@@ -177,7 +179,7 @@ fn select(sql: &str, offset: u32, catalog: bool) -> Result<String, String> {
         return Err("远程查询仅支持只读语句".into());
     }
     if matches!(keyword.as_str(), "show" | "describe" | "desc" | "explain") {
-        return Ok(format!("{sql} LIMIT 101 OFFSET {offset}"));
+        return Ok(sql.to_string());
     }
     let order = if catalog { " ORDER BY 1" } else { "" };
     Ok(format!(
@@ -392,6 +394,7 @@ mod tests {
             user: "reader".into(),
             password: String::new(),
             database: String::new(),
+            auth_source: String::new(),
         };
         assert_eq!(mysql_options(&profile).get_database(), None);
         profile.database = "reports".into();

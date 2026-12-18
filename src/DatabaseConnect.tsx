@@ -4,7 +4,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
 import {driver,type SshSessionOption} from "./dbProfiles";
-export const initial = {id:"",engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:false,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080};
+export const initial = {id:"",authSource:"",engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:false,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080};
 export type Profile = typeof initial;
 export type Credentials = Profile & {password:string;session?:string};
 export const previewOnly=(engine:string)=>["Redis","MongoDB","Oracle","SQL Server","ClickHouse","Elasticsearch","OpenSearch"].includes(driver(engine));
@@ -111,7 +111,7 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
       </>}
       </>}
       {tab==="高级" && <label>请求超时（秒）<input type="number" min={1} max={120} value={form.timeout||""} onChange={e=>change({timeout:Number(e.target.value)})}/></label>}
-      {tab==="数据库" && <label>{engine==="Oracle"?"服务名":engine==="Redis"?"数据库编号":requiredDb?"初始数据库":"默认数据库（可选）"}<input value={form.database} onChange={e=>change({database:e.target.value})}/></label>}
+      {tab==="数据库" && <><label>{engine==="Oracle"?"服务名":engine==="Redis"?"数据库编号":requiredDb?"初始数据库":"默认数据库（可选）"}<input value={form.database} onChange={e=>change({database:e.target.value})}/></label>{engine==="MongoDB" && <label>认证数据库（authSource）<input value={form.authSource} placeholder="留空使用默认" onChange={e=>change({authSource:e.target.value})}/></label>}</>}
       {tab==="SSH" && <label>已连接的 SSH 资产<select value={form.sshHost} onChange={e=>change({sshHost:e.target.value,proxyHost:""})}>
         <option value="">不使用隧道</option>
         {form.sshHost && !sessions.some(s=>s.id===form.sshHost) && <option value={form.sshHost}>资产未连接</option>}

@@ -31,4 +31,4 @@ test("profiles get stable IDs and preserve them through sync",()=>{
  const [second]=cleanProfiles([first]);
  assert.match(first.id,/^db-/);
  assert.equal(second.id,first.id);
-});
+});test("proxy host accepts bracketed IPv6",()=>{ const [safe]=cleanProfiles([{engine:"MySQL",host:"localhost",port:3306,proxyHost:"[2001:db8::1]",proxyPort:8080}]); assert.equal(safe.proxyHost,"[2001:db8::1]"); });

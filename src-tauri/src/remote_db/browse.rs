@@ -130,10 +130,14 @@ async fn mongo(p: &Profile, object: Option<&str>) -> ResultPage {
             Credential::builder()
                 .username(p.user.clone())
                 .password(p.password.clone())
-                .source(if p.database.is_empty() {
-                    "admin".to_string()
+                .source(if p.auth_source.is_empty() {
+                    if p.database.is_empty() {
+                        "admin".to_string()
+                    } else {
+                        p.database.clone()
+                    }
                 } else {
-                    p.database.clone()
+                    p.auth_source.clone()
                 })
                 .build(),
         );
