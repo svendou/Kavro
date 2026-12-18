@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Columns3, Database, Eye, Plus, Pencil, Play, RefreshCw, Search, ShieldCheck, Table2, Unplug, Copy as CopyIcon, Download, Plug, X, Trash2, Server, Braces, FileCode2, Boxes, HardDrive, Globe2, Layers3 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns3, Database, Eye, Plus, Pencil, Play, RefreshCw, Search, ShieldCheck, Table2, Unplug, Copy as CopyIcon, Download, FileJson, FileSpreadsheet, Plug, Save, X, Trash2, Server, Braces, FileCode2, Boxes, HardDrive, Globe2, Layers3 } from "lucide-react";
 import { createPortal } from "react-dom";
 import {DatabaseConnect, caption, initial, remote, previewOnly, type Profile, type Credentials, type RemotePage} from "./DatabaseConnect";
 import { request } from "./data";
@@ -8,6 +8,7 @@ import "./styles/database.css";
 type DatabaseInfo = { path: string; objects: {name: string; kind: string}[]; databases?: string[] };
 type QueryResult = RemotePage & { affected?: number };
 type Preview = { sql: string; label: string; objectName?: string; offset: number; write?: boolean };
+type WorkspaceTab = { id:string; kind:"query"|"table"; label:string; objectName?:string; sql:string; offset:number; result?:QueryResult & Preview };
 import {cleanProfiles,savedKey,ports,driver,recoverProfiles,type SshSessionOption} from "./dbProfiles";
 import {updateConfig} from "./settings";
 const databaseCategories: Record<string, string[]> = {
@@ -108,8 +109,12 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
   const groupName=active && ({MongoDB:"集合",Redis:"键",Elasticsearch:"索引",OpenSearch:"索引"} as Record<string,string>)[driver(active.engine)] || "表";
   const [info, setInfo] = useState<DatabaseInfo>();
   const [filter, setFilter] = useState("");
-  const [sql, setSql] = useState("");
-  const [result, setResult] = useState<QueryResult & Preview>();
+  const [tabs,setTabs]=useState<WorkspaceTab[]>([{id:"query-1",kind:"query",label:"SQL 查询",sql:"",offset:0}]);
+  const [activeTabId,setActiveTabId]=useState("query-1");
+  const [writeMode, setWriteMode] = useState(false);
+  const activeTab=tabs.find(tab=>tab.id===activeTabId) ?? tabs[0];
+  const sql=activeTab?.sql ?? "";
+  const result=activeTab?.result;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const confirm = useRef<HTMLDialogElement>(null);
@@ -117,6 +122,32 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
   const objects = info?.objects.filter(o => o.name.toLowerCase().includes(filter.trim().toLowerCase()));
   const ready = !busy && info && active && !editing;
   const canRun = ready && !!sql.trim();
+  function updateActiveTab(patch:Partial<WorkspaceTab>){
+    setTabs(current=>current.map(tab=>tab.id===activeTabId?{...tab,...patch}:tab));
+  }
+  function createQueryTab(){
+    const id="query-"+Date.now().toString(36);
+    setTabs(current=>[...current,{id,kind:"query",label:"SQL 查询",sql:"",offset:0}]);
+    setActiveTabId(id);
+  }
+  function closeTab(id:string){
+    if(tabs.length===1)return;
+    const index=tabs.findIndex(tab=>tab.id===id);
+    const next=tabs.filter(tab=>tab.id!==id);
+    setTabs(next);
+    if(id===activeTabId)setActiveTabId(next[Math.max(0,index-1)]?.id ?? next[0].id);
+  }
+  function openTableTab(name:string,kind:"table"|"view"){
+    if(!active)return;
+    const id="table-"+active.id+"-"+name;
+    const existing=tabs.find(tab=>tab.id===id);
+    if(existing){
+      setActiveTabId(id);
+      return;
+    }
+    setTabs(current=>[...current,{id,kind:"table",label:name,objectName:name,sql:"",offset:0}]);
+    setActiveTabId(id);
+  }
 
   async function connect(profile:Credentials,action:"test"|"save"|"saveOnly"|"refresh") {
     if (busy) return;
@@ -157,7 +188,7 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
       setServer(next.databases ? effective : undefined);
       setActive(effective);
       setEditing(undefined);
-      setResult(undefined);
+      updateActiveTab({result:undefined});
       setFilter("");
       setInfo(next);
     } finally {
@@ -175,23 +206,29 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
       setActive(target);
       setInfo(database ? {...next,databases:info?.databases} : next);
       setFilter("");
-      setResult(undefined);
+      updateActiveTab({result:undefined});
     } catch(e){setError(String(e));}
     finally{setBusy(false);}
   }
 
-  async function run({sql, label, objectName, offset, write = false}: Preview) {
+  async function run({sql, label, objectName, offset, write = false}: Preview, tabId=activeTabId) {
     if (!ready || !info) return;
     setBusy(true);
     setError("");
-    setResult(undefined);
+    setTabs(current=>current.map(tab=>tab.id===tabId?{...tab,result:undefined,sql,offset}:tab));
     try {
-      const data = preview ? await browse(active!,objectName) : !local ? await remote(active!,sql,offset) : await request<QueryResult>("database_query", {
+      const data = preview ? await browse(active!,objectName) : write && !local ? await request<QueryResult>("remote_execute", {
+        profile: {...active!,engine:driver(active!.engine)}, sql
+      }) : !local ? await remote(active!,sql,offset) : await request<QueryResult>("database_query", {
         request: { path: info.path, readOnly: !write }, sql, limit: 100, offset
       });
-      setResult({...data, sql, label, objectName, offset, write});
-      if (write) {
+      setTabs(current=>current.map(tab=>tab.id===tabId?{...tab,result:{...data, sql, label, objectName, offset, write},sql,offset}:tab));
+      if (write && local) {
         try { setInfo(await inspect(info.path)); }
+        catch (e) { setError("写入已完成，对象刷新失败 " + String(e)); }
+      }
+      if (write && !local) {
+        try { setInfo(await discover(active!)); }
         catch (e) { setError("写入已完成，对象刷新失败 " + String(e)); }
       }
     } catch (e) {
@@ -233,7 +270,7 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
           const quote = local || (active && driver(active.engine)==="PostgreSQL") ? '"' : String.fromCharCode(96);
           const quoted = quote + name.replaceAll(quote,quote+quote) + quote;
           return <div key={name} data-active={result?.objectName === name}>
-            <button disabled={!ready} title={"预览数据 · " + name} onClick={() => void run({sql:"SELECT * FROM " + quoted, label:name, objectName:name, offset:0})}>
+            <button disabled={!ready} title={"打开数据 · " + name} onClick={() => {openTableTab(name,kind as "table"|"view"); const id="table-"+active!.id+"-"+name; void run({sql:"SELECT * FROM " + quoted, label:name, objectName:name, offset:0},id);}}>
               {kind === "view" ? <Eye size={14}/> : <Table2 size={14}/>}<span>{name}</span>
             </button>
             {local && <button className="icon" disabled={!ready} aria-label={"表结构 " + name} title="字段结构" onClick={() => void run({sql:"PRAGMA table_info(" + quoted + ")", label:name, objectName:name, offset:0})}><Columns3 size={14}/></button>}
@@ -278,13 +315,15 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
       {editing && <DatabaseConnect sessions={sessions} profile={editing} connect={connect} busy={busy} cancel={()=>setEditing(undefined)}/>}
     </dialog>
     {!active ? <div className="db-idle"><Database size={28}/><p>未连接</p><button className="pill" onClick={openPicker}><Plus size={15}/>新建连接</button></div> : <div className="db-panel">
+      <nav className="db-workspace-tabs" aria-label="数据库工作区标签"><div>{tabs.map(tab=><button type="button" key={tab.id} className={tab.id===activeTabId?"active":""} onClick={()=>setActiveTabId(tab.id)}><span>{tab.kind==="table"?<Table2 size={13}/>:<FileCode2 size={13}/>} {tab.label}</span>{tabs.length>1 && <X size={13} aria-hidden="true" onClick={event=>{event.stopPropagation();closeTab(tab.id)}}/>}</button>)}</div><button type="button" className="icon" title="新建查询" aria-label="新建查询" onClick={createQueryTab}><Plus size={15}/></button></nav>
       <header className="db-panel-toolbar">
         <strong title={info?.path}>{active && caption(server ?? active)}{server && active?.database && " / " + active.database}</strong>
-        <button className="icon" title="断开连接" aria-label="断开连接" disabled={busy} onClick={()=>{setServer(undefined);setActive(undefined);setInfo(undefined);setResult(undefined);setEditing(undefined);}}><Unplug size={15}/></button>
+        <button className="icon" title="断开连接" aria-label="断开连接" disabled={busy} onClick={()=>{setServer(undefined);setActive(undefined);setInfo(undefined);updateActiveTab({result:undefined});setEditing(undefined);}}><Unplug size={15}/></button>
         {local && <button className="pill" disabled={!canRun} onClick={() => confirm.current?.showModal()}><Pencil size={13}/>写入…</button>}
-        {!preview && <button className="pill primary" disabled={!canRun} onClick={() => execute()} title="执行只读查询"><Play size={14}/>查询</button>}
+        {!preview && <label className="db-write-toggle"><input type="checkbox" checked={writeMode} onChange={e=>setWriteMode(e.target.checked)}/>写入模式</label>}
+        {!preview && <button className="pill primary" disabled={!canRun} onClick={() => writeMode ? confirm.current?.showModal() : execute()} title={writeMode ? "确认执行写入" : "执行只读查询"}>{writeMode ? <Save size={14}/> : <Play size={14}/>} {writeMode ? "执行写入" : "查询"}</button>}
       </header>
-      {!preview && <section className="db-query-editor" aria-label="SQL 查询编辑器"><div className="db-query-editor-head"><span><FileCode2 size={14}/>SQL 查询</span><small>{active?.database || "当前连接"}</small></div><textarea className="mono" aria-label="SQL 编辑器" value={sql} spellCheck={false} onChange={e => setSql(e.target.value)}
+      {!preview && <section className="db-query-editor" aria-label="SQL 查询编辑器"><div className="db-query-editor-head"><span><FileCode2 size={14}/>SQL 查询</span><small>{active?.database || "当前连接"}</small></div><textarea className="mono" aria-label="SQL 编辑器" value={sql} spellCheck={false} onChange={e => updateActiveTab({sql:e.target.value})}
         onKeyDown={e => {
           if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -299,7 +338,7 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
           {result.write ? "影响 " + result.affected + " 行" + (result.hasMore ? " · 部分显示" : "") :
             result.rows.length ? (result.offset + 1) + "–" + (result.offset + result.rows.length) + " 行" : "0 行"}
           <span>{result.elapsedMs} ms</span>
-          {!result.write && result.rows.length > 0 && <><button className="icon" aria-label="复制结果" title="复制结果 JSON" onClick={()=>void copyResult()}><CopyIcon size={15}/></button><button className="icon" aria-label="导出 JSON" title="导出 JSON" onClick={()=>exportResult("json")}><Download size={15}/></button><button className="icon" aria-label="导出 CSV" title="导出 CSV" onClick={()=>exportResult("csv")}><Download size={15}/></button></>}
+          {!result.write && result.rows.length > 0 && <><button className="icon" aria-label="复制结果" title="复制结果 JSON" onClick={()=>void copyResult()}><CopyIcon size={15}/></button><button className="icon" aria-label="导出 JSON" title="导出 JSON" onClick={()=>exportResult("json")}><FileJson size={15}/></button><button className="icon" aria-label="导出 CSV" title="导出 CSV" onClick={()=>exportResult("csv")}><FileSpreadsheet size={15}/></button></>}
           {!result.write && !preview && <>
             <button className="icon" disabled={!result.offset} aria-label="上一页" title="上一页" onClick={() => void run({...result,offset:Math.max(0,result.offset-result.pageSize)})}><ChevronLeft size={15}/></button>
             <button className="icon" disabled={!result.hasMore} aria-label="下一页" title="下一页" onClick={() => void run({...result,offset:result.offset+result.rows.length})}><ChevronRight size={15}/></button>

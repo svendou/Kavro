@@ -1475,6 +1475,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             database_inspect,
             remote_db::remote_read,
+            remote_db::remote_execute,
             database_query,
             open_host_window,
             apply_window_preset,

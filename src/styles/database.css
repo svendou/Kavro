@@ -204,6 +204,56 @@
   background: transparent;
 }
 
+.db-workspace-tabs {
+  display: flex;
+  min-height: 38px;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px 0;
+  border-bottom: 1px solid var(--edge);
+  background: rgba(255,255,255,.018);
+}
+.db-workspace-tabs > div {
+  display: flex;
+  min-width: 0;
+  gap: 2px;
+  overflow-x: auto;
+}
+.db-workspace-tabs button:not(.icon) {
+  display: inline-flex;
+  min-width: 112px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 7px 7px 0 0;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.db-workspace-tabs button:not(.icon) > span {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.db-workspace-tabs button:not(.icon):hover {
+  color: var(--text);
+  background: var(--surface-subtle);
+}
+.db-workspace-tabs button:not(.icon).active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .db-panel-toolbar {
   min-height: 49px !important;
   padding: 7px 14px;
@@ -218,6 +268,26 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.db-write-toggle {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  color: var(--muted);
+  background: var(--surface-subtle);
+  cursor: pointer;
+}
+.db-write-toggle input {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .db-query-editor,

@@ -165,6 +165,7 @@ pub struct Page {
     has_more: bool,
     page_size: usize,
     elapsed_ms: u128,
+    affected: Option<u64>,
 }
 
 fn has_unquoted_semicolon(sql: &str) -> bool {
@@ -351,6 +352,42 @@ fn mysql_options(p: &Profile) -> sqlx::mysql::MySqlConnectOptions {
     }
 }
 
+fn write_sql(sql: &str) -> Result<String, String> {
+    let sql=sql.trim();
+    if sql.is_empty() { return Err("请输入要执行的 SQL".into()); }
+    if has_unquoted_semicolon(sql.strip_suffix(';').map(str::trim).unwrap_or(sql)) {
+        return Err("远程写入仅支持单条语句".into());
+    }
+    let sql=sql.strip_suffix(';').map(str::trim).unwrap_or(sql);
+    let keyword=sql.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    if matches!(keyword.as_str(),"select"|"with"|"show"|"describe"|"desc"|"explain") {
+        return Err("查询语句请关闭写入模式".into());
+    }
+    if !matches!(keyword.as_str(),"insert"|"update"|"delete"|"replace"|"create"|"alter"|"drop"|"truncate"|"grant"|"revoke"|"use"|"set"|"rename"|"comment") {
+        return Err("不支持的远程写入语句".into());
+    }
+    Ok(sql.to_owned())
+}
+
+async fn write(p: Profile, sql: String) -> Result<u64, String> {
+    let sql=write_sql(&sql)?;
+    match p.engine.as_str() {
+        "MySQL" | "MariaDB" | "TiDB" => {
+            let mut db=mysql_options(&p).connect().await.map_err(|e| e.to_string())?;
+            db.execute(sql.as_str()).await.map(|result| result.rows_affected()).map_err(|e| e.to_string())
+        }
+        "PostgreSQL" => {
+            let mut db=sqlx::postgres::PgConnectOptions::new_without_pgpass()
+                .host(&p.host).port(p.port).username(&p.user).password(&p.password)
+                .database(&p.database)
+                .ssl_mode(if p.disable_tls { sqlx::postgres::PgSslMode::Disable } else { sqlx::postgres::PgSslMode::VerifyFull })
+                .connect().await.map_err(|e| e.to_string())?;
+            db.execute(sql.as_str()).await.map(|result| result.rows_affected()).map_err(|e| e.to_string())
+        }
+        _ => Err("当前数据库类型暂不支持远程写入".into()),
+    }
+}
+
 async fn read(p: Profile, sql: String) -> Result<Page, String> {
     match p.engine.as_str() {
         "PostgreSQL" => read_page!(
@@ -418,6 +455,32 @@ pub async fn remote_read(
     page.elapsed_ms = started.elapsed().as_millis();
     Ok(page)
 }
+#[tauri::command]
+pub async fn remote_execute(
+    profile: Profile,
+    sql: String,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::Workspace>,
+) -> Result<Page, String> {
+    let started=std::time::Instant::now();
+    let affected=tokio::time::timeout(
+        std::time::Duration::from_secs(profile.timeout.unwrap_or(20).clamp(1,120)),
+        async move {
+            let mut profile=profile;
+            if !valid_host(&profile.host) || (!profile.proxy_host.is_empty() && !valid_host(&profile.proxy_host)) {
+                return Err("主机地址无效".into());
+            }
+            let _route=route(&mut profile,&state,window.label()).await?;
+            write(profile,sql).await
+        },
+    ).await.map_err(|_| "连接或写入超时")??;
+    Ok(Page {
+        elapsed_ms:started.elapsed().as_millis(),
+        affected:Some(affected),
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
