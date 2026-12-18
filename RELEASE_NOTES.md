@@ -1,3 +1,7 @@
+## Kavro v0.7.9
+
+- Synchronize Cargo.lock with the release version so locked multi-platform bundles build correctly.
+
 ## Kavro v0.7.8
 
 - 修复发布构建中 Cargo.lock 根包版本未同步导致的 locked 多平台打包失败。
