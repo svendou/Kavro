@@ -150,9 +150,9 @@ pub struct Profile {
     proxy_host: String,
     #[serde(default, rename = "proxyPort")]
     proxy_port: u16,
-    #[serde(default, rename =  proxyUser)]
+    #[serde(default, rename = "proxyUser")]
     proxy_user: String,
-    #[serde(default, rename = proxyPassword)]
+    #[serde(default, rename = "proxyPassword")]
     proxy_password: String,
     #[serde(default)]
     session: String,
@@ -167,6 +167,24 @@ pub struct Page {
     elapsed_ms: u128,
 }
 
+fn has_unquoted_semicolon(sql: &str) -> bool {
+    let mut quote = None;
+    let mut chars = sql.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            if ch == q && chars.peek() == Some(&q) {
+                chars.next();
+            } else if ch == q {
+                quote = None;
+            }
+        } else if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        } else if ch == ';' {
+            return true;
+        }
+    }
+    false
+}
 fn select(sql: &str, offset: u32, catalog: bool) -> Result<String, String> {
     let mut cleaned = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();
@@ -212,7 +230,7 @@ fn select(sql: &str, offset: u32, catalog: bool) -> Result<String, String> {
         return Err("远程查询包含无效字符".into());
     }
     let sql = sql.strip_suffix(';').map(str::trim).unwrap_or(sql);
-    if sql.contains(';') {
+    if has_unquoted_semicolon(sql) {
         return Err("远程查询仅支持单条语句".into());
     }
     let keyword = sql
