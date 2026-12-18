@@ -7,6 +7,14 @@ import {driver,type SshSessionOption} from "./dbProfiles";
 export const initial = {id:"",authSource:"",engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:true,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080,proxyUser:"",proxyPassword:""};export type Profile = typeof initial;
 export type Credentials = Profile & {password:string;session?:string;rememberPassword?:boolean};
 export const previewOnly=(engine:string)=>["Redis","MongoDB","Oracle","SQL Server","ClickHouse","Elasticsearch","OpenSearch"].includes(driver(engine));
+const privateHost=(host:string)=>{
+  const value=host.trim().toLowerCase();
+  if(value==="localhost" || value==="127.0.0.1" || value==="::1" || value==="[::1]")return true;
+  const parts=value.replace(/^\[/,"").replace(/\]$/,"").split(".");
+  if(parts.length!==4 || parts.some(part=>!/^\d+$/.test(part)))return false;
+  const [a,b]=parts.map(Number);
+  return a===10 || (a===172 && b>=16 && b<=31) || (a===192 && b===168);
+};
 export const caption = (p:Profile) => p.name || (p.engine === "SQLite" ? p.path.split(/[\\/]/).pop()! : p.database ? p.database + " @ " + p.host : p.host + ":" + p.port);
 export type RemotePage = {
   columns: string[];
@@ -24,6 +32,7 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
 }) {
   const [form,setForm]=useState({...profile,disableTls:profile.disableTls===true,password:""});
   const [rememberPassword,setRememberPassword]=useState(true);
+  const [tlsTouched,setTlsTouched]=useState(Boolean(profile.id));
   const [visible,setVisible]=useState(false);
   const [copyStatus,setCopyStatus]=useState("");
   async function copyPassword(){
@@ -70,7 +79,10 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
   function change(values:Partial<Credentials>){
     setCopyStatus("");
     setMessage("");
-    setForm({...form,...values});
+    if("disableTls" in values)setTlsTouched(true);
+    const next={...form,...values};
+    if("host" in values && !profile.id && !tlsTouched)next.disableTls=privateHost(String(values.host ?? ""));
+    setForm(next);
   }
   async function submit(mode:"test"|"connect"|"saveOnly"){
     const test=mode==="test";
