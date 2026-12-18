@@ -151,3 +151,25 @@
   .desk.with-assets:has(> .db-sidebar) { grid-template-columns: min(180px,40%) 6px minmax(0,1fr); }
   .db-sidebar .db-profiles small { display:none; }
 }
+.db-workspace dialog.db-picker[open] { display:flex; flex-direction:column; overflow:hidden; }
+.db-picker-head { justify-content:space-between; }
+.db-picker-head > div { min-width:0; flex:1; }
+.db-picker-categories { background:color-mix(in srgb,var(--workbench-canvas) 55%,transparent); }
+.db-picker-categories button { appearance:none; border:1px solid transparent; background:transparent; font:inherit; cursor:pointer; }
+.db-picker-categories button:hover { background:var(--surface-subtle); color:var(--text); }
+.db-picker-categories button[aria-pressed=true] { border-color:var(--accent-border); background:var(--accent-soft); color:var(--text); }
+.db-picker-toolbar { align-items:center; }
+.db-picker-toolbar input { font-size:14px; margin:0; position:static; }
+.db-picker-footer { justify-content:space-between !important; }
+.db-picker-empty { grid-column:1 / -1; min-height:120px; }
+.db-connect select { font:inherit; font-size:14px; min-height:38px; padding:6px 10px; border:1px solid var(--edge); border-radius:7px; background:var(--surface-subtle); color:var(--text); }
+.db-connect input:not([type=radio],[type=checkbox]), .db-connect select { font-size:14px; }
+.db-connect .db-tabs { min-height:42px; }
+.db-connect .db-tabs button { border-radius:7px 7px 0 0; }
+.db-connect .db-connect-section { min-height:180px; }
+.db-profile-row { display:flex; align-items:center; gap:4px; }
+.db-profile-main { flex:1; min-width:0; display:flex; align-items:center; gap:7px; }
+.db-profile-row > .icon { flex:0 0 30px; }
+.db-profile-main:hover, .db-profile-row > .icon:hover { background:var(--accent-soft); }
+.db-workspace dialog.db-edit { min-height:520px; }
+@media (max-width:620px) { .db-workspace dialog.db-edit { min-height:0; } }

@@ -1,5 +1,11 @@
 export const savedKey = "kavro-db-profiles";
 export type SshSessionOption={id:string;name:string;session:string};
+const profileIdentity=(p:Record<string,unknown>)=>{
+  const seed=[p.engine,p.host,p.port,p.database,p.user,p.name,p.path].map(v=>String(v??"")).join("|");
+  let hash=2166136261;
+  for(const char of seed){hash^=char.charCodeAt(0);hash=Math.imul(hash,16777619);}
+  return "db-"+(hash>>>0).toString(36);
+};
 export function recoverProfiles(value:unknown){
   let rejected=0;
   const valid=(Array.isArray(value)?value:[value]).flatMap(item=>{
@@ -29,7 +35,7 @@ export function cleanProfiles(value:unknown){
     const text=(key:string)=>typeof p[key]==="string"?p[key]:"";
     const host=text("host");
     if(/[\s/@?#]/.test(host))throw Error("主机仅支持域名或 IP");
-    return {engine:text("engine"),name:text("name"),host,port:Number(p.port),database:text("database"),
+    return {id:text("id")||profileIdentity(p),engine:text("engine"),name:text("name"),host,port:Number(p.port),database:text("database"),
       user:text("user"),path:p.engine==="SQLite"?text("path"):"",disableTls:p.disableTls===true,
       timeout:Number.isInteger(p.timeout)?p.timeout:20,sshHost:text("sshHost"),
       proxyHost:/^[a-zA-Z0-9.:-]+$/.test(text("proxyHost"))?text("proxyHost"):"",

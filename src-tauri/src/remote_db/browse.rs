@@ -20,7 +20,7 @@ fn oracle_page(p: Profile, object: Option<String>) -> ResultPage {
     let conn = oracle::Connection::connect(p.user, p.password, target)?;
     conn.set_call_timeout(Some(std::time::Duration::from_secs(timeout)))?;
     let sql=match object{
- None=>"SELECT object_name FROM user_objects WHERE object_type IN ('TABLE','VIEW') AND rownum<=5000 ORDER BY object_name".into(),
+ None=>"SELECT object_name FROM (SELECT object_name FROM user_objects WHERE object_type IN ('TABLE','VIEW') ORDER BY object_name) WHERE rownum<=5000".into(),
  Some(name)=>format!("SELECT * FROM \"{}\" WHERE rownum<=100",name.replace('"',"\"\""))
  };
     let rows = conn.query(&sql, &[])?;
@@ -76,7 +76,12 @@ async fn mssql(p: &Profile, object: Option<&str>) -> ResultPage {
     if object.is_none() {
         return Ok(list(parts));
     }
-    let data: Vec<Value> = serde_json::from_str(&parts.collect::<String>())?;
+    let json = parts.collect::<String>();
+    let data: Vec<Value> = if json.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&json)?
+    };
     Ok(Page {
         columns: vec!["JSON".into()],
         rows: data.iter().map(|v| vec![Some(v.to_string())]).collect(),
@@ -117,7 +122,6 @@ async fn mongo(p: &Profile, object: Option<&str>) -> ResultPage {
         host: p.host.clone(),
         port: Some(p.port),
     }];
-    opts.direct_connection = Some(true);
     if !p.disable_tls {
         opts.tls = Some(Tls::Enabled(Default::default()))
     }
@@ -126,7 +130,11 @@ async fn mongo(p: &Profile, object: Option<&str>) -> ResultPage {
             Credential::builder()
                 .username(p.user.clone())
                 .password(p.password.clone())
-                .source("admin".to_string())
+                .source(if p.database.is_empty() {
+                    "admin".to_string()
+                } else {
+                    p.database.clone()
+                })
                 .build(),
         );
     }
@@ -230,7 +238,11 @@ async fn redis_page(p: &Profile, object: Option<&str>) -> ResultPage {
             .arg(100)
             .query_async(&mut conn)
             .await?;
-        keys.extend(items.into_iter().filter_map(|v| String::from_utf8(v).ok()));
+        keys.extend(
+            items
+                .into_iter()
+                .map(|v| String::from_utf8_lossy(&v).into_owned()),
+        );
         cursor = next;
         if cursor == 0 || keys.len() >= 5000 {
             break;

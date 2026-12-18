@@ -4,7 +4,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
 import {driver,type SshSessionOption} from "./dbProfiles";
-export const initial = {engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:false,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080};
+export const initial = {id:"",engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:false,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080};
 export type Profile = typeof initial;
 export type Credentials = Profile & {password:string;session?:string};
 export const previewOnly=(engine:string)=>["Redis","MongoDB","Oracle","SQL Server","ClickHouse","Elasticsearch","OpenSearch"].includes(driver(engine));
@@ -61,32 +61,19 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
       ["Elasticsearch","OpenSearch","ClickHouse"].includes(engine)?["HTTP"]:[])];
   function change(values:Partial<Credentials>){
     setCopyStatus("");
-    if("engine" in values || "host" in values || "port" in values) {
-      hide();
-      values.disableTls=false;
-    }
     setMessage("");
     setForm({...form,...values});
   }
   async function submit(test:boolean){
-    hide();
-    setTesting(test);
-    setMessage("");
+    hide(); setTesting(test); setMessage("");
     try {
-      if(!local && (!form.host || !form.port || (!form.user && !["Redis","MongoDB","Elasticsearch","OpenSearch","ClickHouse"].includes(engine)))){
-        setTab("常规");throw Error("请检查主机、端口和用户名");
-      }
-      if(requiredDb && !form.database.trim()){setTab("数据库");throw Error(engine==="Oracle"?"请输入服务名":"请填写初始数据库");}
+      if(!local && (!form.host || !form.port || (!form.user && !["Redis","MongoDB","Elasticsearch","OpenSearch","ClickHouse"].includes(engine)))){setTab("常规"); throw Error("请检查主机、端口和用户名");}
+      if(requiredDb && !form.database.trim()){setTab("数据库"); throw Error(engine==="Oracle"?"请输入服务名":"请填写初始数据库");}
       const session=form.sshHost?sessions.find(s=>s.id===form.sshHost)?.session:undefined;
       if(form.sshHost && !session)throw Error("请先连接选中的 SSH 资产");
       await connect({...form,session},test?"test":"save");
       if(test){setFailed(false);setMessage("连接成功");}
-    } catch(e){
-      setFailed(true);
-      setMessage(/server does not support TLS/i.test(String(e))
-        ? "服务器不支持 TLS。请先确认网络可信，再取消勾选「使用 TLS」并重试。"
-        : String(e));
-    }
+    } catch(e){ setFailed(true); setMessage(/server does not support TLS/i.test(String(e))?"服务器不支持 TLS。请先确认网络可信，再取消勾选「使用 TLS」并重试。":String(e)); }
   }
   async function browse(){
     try {
@@ -110,17 +97,13 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
       <label>连接名称<input value={form.name} placeholder="可选" onChange={e=>change({name:e.target.value})}/></label>
       {local ? <div className="db-pair"><label>数据库文件<input required value={form.path} onChange={e=>change({path:e.target.value})}/></label>
         <button type="button" className="pill" onClick={()=>void browse()}><FolderOpen size={15}/>浏览</button></div> : <>
-        <div className="db-pair"><label>主机<input required placeholder="db.example.com" value={form.host} onChange={e=>change({host:e.target.value.trim(),password:""})}/></label>
-        <label>端口<input required type="number" min={1} max={65535} value={form.port||""} onChange={e=>change({port:Number(e.target.value),password:""})}/></label></div>
+        <div className="db-pair"><label>主机<input required placeholder="db.example.com" value={form.host} onChange={e=>change({host:e.target.value.trim()})}/></label>
+        <label>端口<input required type="number" min={1} max={65535} value={form.port||""} onChange={e=>change({port:Number(e.target.value)})}/></label></div>
         <label>用户名<input autoComplete="username" value={form.user} onChange={e=>change({user:e.target.value})}/></label>
         <div className="db-password">
           <label>密码<input type={visible?"text":"password"} autoComplete="off" spellCheck={false} placeholder="仅当前会话" value={form.password} onChange={e=>change({password:e.target.value})}/></label>
-          <button type="button" className="icon db-toggle" aria-label={visible?"隐藏密码":"显示密码"}
-            title={visible?"隐藏密码":"显示密码"} onClick={()=>setVisible(value=>!value)}>
-            {visible?<EyeOff size={16}/>:<Eye size={16}/>}
-          </button>
-          <button type="button" className="icon" title="复制密码" aria-label="复制密码"
-            disabled={!form.password} onClick={()=>void copyPassword()}><Copy size={16}/></button>
+          <button type="button" className="icon db-toggle" aria-label={visible?"隐藏密码":"显示密码"} title={visible?"隐藏密码":"显示密码"} onClick={()=>setVisible(value=>!value)}>{visible?<EyeOff size={16}/>:<Eye size={16}/>}</button>
+          <button type="button" className="icon" title="复制密码" aria-label="复制密码" disabled={!form.password} onClick={()=>void copyPassword()}><Copy size={16}/></button>
           <span role="status">{copyStatus}</span>
         </div>
         {engine==="Oracle" && <span>需要 Oracle Instant Client</span>}

@@ -41,15 +41,21 @@ async fn route(
             .filter(|s| s.window == label && !*s.shutdown.borrow())
             .map(|s| s.remote.clone())
             .ok_or("SSH 会话已断开")?;
-        let mut stream = remote
-            .handle
-            .channel_open_direct_tcpip(p.host.clone(), u32::from(p.port), "127.0.0.1", 0)
-            .await
-            .map_err(|e| e.to_string())?
-            .into_stream();
+        let host = p.host.clone();
+        let target_port = p.port;
         tokio::spawn(async move {
-            if let Ok((mut client, _)) = listener.accept().await {
-                let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+            while let Ok((mut client, _)) = listener.accept().await {
+                let Ok(channel) = remote
+                    .handle
+                    .channel_open_direct_tcpip(host.clone(), u32::from(target_port), "127.0.0.1", 0)
+                    .await
+                else {
+                    break;
+                };
+                let mut stream = channel.into_stream();
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+                });
             }
         })
     } else {
@@ -112,21 +118,72 @@ pub struct Page {
 }
 
 fn select(sql: &str, offset: u32, catalog: bool) -> Result<String, String> {
-    let sql = sql.trim().strip_suffix(';').unwrap_or(sql.trim()).trim();
-    if sql.contains([';', '\0'])
-        || !sql
-            .split_whitespace()
-            .next()
-            .is_some_and(|s| s.eq_ignore_ascii_case("select"))
-    {
-        return Err("远程查询仅支持单条 SELECT".into());
+    let mut cleaned = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    let mut quote = None;
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            cleaned.push(ch);
+            if ch == q && chars.peek() != Some(&q) {
+                quote = None;
+            } else if ch == q {
+                cleaned.push(chars.next().unwrap_or(q));
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            cleaned.push(ch);
+            continue;
+        }
+        if ch == '-' && chars.peek() == Some(&'-') {
+            while let Some(c) = chars.next() {
+                if c == '\n' {
+                    cleaned.push(c);
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(c) = chars.next() {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    let sql = cleaned.trim();
+    if sql.as_bytes().contains(&0) {
+        return Err("远程查询包含无效字符".into());
+    }
+    let sql = sql.strip_suffix(';').map(str::trim).unwrap_or(sql);
+    if sql.contains(';') {
+        return Err("远程查询仅支持单条语句".into());
+    }
+    let keyword = sql
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        keyword.as_str(),
+        "select" | "with" | "show" | "describe" | "desc" | "explain"
+    ) {
+        return Err("远程查询仅支持只读语句".into());
+    }
+    if matches!(keyword.as_str(), "show" | "describe" | "desc" | "explain") {
+        return Ok(format!("{sql} LIMIT 101 OFFSET {offset}"));
     }
     let order = if catalog { " ORDER BY 1" } else { "" };
     Ok(format!(
         "SELECT * FROM (\n{sql}\n) AS kavro_page{order} LIMIT 101 OFFSET {offset}"
     ))
 }
-
 // Raw SQL uses the text protocol. PostgreSQL's byte slice decoder expects binary bytea.
 fn pg_cell(row: &sqlx::postgres::PgRow, i: usize) -> sqlx::Result<Option<&[u8]>> {
     Ok(row
@@ -248,6 +305,15 @@ async fn read(p: Profile, sql: String) -> Result<Page, String> {
         _ => Err("未知数据库类型".into()),
     }
 }
+fn valid_host(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".:-[]%".contains(c))
+        && !value.contains("..")
+}
+
 #[tauri::command]
 pub async fn remote_read(
     profile: Profile,
@@ -263,15 +329,8 @@ pub async fn remote_read(
         std::time::Duration::from_secs(profile.timeout.unwrap_or(20).clamp(1, 120)),
         async move {
             let mut profile = profile;
-            if profile.host.is_empty()
-                || !profile
-                    .host
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || ".-_:".contains(c))
-                || !profile
-                    .proxy_host
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+            if !valid_host(&profile.host)
+                || (!profile.proxy_host.is_empty() && !valid_host(&profile.proxy_host))
             {
                 return Err("主机地址无效".into());
             }
@@ -294,6 +353,20 @@ pub async fn remote_read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn select_accepts_comments_cte_and_string_semicolons() {
+        assert!(select("-- note\nSELECT ';'", 0, false).is_ok());
+        assert!(select("WITH items AS (SELECT 1) SELECT * FROM items", 0, false).is_ok());
+        assert!(select("SHOW TABLES", 0, false).is_ok());
+        assert!(select("SELECT 1; DROP TABLE t", 0, false).is_err());
+        assert!(select("DELETE FROM t", 0, false).is_err());
+    }
+    #[test]
+    fn host_validation_accepts_ipv6_and_rejects_spaces() {
+        assert!(valid_host("[2001:db8::1]"));
+        assert!(valid_host("proxy.example.com"));
+        assert!(!valid_host("proxy host"));
+    }
     #[test]
     fn only_accept_tidb_read_only_noop() {
         let message = "function READ ONLY has only noop implementation in tidb now, use tidb_enable_noop_functions to enable these functions";

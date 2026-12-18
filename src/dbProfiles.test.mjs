@@ -26,3 +26,9 @@ test("engine defaults and compatibility presets",()=>{
  assert.equal(driver("Valkey"),"Redis");
  assert.equal(driver("Aurora PostgreSQL"),"PostgreSQL");
 });
+test("profiles get stable IDs and preserve them through sync",()=>{
+ const [first]=cleanProfiles([{engine:"MySQL",host:"localhost",port:3306,user:"reader"}]);
+ const [second]=cleanProfiles([first]);
+ assert.match(first.id,/^db-/);
+ assert.equal(second.id,first.id);
+});

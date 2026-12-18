@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Columns3, Database, Eye, Plus, Pencil, Play, RefreshCw, Search, ShieldCheck, Table2, Unplug } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns3, Database, Eye, Plus, Pencil, Play, RefreshCw, Search, ShieldCheck, Table2, Unplug, Copy as CopyIcon, Download, Plug } from "lucide-react";
 import { createPortal } from "react-dom";
 import {DatabaseConnect, caption, initial, remote, previewOnly, type Profile, type Credentials, type RemotePage} from "./DatabaseConnect";
 import { request } from "./data";
@@ -74,6 +74,7 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
     setSearch("");
     if(!busy)picker.current?.showModal();
   }
+  function deleteProfile(id:string){ const next=profiles.filter(p=>p.id!==id); updateConfig({[savedKey]:cleanProfiles(next)}); setProfiles(next); if(editing?.id===id)setEditing(undefined); }
   const [active,setActive]=useState<Credentials>();
   const [server,setServer]=useState<Credentials>();
   const local=active?.engine==="SQLite";
@@ -104,7 +105,7 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
       if(action==="test")return;
       if(action==="save"){
         const [safe]=cleanProfiles([profile]);
-        const saved=[safe,...profiles.filter(p=>p!==editing && JSON.stringify(p)!==JSON.stringify(safe))];
+        const saved=[safe,...profiles.filter(p=>p.id!==editing?.id && p.id!==safe.id)];
         updateConfig({[savedKey]:cleanProfiles(saved)});
         setProfiles(saved);
       }
@@ -158,22 +159,21 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
   function execute(write = false) {
     if (canRun) void run({sql, label: write ? "写入" : "查询", offset: 0, write});
   }
-
+  async function copyResult(){ if(!result)return; await navigator.clipboard.writeText(JSON.stringify({columns:result.columns,rows:result.rows},null,2)); }
+  function exportResult(format:"json"|"csv"){
+    if(!result)return;
+    const text=format==="json"?JSON.stringify({columns:result.columns,rows:result.rows},null,2):[result.columns.join("\t"),...result.rows.map(row=>row.map(value=>String(value??"")).join("\t"))].join("\n");
+    const url=URL.createObjectURL(new Blob([text],{type:format==="json"?"application/json":"text/csv"}));
+    const link=document.createElement("a"); link.href=url; link.download="kavro-result."+format; link.click(); URL.revokeObjectURL(url);
+  }
   return <section className="db-workspace" aria-label="数据库工作区" aria-busy={busy}>
-    {sidebar && createPortal(<aside onContextMenu={e=>{
-      if((e.target as HTMLElement).closest("input,button,summary"))return;
-      e.preventDefault();
-      openPicker();
-    }}>
+    {sidebar && createPortal(<aside>
       <header><Database size={16}/><strong>数据库</strong>
         <button className="icon" disabled={busy} title="新建连接" aria-label="新建连接" onClick={openPicker}><Plus size={16}/></button>
         <button className="icon" title="刷新对象" aria-label="刷新对象" disabled={!ready} onClick={() => server ? void selectDatabase(active!.database) : active && void connect(active,"refresh").catch(e=>setError(String(e)))}><RefreshCw size={15}/></button>
       </header>
       <div className="db-profiles">
-        {profiles.map((p,i)=><button key={i} disabled={busy} onClick={()=>setEditing(p)} title={caption(p)}>
-          <Database size={14}/><span>{caption(p)}</span><small>{p.engine}</small>
-        </button>)}
-      </div>
+        {profiles.map(p=><div className="db-profile-row" key={p.id}><button className="db-profile-main" disabled={busy} onClick={()=>setEditing(p)} title={caption(p)}><Database size={14}/><span>{caption(p)}</span><small>{p.engine}</small></button>{(p.engine==="SQLite" || ["Redis","MongoDB","Elasticsearch","OpenSearch","ClickHouse"].includes(driver(p.engine))) && <button className="icon" disabled={busy} title="快捷连接" aria-label="快捷连接" onClick={()=>void connect({...p,password:""},"save").catch(e=>setError(String(e)))}><Plug size={14}/></button>}<button className="icon" disabled={busy} title="复制连接" aria-label="复制连接" onClick={()=>{const copy={...p,id:"",name:p.name?p.name+" 副本":"副本"}; const [safe]=cleanProfiles([copy]); const next=[safe,...profiles]; updateConfig({[savedKey]:cleanProfiles(next)}); setProfiles(next);}}><Plus size={14}/></button><button className="icon" disabled={busy} title="删除连接" aria-label="删除连接" onClick={()=>deleteProfile(p.id)}><Unplug size={14}/></button></div>)}      </div>
       {server && active?.database && <button className="pill" disabled={!ready} onClick={()=>void selectDatabase("")}><ChevronLeft size={14}/>切换数据库</button>}
       {info && <label><Search size={14}/><input type="search" placeholder={server && !active?.database?"搜索数据库":"搜索表和视图"} aria-label="搜索对象" value={filter} onChange={e => setFilter(e.target.value)}/></label>}
       <div className="db-tree">
@@ -210,15 +210,16 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
           {Object.keys(databaseCategories).map(category=><button type="button" key={category} aria-pressed={databaseCategory===category} onClick={()=>setDatabaseCategory(category)}>{category}<span>{databaseCategories[category].length}</span></button>)}
         </nav>
         <section className="db-picker-content">
-          <div className="db-picker-toolbar"><input type="search" autoFocus placeholder="搜索数据库类型" aria-label="搜索数据库类型" value={search} onChange={e=>setSearch(e.target.value)}/><span>{Object.values(databaseCategories).flat().filter(e=>e.toLowerCase().includes(search.trim().toLowerCase())).length} 种</span></div>
+          <div className="db-picker-toolbar"><Search size={15}/><input type="search" autoFocus placeholder="搜索数据库类型" aria-label="搜索数据库类型" value={search} onChange={e=>setSearch(e.target.value)}/><span>{(search.trim()?Object.values(databaseCategories).flat():databaseCategories[databaseCategory]).filter(e=>e.toLowerCase().includes(search.trim().toLowerCase())).length} 种</span></div>
           <div className="db-picker-grid">
-            {databaseCategories[databaseCategory].filter(engine=>engine.toLowerCase().includes(search.trim().toLowerCase())).map(engine=>{
+            {(search.trim()?Object.values(databaseCategories).flat():databaseCategories[databaseCategory]).filter(engine=>engine.toLowerCase().includes(search.trim().toLowerCase())).map(engine=>{
               const port=ports[engine];
               return <button type="button" className="db-engine-card" key={engine} onClick={()=>{
                 picker.current?.close();
                 setEditing({...initial,engine,port,database:driver(engine)==="PostgreSQL"?"postgres":driver(engine)==="Redis"?"0":""});
               }}><span className="db-engine-icon"><Database size={19}/></span><strong>{engine}</strong><small>{port || "本地文件"}</small><ChevronRight size={15}/></button>;
             })}
+            {!(search.trim()?Object.values(databaseCategories).flat():databaseCategories[databaseCategory]).some(engine=>engine.toLowerCase().includes(search.trim().toLowerCase())) && <p className="db-picker-empty">没有匹配的数据库类型</p>}
           </div>
         </section>
       </div>
@@ -252,6 +253,7 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
           {result.write ? "影响 " + result.affected + " 行" + (result.hasMore ? " · 部分显示" : "") :
             result.rows.length ? (result.offset + 1) + "–" + (result.offset + result.rows.length) + " 行" : "0 行"}
           <span>{result.elapsedMs} ms</span>
+          {!result.write && result.rows.length > 0 && <><button className="icon" aria-label="复制结果" title="复制结果 JSON" onClick={()=>void copyResult()}><CopyIcon size={15}/></button><button className="icon" aria-label="导出 JSON" title="导出 JSON" onClick={()=>exportResult("json")}><Download size={15}/></button><button className="icon" aria-label="导出 CSV" title="导出 CSV" onClick={()=>exportResult("csv")}><Download size={15}/></button></>}
           {!result.write && !preview && <>
             <button className="icon" disabled={!result.offset} aria-label="上一页" title="上一页" onClick={() => void run({...result,offset:Math.max(0,result.offset-result.pageSize)})}><ChevronLeft size={15}/></button>
             <button className="icon" disabled={!result.hasMore} aria-label="下一页" title="下一页" onClick={() => void run({...result,offset:result.offset+result.rows.length})}><ChevronRight size={15}/></button>
