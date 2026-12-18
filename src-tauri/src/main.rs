@@ -794,6 +794,7 @@ fn default_terminal_log_directory(app: AppHandle) -> Reply<String> {
 async fn open_ssh(
     id: String,
     host: ssh::Connection,
+    fresh_transport: Option<bool>,
     enhanced: Option<bool>,
     follow_file_colors: Option<bool>,
     compact_prompt: Option<bool>,
@@ -817,7 +818,7 @@ async fn open_ssh(
         });
         let reused = identity
             .as_ref()
-            .filter(|_| !fresh)
+            .filter(|_| !fresh && !fresh_transport.unwrap_or(false))
             .and_then(|identity| sessions.reusable_remote(window.label(), identity, generation));
         (generation, reused)
     };

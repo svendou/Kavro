@@ -997,7 +997,9 @@ function App() {
   }
   function reconnect(entry: WorkspaceTab, host = hosts.find((item) => item.id === entry.host?.id) ?? entry.host,
     paneId = entry.focusedPaneId, automatic = false) {
-    if (!host || entry.container || restoringSession.current.has(entry.id)) return;
+    if (!host || entry.container) return;
+    const restoring = restoringSession.current.get(entry.id);
+    if (restoring && (automatic || (restoring !== paneId && entry.panes.some(p => p.id === restoring && online[p.id] !== false)))) return;
     const sameEndpoint = sameSshHost(entry.host, host);
     const source = sameEndpoint ? entry.panes.find((pane) => online[pane.id] && pane.id !== paneId) : undefined;
     const targeted = entry.panes.find((pane) => pane.id === paneId);
@@ -1018,7 +1020,7 @@ function App() {
       const next = replacements.get(pane.id);
       if (!next) return pane;
       // Open through the credential-aware entry point even if a sibling is online.
-      if (pane.id === paneId) return { id: next, host };
+      if (pane.id === paneId) return { id: next, host, freshTransport: true, zoomSize: pane.zoomSize };
       return { id: next, source: fresh, waitingForSource: true };
     });
     if (automatic) reconnectAttempts.current.set(entry.id, (reconnectAttempts.current.get(entry.id) ?? 0) + 1);

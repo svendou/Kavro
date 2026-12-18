@@ -795,6 +795,32 @@ pub struct Metrics {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn handshake_timeout_allows_another_connection() {
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = || serde_json::from_value(serde_json::json!({
+            "id":"fixture", "hostname":"127.0.0.1", "username":"fixture",
+            "port":listener.local_addr().unwrap().port(), "settings":{"timeout":5}
+        })).unwrap();
+        let (first, stalled) = tokio::join!(
+            super::Remote::connect(host(), |_| {}),
+            listener.accept()
+        );
+        assert!(matches!(first, Err(ref e) if e == "SSH 握手超时"));
+        let (_, original) = stalled.unwrap();
+        let (second, retry) = tokio::join!(
+            super::Remote::connect(host(), |_| {}),
+            async {
+                let (socket, addr) = listener.accept().await.unwrap();
+                drop(socket);
+                addr
+            }
+        );
+        assert_ne!(original, retry);
+        assert!(matches!(second, Err(ref e) if e.starts_with("SSH 握手失败")));
+    }
+
     #[test]
     fn docker_ids_cannot_supply_shell_arguments() {
         use super::docker_id;

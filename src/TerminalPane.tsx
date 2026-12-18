@@ -974,7 +974,9 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
             receivedPrompt = false;
             setShellReady(false);
             setStatus("正在连接 SSH 主机…");
-            response = await request<OpenResult>("open_ssh", { ...args, host, events: terminalEvents() });
+            response = await request<OpenResult>("open_ssh", {
+              ...args, host, freshTransport: pane.freshTransport, events: terminalEvents(),
+            });
             if (response.type === "connected") {
               if (mounted) {
                 saveTrust(pane.host, host.fingerprint, pane.id);
@@ -1229,7 +1231,10 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
         {status.startsWith("正在") ? <LoaderCircle className="spin" size={17} /> : <TerminalSquare size={17} />}
         <span>{retrying ? "将在 " + retryIn + " 秒后进行第 " + (retry + 1) + "/5 次重连" : status || "SSH 会话已断开"}</span>
         {retrying && <button type="button" className="pill" onClick={() => setCancelledRetry(true)}>取消重试</button>}
-        {closed && reconnect && <button className="pill primary" onClick={() => reconnect()}>重新连接</button>}
+        {closed && reconnect && <button type="button" className="pill primary" onClick={() => {
+          setCancelledRetry(true);
+          reconnect();
+        }}>重新连接</button>}
       </div>}
     </div>
   );

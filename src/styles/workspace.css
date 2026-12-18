@@ -246,7 +246,8 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .pane-label { display: flex; align-items: center; justify-content: space-between; padding-inline: 7px; background: var(--surface-toolbar); color: var(--muted); font-size: 11px; }
 .pane-label .icon { width: 22px; height: 22px; }
 .terminal-pane { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-.terminal-canvas { position: absolute; inset: 10px 6px 6px 10px; }
+.terminal-canvas { position: absolute; inset: 10px 6px 6px 10px; isolation: isolate; }
+.terminal-pane:has(.terminal-status) .terminal-canvas { pointer-events: none; }
 .terminal-status { position: absolute; z-index: 1; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 16px; text-align: center; overflow-wrap: anywhere; color: var(--muted); background: var(--recess); }
 .terminal-startup-hint { position: absolute; z-index: 1; bottom: 9px; right: 12px; color: var(--terminal-fg, var(--muted)); opacity: .75; font-size: 12px; pointer-events: none; }
 .dock-space { display: flex; flex: 0 1 41%; min-height: 205px; }
