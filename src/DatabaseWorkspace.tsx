@@ -10,6 +10,12 @@ type QueryResult = RemotePage & { affected?: number };
 type Preview = { sql: string; label: string; objectName?: string; offset: number; write?: boolean };
 import {cleanProfiles,savedKey,ports,driver,recoverProfiles,type SshSessionOption} from "./dbProfiles";
 import {updateConfig} from "./settings";
+const databaseCategories: Record<string, string[]> = {
+  "常用": ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
+  "兼容数据库": ["TiDB", "OceanBase (MySQL)", "Aurora MySQL", "Aurora PostgreSQL", "CockroachDB", "YugabyteDB YSQL", "PolarDB MySQL"],
+  "轻量数据库": ["SQLite", "Redis", "Valkey", "KeyDB", "MongoDB"],
+  "分析与搜索": ["ClickHouse", "Elasticsearch", "OpenSearch"],
+};
 async function catalogRows(profile:Credentials,sql:string){
   const rows:RemotePage["rows"]=[];
   for(;;){
@@ -51,6 +57,7 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
   }
   const [profiles,setProfiles]=useState<Profile[]>(loadProfiles);
   const [search,setSearch]=useState("");
+  const [databaseCategory,setDatabaseCategory]=useState("常用");
   useEffect(()=>{
     const reload=()=>{setProfiles(loadProfiles());setEditing(undefined);};
     window.addEventListener("kavro-config-restored",reload);
@@ -197,16 +204,25 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
       </div>
     </aside>,sidebar)}
     <dialog ref={picker} className="db-picker" aria-label="选择数据库类型">
-      <h3>新建连接</h3>
-      <input type="search" autoFocus placeholder="搜索数据库类型" aria-label="搜索数据库类型" value={search} onChange={e=>setSearch(e.target.value)}/>
-      {Object.entries(ports).filter(([engine])=>engine.toLowerCase().includes(search.trim().toLowerCase())).map(([engine,port])=>
-        <button key={engine} onClick={()=>{
-          picker.current?.close();
-          setEditing({...initial,engine,port,database:driver(engine)==="PostgreSQL"?"postgres":driver(engine)==="Redis"?"0":""});
-        }}>
-          <Database size={16}/><strong>{engine}</strong><small>{port || "本地文件"}</small><ChevronRight size={14}/>
-        </button>)}
-      <footer><button className="pill" onClick={()=>picker.current?.close()}>取消</button></footer>
+      <header className="db-picker-head"><div><span className="eyebrow">DATABASE CONNECTION</span><h3>新建连接</h3></div><button className="icon" aria-label="关闭" onClick={()=>picker.current?.close()}>×</button></header>
+      <div className="db-picker-body">
+        <nav className="db-picker-categories" aria-label="数据库分类">
+          {Object.keys(databaseCategories).map(category=><button type="button" key={category} aria-pressed={databaseCategory===category} onClick={()=>setDatabaseCategory(category)}>{category}<span>{databaseCategories[category].length}</span></button>)}
+        </nav>
+        <section className="db-picker-content">
+          <div className="db-picker-toolbar"><input type="search" autoFocus placeholder="搜索数据库类型" aria-label="搜索数据库类型" value={search} onChange={e=>setSearch(e.target.value)}/><span>{Object.values(databaseCategories).flat().filter(e=>e.toLowerCase().includes(search.trim().toLowerCase())).length} 种</span></div>
+          <div className="db-picker-grid">
+            {databaseCategories[databaseCategory].filter(engine=>engine.toLowerCase().includes(search.trim().toLowerCase())).map(engine=>{
+              const port=ports[engine];
+              return <button type="button" className="db-engine-card" key={engine} onClick={()=>{
+                picker.current?.close();
+                setEditing({...initial,engine,port,database:driver(engine)==="PostgreSQL"?"postgres":driver(engine)==="Redis"?"0":""});
+              }}><span className="db-engine-icon"><Database size={19}/></span><strong>{engine}</strong><small>{port || "本地文件"}</small><ChevronRight size={15}/></button>;
+            })}
+          </div>
+        </section>
+      </div>
+      <footer className="db-picker-footer"><span>请选择数据库类型，下一步填写连接信息</span><button className="pill" onClick={()=>picker.current?.close()}>取消</button></footer>
     </dialog>
     <dialog ref={editor} className="db-edit" aria-label="连接设置" onCancel={e=>{
       e.preventDefault();
