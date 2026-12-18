@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Copy, Database, Eye, EyeOff, FolderOpen, Plug, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Copy, Database, Eye, EyeOff, FolderOpen, Plug, ShieldCheck } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
@@ -61,6 +61,7 @@ export function DatabaseConnect({
   profile,
   busy,
   connect,
+  back,
   cancel,
   sessions,
 }: {
@@ -68,11 +69,11 @@ export function DatabaseConnect({
   profile: Profile;
   busy: boolean;
   connect: (p: Credentials, action: "test" | "save" | "saveOnly") => Promise<void>;
+  back?: () => void;
   cancel?: () => void;
 }) {
   const [form, setForm] = useState({ ...profile, password: "" });
   const [rememberPassword, setRememberPassword] = useState(profile.id ? profile.rememberPassword : true);
-  const [consent,setConsent]=useState(false);
   const [visible, setVisible] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
   const passwordDirty = useRef(false);
@@ -119,52 +120,17 @@ export function DatabaseConnect({
   const local = form.engine === "SQLite";
   const engine = driver(form.engine);
   const requiredDb = ["Oracle", "PostgreSQL"].includes(engine);
-  const [tab, setTab] = useState("常规");
-  const tabs = [
-    "常规",
-    "高级",
-    ...(!["Elasticsearch", "OpenSearch"].includes(engine) ? ["数据库"] : []),
-    "SSL",
-    ...(["MySQL", "TiDB", "MariaDB", "PostgreSQL", "Redis", "SQL Server"].includes(engine)
-      ? ["SSH", "HTTP"]
-      : ["Elasticsearch", "OpenSearch", "ClickHouse"].includes(engine)
-        ? ["HTTP"]
-        : []),
-  ];
+  const [tab, setTab] = useState("连接");
+  const tabs = ["连接", "网络与高级"];
+  const tunnel = ["MySQL", "TiDB", "MariaDB", "PostgreSQL", "Redis", "SQL Server"].includes(engine);
   function change(values: Partial<Credentials>) {
     setCopyStatus("");
     setMessage("");
     if ("password" in values) passwordDirty.current = true;
-    setConsent(false);
-    const next = { ...form, ...values };
-    if (
-      profile.id &&
-      (
-        [
-          "host",
-          "port",
-          "user",
-          "sshHost",
-          "proxyHost",
-          "proxyPort",
-          "socket",
-          "disableTls",
-          "authSource",
-        ] as const
-      ).some((k) => next[k] !== form[k])
-    ) {
-      passwordDirty.current = true;
-      next.password = "";
-      setVisible(false);
-    }
-    setForm(next);
+    setForm((current) => ({ ...current, ...values }));
   }
   async function submit(mode: "test" | "connect" | "saveOnly") {
     const test = mode === "test";
-    if(!test&&!local&&rememberPassword&&form.password&&(!profile.id||!profile.rememberPassword||passwordDirty.current)&&!consent){
-      setConsent(true);
-      return;
-    }
     hide();
     setTesting(test);
     setMessage("");
@@ -176,17 +142,17 @@ export function DatabaseConnect({
           !form.port ||
           (!form.user && !["Redis", "MongoDB", "Elasticsearch", "OpenSearch", "ClickHouse"].includes(engine)))
       ) {
-        setTab("常规");
+        setTab("连接");
         throw Error("请检查主机、端口和用户名");
       }
       if (mode !== "saveOnly" && requiredDb && !form.database.trim()) {
-        setTab("数据库");
+        setTab("连接");
         throw Error(engine === "Oracle" ? "请输入服务名" : "请填写初始数据库");
       }
       const session = form.sshHost ? sessions.find((s) => s.id === form.sshHost)?.session : undefined;
       if (mode !== "saveOnly" && form.sshHost && !session) throw Error("请先连接选中的 SSH 资产");
       if (!form.disableTls && !!form.cert !== !!form.key) {
-        setTab("SSL");
+        setTab("网络与高级");
         throw Error("客户端证书和密钥需要一起设置");
       }
       if (
@@ -284,6 +250,7 @@ export function DatabaseConnect({
           e.preventDefault();
           if ((ssh && !form.sshHost) || (http && !form.proxyHost)) {
             setFailed(true);
+            setTab("网络与高级");
             setMessage(ssh ? "请选择 SSH 资产" : "请填写代理地址");
             return;
           }
@@ -291,13 +258,13 @@ export function DatabaseConnect({
             !local &&
             (!form.host.trim() || !Number.isInteger(form.port) || form.port < 1 || form.port > 65535)
           ) {
-            setTab("常规");
+            setTab("连接");
             setFailed(true);
             setMessage("主机或端口无效");
             return;
           }
           if (form.timeout < 1 || form.timeout > 120 || form.maxConnections < 1 || form.maxConnections > 10) {
-            setTab("高级");
+            setTab("网络与高级");
             setFailed(true);
             setMessage("超时范围 1–120 秒，连接数范围 1–10");
             return;
@@ -305,25 +272,31 @@ export function DatabaseConnect({
           void submit(form.autoConnect ? "connect" : "saveOnly");
         }}
       >
-        {!local && (
+        {(!local || back) && (
           <nav className="db-tabs">
-            {tabs.map((t) => (
-              <button
-                type="button"
-                key={t}
-                aria-pressed={tab === t}
-                onClick={() => {
-                  hide();
-                  setTab(t);
-                }}
-              >
-                {t}
-              </button>
-            ))}
+            {back && (
+              <IconButton label="返回重选类型" disabled={busy} onClick={back}>
+                <ArrowLeft size={16} />
+              </IconButton>
+            )}
+            {!local &&
+              tabs.map((t) => (
+                <button
+                  type="button"
+                  key={t}
+                  aria-pressed={tab === t}
+                  onClick={() => {
+                    hide();
+                    setTab(t);
+                  }}
+                >
+                  {t}
+                </button>
+              ))}
           </nav>
         )}
         <fieldset className="dialog-content form-grid" disabled={busy}>
-          {tab === "常规" && (
+          {tab === "连接" && (
             <>
               <label>
                 连接名
@@ -378,7 +351,7 @@ export function DatabaseConnect({
               )}
             </>
           )}
-          {tab === "高级" && (
+          {tab === "网络与高级" && (
             <>
               {field("请求超时（秒）", "timeout", "number")}
               {sql && field("最大连接数", "maxConnections", "number")}
@@ -407,7 +380,7 @@ export function DatabaseConnect({
               </label>
             </>
           )}
-          {tab === "数据库" && (
+          {tab === "连接" && !local && !["Elasticsearch", "OpenSearch"].includes(engine) && (
             <>
               {field(
                 engine === "Oracle" ? "服务名" : engine === "Redis" ? "数据库编号" : "初始数据库",
@@ -461,7 +434,7 @@ export function DatabaseConnect({
               )}
             </>
           )}
-          {tab === "SSL" && (
+          {tab === "网络与高级" && (
             <>
               <label className="checkbox">
                 <input
@@ -471,8 +444,8 @@ export function DatabaseConnect({
                 />
                 使用 SSL
               </label>
-              {sql && (
-                <fieldset disabled={form.disableTls}>
+              {sql && !form.disableTls && (
+                <fieldset>
                   <legend>证书验证</legend>
                   {file("客户端密钥", "key")}
                   {file("客户端证书", "cert")}
@@ -481,7 +454,7 @@ export function DatabaseConnect({
               )}
             </>
           )}
-          {tab === "SSH" && (
+          {tab === "网络与高级" && tunnel && (
             <>
               <label className="checkbox">
                 <input
@@ -495,46 +468,51 @@ export function DatabaseConnect({
                 />
                 使用 SSH 隧道
               </label>
-              <label>
-                SSH 资产
-                <SelectField
-                  disabled={!ssh}
-                  label="SSH 资产"
-                  value={form.sshHost}
-                  change={(sshHost) => change({ sshHost })}
-                  options={[
-                    { value: "", label: "选择已连接的资产" },
-                    ...sessions.map((s) => ({ value: s.id, label: s.name })),
-                  ]}
-                  selectedLabel={
-                    form.sshHost && !sessions.some((s) => s.id === form.sshHost) ? "资产未连接" : undefined
-                  }
-                />
-              </label>
+              {ssh && (
+                <label>
+                  SSH 资产
+                  <SelectField
+                    disabled={!ssh}
+                    label="SSH 资产"
+                    value={form.sshHost}
+                    change={(sshHost) => change({ sshHost })}
+                    options={[
+                      { value: "", label: "选择已连接的资产" },
+                      ...sessions.map((s) => ({ value: s.id, label: s.name })),
+                    ]}
+                    selectedLabel={
+                      form.sshHost && !sessions.some((s) => s.id === form.sshHost) ? "资产未连接" : undefined
+                    }
+                  />
+                </label>
+              )}
             </>
           )}
-          {tab === "HTTP" && (
-            <>
-              <label className="checkbox">
-                <input
-                  type="checkbox"
-                  checked={http}
-                  onChange={(e) => {
-                    setHttp(e.target.checked);
-                    setSsh(false);
-                    change({ sshHost: "", proxyHost: "" });
-                  }}
-                />
-                使用 HTTP 代理
-              </label>
-              <fieldset disabled={!http}>
-                {field("代理主机", "proxyHost")}
-                {field("端口", "proxyPort", "number")}
-                {field("用户名", "proxyUser")}
-                {field("密码（本次）", "proxyPassword", "password")}
-              </fieldset>
-            </>
-          )}
+          {tab === "网络与高级" &&
+            (tunnel || ["Elasticsearch", "OpenSearch", "ClickHouse"].includes(engine)) && (
+              <>
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={http}
+                    onChange={(e) => {
+                      setHttp(e.target.checked);
+                      setSsh(false);
+                      change({ sshHost: "", proxyHost: "" });
+                    }}
+                  />
+                  使用 HTTP 代理
+                </label>
+                {http && (
+                  <fieldset>
+                    {field("代理主机", "proxyHost")}
+                    {field("端口", "proxyPort", "number")}
+                    {field("用户名", "proxyUser")}
+                    {field("密码（本次）", "proxyPassword", "password")}
+                  </fieldset>
+                )}
+              </>
+            )}
         </fieldset>
         {(message || copyStatus) && (
           <output
@@ -549,9 +527,8 @@ export function DatabaseConnect({
             <Plug size={14} />
             {testing && busy ? "测试中…" : "测试连接"}
           </button>
-          {consent&&<button type="button" className="pill" onClick={()=>{setConsent(false);setRememberPassword(false)}}>不保存密码</button>}
           <button className="pill primary" disabled={busy}>
-            {consent?"确认存入系统钥匙串":"确定"}
+            确定
           </button>
           <button type="button" className="pill" disabled={busy} onClick={cancel}>
             取消

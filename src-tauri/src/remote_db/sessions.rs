@@ -28,7 +28,43 @@ impl Key {
         })
     }
 }
-type Registry = HashMap<Key, (Instant, Pools, Option<std::sync::Arc<super::Route>>)>;
+pub(super) struct Cleanup {
+    pool: Pools,
+    timer: Option<tokio::task::AbortHandle>,
+    runtime: tokio::runtime::Handle,
+}
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(handle) = self.timer.take() {
+            handle.abort()
+        }
+        let pool = self.pool.clone();
+        self.runtime.spawn(async move {
+            match pool {
+                Pools::Pg(p) => p.close().await,
+                Pools::Mysql(m) => m.close().await,
+            }
+        });
+    }
+}
+impl Pools {
+    pub(super) fn temporary(&self, profile: &Profile) -> Option<Cleanup> {
+        profile.id.is_empty().then(|| Cleanup {
+            pool: self.clone(),
+            timer: None,
+            runtime: tokio::runtime::Handle::current(),
+        })
+    }
+}
+type Registry = HashMap<
+    Key,
+    (
+        Instant,
+        Pools,
+        Option<std::sync::Arc<super::Route>>,
+        Cleanup,
+    ),
+>;
 pub(super) async fn routed(
     p: &mut Profile,
     state: &crate::Workspace,
@@ -51,7 +87,7 @@ pub(super) async fn routed(
             .get_or_init(Default::default)
             .lock()
             .map_err(|_| "会话管理器不可用")?;
-        if let Some((last, pool, Some(route))) = map.get_mut(&key) {
+        if let Some((last, pool, Some(route), _)) = map.get_mut(&key) {
             if last.elapsed() < IDLE && !route.0.is_finished() {
                 *last = Instant::now();
                 return Ok((pool.clone(), Some(route.clone())));
@@ -124,8 +160,8 @@ fn register(
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| "会话管理器不可用")?;
-    sessions.retain(|_, (last, _, _)| last.elapsed() < IDLE);
-    if let Some((time, pool, _)) = sessions.get_mut(&key) {
+    sessions.retain(|_, (last, _, _, _)| last.elapsed() < IDLE);
+    if let Some((time, pool, _, _)) = sessions.get_mut(&key) {
         *time = Instant::now();
         return Ok(pool.clone());
     }
@@ -139,15 +175,15 @@ fn register(
         }
     }
     let pool = create()?;
-    sessions.insert(key.clone(), (Instant::now(), pool.clone(), route));
-    tokio::spawn(async move {
+    let session_key = key.clone();
+    let timer = tokio::spawn(async move {
         let mut remaining = IDLE;
         loop {
             tokio::time::sleep(remaining).await;
             let Ok(mut map) = SESSIONS.get().unwrap().lock() else {
                 break;
             };
-            let Some((last, _, _)) = map.get(&key) else {
+            let Some((last, _, _, _)) = map.get(&key) else {
                 break;
             };
             remaining = IDLE.saturating_sub(last.elapsed());
@@ -157,6 +193,12 @@ fn register(
             }
         }
     });
+    let cleanup = Cleanup {
+        pool: pool.clone(),
+        timer: Some(timer.abort_handle()),
+        runtime: tokio::runtime::Handle::current(),
+    };
+    sessions.insert(session_key, (Instant::now(), pool.clone(), route, cleanup));
     Ok(pool)
 }
 

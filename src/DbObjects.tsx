@@ -4,6 +4,13 @@ import { request } from "./data";
 import { wire, type Target, type Page } from "./dbClient";
 import { driver } from "./dbProfiles";
 
+function documentId(value: string, index: number) {
+  try {
+    return JSON.stringify(JSON.parse(value)?._id) ?? String(index + 1);
+  } catch {
+    return "无效文档 " + (index + 1);
+  }
+}
 export function DbObjects({
   p,
   name,
@@ -72,13 +79,18 @@ export function DbObjects({
               { value: "", label: "选择文档" },
               ...rows.map((v, i) => ({
                 value: String(i),
-                label: JSON.stringify(JSON.parse(v)._id) ?? String(i + 1),
+                label: documentId(v, i),
               })),
             ]}
             change={(k) => {
               if (k) {
                 saveDocuments(rows);
-                edit(JSON.stringify(JSON.parse(rows[+k]), null, 2));
+                try {
+                  edit(JSON.stringify(JSON.parse(rows[+k]), null, 2));
+                } catch {
+                  edit(rows[+k]);
+                  fail("无法解析该文档，已显示原文");
+                }
                 if (action !== "delete") setAction("replace");
               }
             }}

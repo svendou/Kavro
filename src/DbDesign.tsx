@@ -7,15 +7,17 @@ export function DbDesign({
   schema,
   p,
   name,
-  preview,
+  execute,
 }: {
   schema: Structure;
   p: Target;
   name: string;
-  preview: (sql: string) => void;
+  execute: (sql: string) => Promise<void>;
 }) {
   const [mode, select] = useState("add"),
     [index, setIndex] = useState("0");
+  const [ddl, display] = useState(""),
+    [saving, wait] = useState(false);
   const [visible, show] = useState(false);
   const sqlite = p.engine === "SQLite",
     pg = driver(p.engine) === "PostgreSQL",
@@ -36,8 +38,8 @@ export function DbDesign({
   const [error, fail] = useState("");
   const type = String(row?.[1] ?? "");
   const nullable = pg ? row?.[2] !== "t" : row?.[3] === "YES";
-  const literal = (s: string) => "'" + s.replaceAll("'", "''") + "'";
-  function submit(data: FormData) {
+  const literal = (s: string) => "'" + (mysql ? s.replaceAll("\\", "\\\\") : s).replaceAll("'", "''") + "'";
+  async function submit(data: FormData, apply: boolean) {
     const get = (k: string) => String(data.get(k) ?? "").trim();
     const col = get("name"),
       t = get("type"),
@@ -50,7 +52,7 @@ export function DbDesign({
       .map((c) => q(String(c)))
       .join(", ");
     if ((mode === "pk" || mode === "index") && !columns) return fail("请选择字段");
-    if ([col, t, length, def, comment].some((v) => /[;\\\0]/.test(v))) return fail("字段值包含不支持的字符");
+    if ([col, t, length, def, comment].some((v) => v.includes("\0"))) return fail("不允许空字符");
     const sqlType = t + (length ? "(" + length + ")" : "");
     const nulls = data.has("nullable") ? " NULL" : " NOT NULL";
     const defaults = def
@@ -105,7 +107,8 @@ export function DbDesign({
                 ? " DEFAULT " + previous
                 : " DEFAULT " + literal(previous);
           const suffix = extra.replace(/DEFAULT_GENERATED/gi, "").trim();
-          const collate = row[2] ? " COLLATE " + q(row[2]) : "";
+          if (row[2] && !/^[a-zA-Z0-9_]+$/.test(row[2])) return fail("排序规则名称无效");
+          const collate = row[2] ? " COLLATE " + row[2] : "";
           const originalType =
             type.replace(/\(.+\)/, "") === t && length === (type.match(/\(([^)]+)\)/)?.[1] ?? "");
           sql =
@@ -140,20 +143,48 @@ export function DbDesign({
         " IS " +
         (comment ? literal(comment) : "NULL");
     if (!sql) return fail("没有结构变更");
-    show(false);
-    preview(sql);
+    fail("");
+    display(sql);
+    if (!apply) return;
+    wait(true);
+    try {
+      await execute(sql);
+      show(false);
+      display("");
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      wait(false);
+    }
   }
   return (
     <>
-      <button className="pill" onClick={() => show(true)}>
+      <button
+        className="pill"
+        onClick={() => {
+          display("");
+          fail("");
+          show(true);
+        }}
+      >
         变更结构
       </button>
       {visible && (
-        <Modal title={"设计表 · " + name} dismiss={() => show(false)}>
+        <Modal
+          title={"设计表 · " + name}
+          dismiss={() => {
+            if (!saving) show(false);
+          }}
+        >
           <form
+            onChange={() => display("")}
             onSubmit={(e) => {
               e.preventDefault();
-              submit(new FormData(e.currentTarget));
+              if (!saving)
+                void submit(
+                  new FormData(e.currentTarget),
+                  (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "apply",
+                );
             }}
           >
             <div className="dialog-content">
@@ -244,11 +275,28 @@ export function DbDesign({
               </fieldset>
               {error && <span role="alert">{error}</span>}
             </div>
+            {ddl && <pre className="command-output db-ddl-preview">{ddl}</pre>}
             <footer className="dialog-actions">
-              <button className="pill" type="button" onClick={() => show(false)}>
+              <button className="pill" type="button" disabled={saving} onClick={() => show(false)}>
                 取消
               </button>
-              <button className="pill primary">预览 SQL</button>
+              <button className="pill" disabled={saving} type="submit">
+                预览 SQL
+              </button>
+              <button
+                disabled={saving}
+                type="submit"
+                value={["drop", "remove"].includes(mode) && !ddl ? "preview" : "apply"}
+                className={"pill " + (["drop", "remove"].includes(mode) ? "danger" : "primary")}
+              >
+                {saving
+                  ? "执行中…"
+                  : ["drop", "remove"].includes(mode)
+                    ? ddl
+                      ? "确认删除"
+                      : "检查删除"
+                    : "直接执行"}
+              </button>
             </footer>
           </form>
         </Modal>

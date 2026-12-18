@@ -13,14 +13,10 @@ export function inserts(p: Target, name: string, page: Page, generated: string[]
   const engine = driver(p.engine);
   function literal(v: string | null) {
     if (v === null) return "NULL";
-    if (
-      /^<BLOB \d+ bytes>$/.test(v) ||
-      v.includes("\ufffd") ||
-      v.includes("\0") ||
-      (engine === "SQLite" && v.endsWith("…"))
-    )
+    if (/^<BLOB \d+ bytes>$/.test(v) || v.includes("\ufffd") || v.includes("\0"))
       throw Error(name + " 存在二进制或不完整值，无法安全生成 SQL");
     if (engine !== "PostgreSQL" && engine !== "SQLite") {
+      if (!/[\\\x00-\x1f]/.test(v)) return "'" + v.replaceAll("'", "''") + "'";
       const hex = Array.from(new TextEncoder().encode(v), (b) => b.toString(16).padStart(2, "0")).join("");
       return "CONVERT(X'" + hex + "' USING utf8mb4)";
     }
@@ -78,9 +74,10 @@ export async function dump(p: Target, includeData: boolean, progress: (text: str
             ? "SHOW CREATE VIEW " + table
             : "SELECT sql FROM sqlite_schema WHERE type='view' AND name='" + name.replaceAll("'", "''") + "'";
         const definition = (await query(target, sql)).rows[0]?.[mysql ? 1 : 0];
-        if (!definition || definition.endsWith("…")) throw Error("视图定义读取失败 " + name);
+        if (!definition) throw Error("视图定义读取失败 " + name);
         tail.push(
-          (schema ? "SET search_path TO " + ident(p, schema) + ";\nCREATE VIEW " + table + " AS " : "") +
+          (schema ? "SET search_path TO " + ident(p, schema) + ";\n" : "") +
+            (pg ? "CREATE VIEW " + table + " AS " : "") +
             definition.replace(/;$/, "") +
             ";",
         );
@@ -89,7 +86,7 @@ export async function dump(p: Target, includeData: boolean, progress: (text: str
       const info = await structure(target, name, true);
       if (schema && info.foreign.length)
         tail.push("SET search_path TO " + ident(p, schema) + ";", ...info.foreign);
-      if (!info.ddl || info.ddl.includes("…;")) throw Error("表定义不完整 " + name);
+      if (!info.ddl) throw Error("表定义不完整 " + name);
       append(info.ddl.replace(/;$/, "") + ";");
       if (!includeData) continue;
       const generated = info.fields.rows

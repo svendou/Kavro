@@ -1481,6 +1481,7 @@ fn main() {
             remote_db::remote_disconnect,
             remote_db::grid::database_changes,
             remote_db::remote_execute,
+            remote_db::batch::database_batch,
             database_query,
             open_host_window,
             apply_window_preset,

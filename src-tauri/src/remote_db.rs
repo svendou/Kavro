@@ -195,82 +195,28 @@ pub struct Page {
     affected: Option<u64>,
 }
 
-fn has_unquoted_semicolon(sql: &str) -> bool {
-    let mut quote = None;
-    let mut chars = sql.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if let Some(q) = quote {
-            if ch == q && chars.peek() == Some(&q) {
-                chars.next();
-            } else if ch == q {
-                quote = None;
-            }
-        } else if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-        } else if ch == ';' {
-            return true;
-        }
-    }
-    false
-}
+pub(crate) mod batch;
+mod lex;
 #[cfg(test)]
 fn select(sql: &str, offset: u32, catalog: bool) -> Result<String, String> {
     paginate(sql, offset, catalog, 100).map(|(sql, _)| sql)
 }
+#[cfg(test)]
 fn paginate(sql: &str, offset: u32, catalog: bool, size: usize) -> Result<(String, u32), String> {
+    page_sql(sql, offset, catalog, size, false)
+}
+fn page_sql(
+    sql: &str,
+    offset: u32,
+    catalog: bool,
+    size: usize,
+    pg: bool,
+) -> Result<(String, u32), String> {
     let limit = size + 1;
-    let mut cleaned = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
-    let mut quote = None;
-    while let Some(ch) = chars.next() {
-        if let Some(q) = quote {
-            cleaned.push(ch);
-            if ch == q && chars.peek() != Some(&q) {
-                quote = None;
-            } else if ch == q {
-                cleaned.push(chars.next().unwrap_or(q));
-            }
-            continue;
-        }
-        if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-            cleaned.push(ch);
-            continue;
-        }
-        if ch == '-' && chars.peek() == Some(&'-') {
-            while let Some(c) = chars.next() {
-                if c == '\n' {
-                    cleaned.push(c);
-                    break;
-                }
-            }
-            continue;
-        }
-        if ch == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            while let Some(c) = chars.next() {
-                if c == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    break;
-                }
-            }
-            continue;
-        }
-        cleaned.push(ch);
-    }
-    let sql = cleaned.trim();
-    if sql.as_bytes().contains(&0) {
-        return Err("远程查询包含无效字符".into());
-    }
-    let sql = sql.strip_suffix(';').map(str::trim).unwrap_or(sql);
-    if has_unquoted_semicolon(sql) {
-        return Err("远程查询仅支持单条语句".into());
-    }
-    let keyword = sql
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let sql = sql.trim();
+    let sql = sql.strip_suffix(';').unwrap_or(sql).trim();
+    let words = lex::words(sql, pg, true)?;
+    let keyword = words.first().cloned().unwrap_or_default();
     if !matches!(
         keyword.as_str(),
         "select" | "with" | "show" | "describe" | "desc" | "explain"
@@ -281,10 +227,18 @@ fn paginate(sql: &str, offset: u32, catalog: bool, size: usize) -> Result<(Strin
         return Ok((sql.to_string(), offset));
     }
     if !catalog
-        && !sql.split_whitespace().any(|w| {
+        && !words.iter().any(|w| {
             matches!(
                 w.to_ascii_lowercase().as_str(),
-                "limit" | "offset" | "fetch" | "union" | "intersect" | "except"
+                "limit"
+                    | "offset"
+                    | "fetch"
+                    | "union"
+                    | "intersect"
+                    | "except"
+                    | "for"
+                    | "lock"
+                    | "into"
             )
         })
     {
@@ -466,8 +420,8 @@ fn write_sql(sql: &str) -> Result<String, String> {
     if sql.is_empty() {
         return Err("请输入要执行的 SQL".into());
     }
-    if has_unquoted_semicolon(sql.strip_suffix(';').map(str::trim).unwrap_or(sql)) {
-        return Err("远程写入仅支持单条语句".into());
+    if sql.contains('\0') {
+        return Err("SQL 含空字符".into());
     }
     let sql = sql.strip_suffix(';').map(str::trim).unwrap_or(sql);
     let keyword = sql
@@ -529,13 +483,31 @@ fn pg_options(p: &Profile) -> sqlx::postgres::PgConnectOptions {
     }
     opts
 }
+async fn validate_pg(db: &mut sqlx::PgConnection, sql: &str) -> Result<(), String> {
+    db.prepare(sql).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+async fn validate_mysql(db: &mut sqlx::MySqlConnection, sql: &str) -> Result<(), String> {
+    if sql.contains('\\') || sql.contains('"') {
+        let mode: String = sqlx::query_scalar("SELECT @@SESSION.sql_mode")
+            .fetch_one(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        if mode.contains("NO_BACKSLASH_ESCAPES") || mode.contains("ANSI_QUOTES") {
+            lex::words(sql, false, false)?;
+        }
+    }
+    Ok(())
+}
 async fn write(pool: Pools, sql: String) -> Result<Page, String> {
     let sql = write_sql(&sql)?;
+    let pg = matches!(pool, Pools::Pg(_));
     macro_rules! write_page {
-        ($pool:expr,$cell:ident) => {{
-            let mut db = $pool.acquire().await.map_err(|e| e.to_string())?;
-            db.close_on_drop();
-            db.prepare(&sql).await.map_err(|e| e.to_string())?;
+        ($pool:expr,$cell:ident,$validate:ident) => {{
+            let mut lease = Lease(Some($pool.acquire().await.map_err(|e| e.to_string())?));
+            let db = lease.0.as_mut().unwrap();
+            lex::words(&sql, pg, true)?;
+            $validate(db, &sql).await?;
             let mut stream = db.fetch_many(sql.as_str());
             let mut page = Page {
                 page_size: 100,
@@ -586,12 +558,14 @@ async fn write(pool: Pools, sql: String) -> Result<Page, String> {
                     }
                 }
             }
+            drop(stream);
+            drop(lease.0.take());
             Ok(page)
         }};
     }
     match pool {
-        Pools::Pg(pool) => write_page!(pool, pg_cell),
-        Pools::Mysql(pool) => write_page!(pool, mysql_cell),
+        Pools::Pg(pool) => write_page!(pool, pg_cell, validate_pg),
+        Pools::Mysql(pool) => write_page!(pool, mysql_cell, validate_mysql),
     }
 }
 async fn read(pool: Pools, sql: String, size: usize) -> Result<Page, String> {
@@ -636,9 +610,16 @@ pub async fn remote_read(
             match profile.engine.as_str() {
                 "MySQL" | "TiDB" | "PostgreSQL" | "MariaDB" => {
                     let size = page_size.unwrap_or(100).clamp(1, 1000);
-                    let (statement, skip) = paginate(&sql, offset, catalog.unwrap_or(false), size)?;
+                    let (statement, skip) = page_sql(
+                        &sql,
+                        offset,
+                        catalog.unwrap_or(false),
+                        size,
+                        profile.engine == "PostgreSQL",
+                    )?;
                     let (pool, _route) =
                         sessions::routed(&mut profile, &state, window.label()).await?;
+                    let _temporary = pool.temporary(&profile);
                     read_offset(pool, statement, size, skip).await
                 }
                 _ => {
@@ -673,6 +654,7 @@ pub async fn remote_execute(
                 return Err("主机地址无效".into());
             }
             let (pool, _route) = sessions::routed(&mut profile, &state, window.label()).await?;
+            let _temporary = pool.temporary(&profile);
             write(pool, sql).await
         },
     )

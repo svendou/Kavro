@@ -52,30 +52,28 @@ const databaseCategories: Record<string, string[]> = {
   轻量数据库: ["SQLite", "Redis", "Valkey", "KeyDB", "MongoDB"],
   分析与搜索: ["ClickHouse", "Elasticsearch", "OpenSearch"],
 };
-const engineFamily: Record<string, { family: string; tone: string; icon: typeof Database }> = {
-  MySQL: { family: "关系型", tone: "mysql", icon: Database },
-  PostgreSQL: { family: "关系型", tone: "postgres", icon: Braces },
-  "SQL Server": { family: "关系型", tone: "sqlserver", icon: Server },
-  Oracle: { family: "关系型", tone: "oracle", icon: Layers3 },
-  MariaDB: { family: "关系型", tone: "maria", icon: Database },
-  TiDB: { family: "分布式", tone: "tidb", icon: Boxes },
-  "OceanBase (MySQL)": { family: "分布式", tone: "oceanbase", icon: Boxes },
-  "Aurora MySQL": { family: "云数据库", tone: "aurora", icon: Globe2 },
-  "Aurora PostgreSQL": { family: "云数据库", tone: "aurora", icon: Globe2 },
-  CockroachDB: { family: "分布式", tone: "cockroach", icon: Globe2 },
-  "YugabyteDB YSQL": { family: "分布式", tone: "yugabyte", icon: Globe2 },
-  "PolarDB MySQL": { family: "云数据库", tone: "polardb", icon: Globe2 },
-  SQLite: { family: "本地文件", tone: "sqlite", icon: FileCode2 },
-  Redis: { family: "键值", tone: "redis", icon: HardDrive },
-  Valkey: { family: "键值", tone: "valkey", icon: HardDrive },
-  KeyDB: { family: "键值", tone: "keydb", icon: HardDrive },
-  MongoDB: { family: "文档型", tone: "mongo", icon: Braces },
-  ClickHouse: { family: "分析型", tone: "clickhouse", icon: Boxes },
-  Elasticsearch: { family: "搜索", tone: "elastic", icon: Search },
-  OpenSearch: { family: "搜索", tone: "opensearch", icon: Search },
-};
-function engineDetails(engine: string) {
-  return engineFamily[engine] ?? { family: "数据库", tone: "default", icon: Database };
+import { DbIcon } from "./DbIcons";
+import { Grid2x2, List, RefreshCw, Pencil, Unplug, Plug, Download, SquareX } from "lucide-react";
+function menuIcon(label: string) {
+  const Icon =
+    (
+      {
+        新建查询: FileCode2,
+        打开连接: Plug,
+        断开连接: Unplug,
+        取消连接: SquareX,
+        刷新: RefreshCw,
+        编辑连接: Pencil,
+        复制连接: Copy,
+        删除连接: Trash2,
+        复制名称: Copy,
+        删除表: Trash2,
+        清空表: Trash2,
+        设计表: Columns3,
+        打开数据: Table2,
+      } as Record<string, typeof FileCode2>
+    )[label] ?? Download;
+  return <Icon size={14} />;
 }
 type Tab = {
   id: string;
@@ -101,13 +99,30 @@ export function DatabaseWorkspace({
   }
   const [profiles, setProfiles] = useState<Profile[]>(load);
   const [editing, setEditing] = useState<Profile>();
+  const [listMode, list] = useState(false);
   const [picker, setPicker] = useState(false);
   const [search, setSearch] = useState("");
-  const [databaseCategory, setDatabaseCategory] = useState("常用");
+  const [databaseCategory, setDatabaseCategory] = useState("全部");
+  const [collapsed, collapse] = useState(new Set<string>());
+  const [selectedKey, selectKey] = useState("");
+  function expand(id: string, open: boolean) {
+    collapse((old) => {
+      const next = new Set(old);
+      if (open) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
   const [filter, setFilter] = useState("");
   const [error, setError] = useState("");
   const [progress, report] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [formBusy, setFormBusy] = useState(false);
+  const [pending, setPending] = useState(new Set<string>());
+  const attempts = useRef(new Map<string, symbol>());
+  function cancelAttempt(id: string) {
+    attempts.current.delete(id);
+    setPending(new Set(attempts.current.keys()));
+  }
   const [menu, setMenu] = useState<Menu>();
   const [confirm, setConfirm] = useState<{ message: string; run: () => void }>();
   const [nodes, setNodes] = useState<Record<string, { p: Target; catalog: Catalog }>>({});
@@ -143,6 +158,7 @@ export function DatabaseWorkspace({
     else run();
   }
   function disconnect(id: string) {
+    cancelAttempt(id);
     epochs.current.set(id, (epochs.current.get(id) ?? 0) + 1);
     closeTabs(tabs.filter((t) => t.p.id === id));
     setNodes((old) => Object.fromEntries(Object.entries(old).filter(([, n]) => n.p.id !== id)));
@@ -162,18 +178,14 @@ export function DatabaseWorkspace({
     return catalog;
   }
   async function task(run: () => Promise<void>) {
-    if (busy) return;
-    setBusy(true);
     setError("");
     try {
       await run();
     } catch (e) {
       setError(String(e));
-    } finally {
-      setBusy(false);
     }
   }
-  async function attach(p: Target) {
+  async function attach(p: Target, current: () => boolean) {
     if (driver(p.engine) === "PostgreSQL") {
       const names = await query(
         p,
@@ -181,6 +193,7 @@ export function DatabaseWorkspace({
         0,
         1000,
       );
+      if (!current()) return;
       const base = { ...p, database: "" };
       setNodes((old) => ({
         ...old,
@@ -200,6 +213,7 @@ export function DatabaseWorkspace({
         action: "command",
         value: "PING",
       });
+      if (!current()) return;
       setNodes((old) => ({ ...old, [scope(p)]: { p, catalog: { path: p.host, objects: [] } } }));
       open(p, "view", "Redis 命令");
       try {
@@ -223,47 +237,66 @@ export function DatabaseWorkspace({
       p.session = sessions.find((s) => s.id === p.sshHost)?.session;
       if (!p.session) throw Error("SSH 资产未连接");
     }
-    if(action==="quick"&&!p.rememberPassword&&p.engine!=="SQLite"){
-       setEditing(cleanProfiles([p])[0]);
-       return;
-    }
-    if (action === "quick" && p.rememberPassword && p.engine !== "SQLite") {
-      const secret = await request<string | null>("read_db_credential", { profile: p.id, background: false });
-      if (!secret) {
-        setEditing(cleanProfiles([p])[0]);
-        return;
-      }
-      p.password = secret;
-    }
-    if (action === "test") {
-      if (p.engine === "SQLite" || previewOnly(p.engine)) await discover({ ...p, id: "" });
-      else await query({ ...p, id: "" }, "SELECT 1");
+    if (action === "quick" && !p.rememberPassword && p.engine !== "SQLite") {
+      setEditing(cleanProfiles([p])[0]);
       return;
     }
-    if (action !== "quick") {
-      const [safe] = cleanProfiles([p]);
-      if (tabs.some((t) => t.p.id === p.id && dirty.current.has(t.id))) throw Error("请先处理未提交的修改");
-      if (p.engine !== "SQLite") {
-        if (
-          !p.rememberPassword ||
-          p.clearStoredPassword ||
-          (!p.password && !profiles.find((old) => old.id === p.id)?.rememberPassword)
-        ) {
-          if (input.id) await request("forget_db_credential", { profile: p.id });
-        } else if (p.password) await request("save_db_credential", { profile: p.id, secret: p.password });
+    if (action === "quick" && attempts.current.has(p.id)) return;
+    const token = Symbol(p.id);
+    expand(p.id, true);
+    const start = () => {
+      attempts.current.set(p.id, token);
+      setPending(new Set(attempts.current.keys()));
+    };
+    const current = () => attempts.current.get(p.id) === token;
+    if (action === "quick") start();
+    try {
+      if (action === "quick" && p.rememberPassword && p.engine !== "SQLite") {
+        const secret = await request<string | null>("read_db_credential", {
+          profile: p.id,
+          background: false,
+        });
+        if (!current()) return;
+        if (!secret) {
+          setEditing(cleanProfiles([p])[0]);
+          return;
+        }
+        p.password = secret;
       }
-      save([safe, ...profiles.filter((old) => old.id !== p.id)]);
-      if (input.id) disconnect(p.id);
-      setEditing(undefined);
-    }
-    if (action !== "saveOnly") {
-      try {
-        await attach(p);
-      } catch (e) {
-        setError(String(e));
-        setEditing(cleanProfiles([p])[0]);
-        throw e;
+      if (action === "test") {
+        if (p.engine === "SQLite" || previewOnly(p.engine)) await discover({ ...p, id: "" });
+        else await query({ ...p, id: "" }, "SELECT 1");
+        return;
       }
+      if (action !== "quick") {
+        const [safe] = cleanProfiles([p]);
+        if (tabs.some((t) => t.p.id === p.id && dirty.current.has(t.id))) throw Error("请先处理未提交的修改");
+        if (p.engine !== "SQLite") {
+          if (
+            !p.rememberPassword ||
+            p.clearStoredPassword ||
+            (!p.password && !profiles.find((old) => old.id === p.id)?.rememberPassword)
+          ) {
+            if (input.id) await request("forget_db_credential", { profile: p.id });
+          } else if (p.password) await request("save_db_credential", { profile: p.id, secret: p.password });
+        }
+        save([safe, ...profiles.filter((old) => old.id !== p.id)]);
+        if (input.id) disconnect(p.id);
+        setEditing(undefined);
+      }
+      if (action !== "saveOnly") {
+        try {
+          if (action !== "quick") start();
+          await attach(p, current);
+        } catch (e) {
+          if (!current()) return;
+          setError(String(e));
+          setEditing((old) => old ?? cleanProfiles([p])[0]);
+          throw e;
+        }
+      }
+    } finally {
+      if (current()) cancelAttempt(p.id);
     }
   }
   function dumpMenu(p: Target) {
@@ -288,22 +321,34 @@ export function DatabaseWorkspace({
   }
   function profileMenu(p: Profile, online: boolean) {
     const remove = async () => {
-      if (p.engine !== "SQLite") await request("forget_db_credential", { profile: p.id });
       disconnect(p.id);
       save(profiles.filter((v) => v.id !== p.id));
+      if (p.engine !== "SQLite" && p.rememberPassword) {
+        try {
+          await request("forget_db_credential", { profile: p.id });
+        } catch {
+          setError("连接已删除，系统钥匙串中的密码未能清除");
+        }
+      }
     };
     return [
       {
-        label: online ? "断开连接" : "打开连接",
+        label: pending.has(p.id) ? "取消连接" : online ? "断开连接" : "打开连接",
         action: () =>
-          online
+          online || pending.has(p.id)
             ? guard(
                 tabs.filter((t) => t.p.id === p.id),
                 () => disconnect(p.id),
               )
             : void task(() => connect({ ...p, password: "" }, "quick")),
       },
-      { label: "编辑连接", action: () => setEditing(p) },
+      {
+        label: "编辑连接",
+        action: () => {
+          if (pending.has(p.id)) disconnect(p.id);
+          setEditing(p);
+        },
+      },
       {
         label: "复制连接",
         icon: <Copy size={14} />,
@@ -347,6 +392,55 @@ export function DatabaseWorkspace({
     window.addEventListener("kavro-config-restored", restore);
     return () => window.removeEventListener("kavro-config-restored", restore);
   }, [nodes]);
+  const [hits, setHits] = useState<{ p: Target; name: string; kind: "table" | "view" }[]>([]);
+  const [searchStatus, status] = useState("");
+  const online = profiles.map((p) => nodes[scope({ ...p, database: "" })] ?? nodes[scope(p)]).filter(Boolean);
+  const signature = JSON.stringify(
+    online.map((n) => [scope(n.p), epochs.current.get(n.p.id), n.catalog.databases, n.catalog.schemas]),
+  );
+  useEffect(() => {
+    const text = filter.trim().toLowerCase();
+    setHits([]);
+    status("");
+    if (!text) return;
+    let cancelled = false,
+      errors = 0;
+    const timer = window.setTimeout(async () => {
+      status("搜索中…");
+      const queue = online.map((n) => n.p);
+      const seen = new Set<string>();
+      async function worker() {
+        while (queue.length && !cancelled) {
+          const p = queue.shift()!;
+          if (seen.has(scope(p))) continue;
+          seen.add(scope(p));
+          try {
+            const catalog = nodes[scope(p)]?.catalog ?? (await discover(p));
+            if (cancelled) return;
+            const matches = catalog.objects.filter(
+              (o) =>
+                o.name.toLowerCase().includes(text) ||
+                [p.database, p.schema].some((s) => s?.toLowerCase().includes(text)),
+            );
+            if (matches.length) setHits((old) => old.concat(matches.map((o) => ({name:o.name,kind:o.kind==="view"?"view" as const:"table" as const,p}))));
+            const children = [
+              ...(catalog.databases ?? []).map((database) => ({ ...p, database })),
+              ...(catalog.schemas ?? []).map((schema) => ({ ...p, schema })),
+            ];
+            queue.push(...children);
+          } catch {
+            errors++;
+          }
+        }
+      }
+      await Promise.all([worker(), worker()]);
+      if (!cancelled) status(errors ? errors + " 个目录读取失败" : "");
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [signature, filter]);
   function branch(p: Target, catalog: Catalog) {
     const match = (name: string) => name.toLowerCase().includes(filter.trim().toLowerCase());
     const actions: Menu["items"] = [
@@ -366,6 +460,7 @@ export function DatabaseWorkspace({
             loaded = nodes[scope(target)];
           return (
             <details
+              data-current={activeTab && scope(activeTab.p) === scope(target)}
               key={schema}
               onToggle={(e) => {
                 if (e.currentTarget.open && !loaded)
@@ -389,6 +484,7 @@ export function DatabaseWorkspace({
                   ])
                 }
               >
+                <Layers3 size={14} />
                 {schema}
               </summary>
               {loaded && branch(target, loaded.catalog)}
@@ -401,6 +497,7 @@ export function DatabaseWorkspace({
           if (!match(name) && !loaded) return null;
           return (
             <details
+              data-current={activeTab?.p.id === db.id && activeTab.p.database === db.database}
               key={scope(db)}
               onToggle={(e) => {
                 if (e.currentTarget.open && !loaded)
@@ -425,6 +522,7 @@ export function DatabaseWorkspace({
                   ])
                 }
               >
+                <Database size={14} />
                 {name}
               </summary>
               {loaded && branch(db, loaded.catalog)}
@@ -451,10 +549,13 @@ export function DatabaseWorkspace({
                 return (
                   <div
                     key={name}
+                    data-selected={selectedKey === JSON.stringify([scope(p), kind, name])}
                     data-active={activeTab && scope(activeTab.p) === scope(p) && activeTab.name === name}
                   >
                     <button
                       title={name}
+                      onClick={() => selectKey(JSON.stringify([scope(p), kind, name]))}
+                      onFocus={() => selectKey(JSON.stringify([scope(p), kind, name]))}
                       onDoubleClick={show}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") show();
@@ -500,14 +601,6 @@ export function DatabaseWorkspace({
             </button>
           </div>
         )}
-        {!catalog.databases && !previewOnly(p.engine) && (
-          <div>
-            <button onClick={() => open(p)}>
-              <FileCode2 size={14} />
-              新建查询
-            </button>
-          </div>
-        )}
       </>
     );
   }
@@ -533,24 +626,86 @@ export function DatabaseWorkspace({
                 onChange={(e) => setFilter(e.target.value)}
               />
             </label>
-            <div className="db-tree">
+            {filter.trim() && (hits.length > 0 || !!searchStatus) && (
+              <div className="db-tree db-hits" style={{flex:hits.length?"1":"0 0 auto"}}>
+                {searchStatus && <small role="status">{searchStatus}</small>}
+                {hits.map(({ p, name, kind }) => {
+                  const key = JSON.stringify([scope(p), kind, name]);
+                  return (
+                    <div key={key} data-selected={selectedKey === key}>
+                      <button
+                        title={targetLabel(p)}
+                        onClick={() => selectKey(key)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") open(p, kind, name);
+                        }}
+                        onDoubleClick={() => open(p, kind, name)}
+                      >
+                        {kind === "view" ? <Eye size={14} /> : <Table2 size={14} />}
+                        <span>
+                          {name}
+                          <small>{[caption(p), p.database, p.schema].filter(Boolean).join(" / ")}</small>
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="db-tree" hidden={!!filter.trim() && hits.length > 0}>
               {profiles.map((p) => {
                 const node = nodes[scope({ ...p, database: "" })] ?? nodes[scope(p)];
                 const items = profileMenu(p, !!node);
+                const expanded = !!node && !collapsed.has(p.id);
+                const toggle = () => {
+                  selectKey(p.id);
+                  if (node) expand(p.id, !expanded);
+                  else if (!pending.has(p.id)) void task(() => connect({ ...p, password: "" }, "quick"));
+                };
                 if (node && p.engine === "SQLite") items.push(...dumpMenu(node.p));
                 if (node && !previewOnly(p.engine))
                   items.unshift({ label: "新建查询", action: () => open(node.p) });
                 return (
-                  <details
-                    key={p.id}
-                    open={!!node}
-                    onToggle={(e) => {
-                      if (e.currentTarget.open && !node && !busy)
-                        void task(() => connect({ ...p, password: "" }, "quick"));
-                    }}
-                  >
-                    <summary onContextMenu={(e) => context(e, items)} title={caption(p)}>
-                      <Database size={14} color={node ? "var(--good)" : "var(--muted)"} /> {caption(p)}
+                  <details key={p.id} open={expanded} className="db-instance">
+                    <summary
+                      data-selected={selectedKey === p.id}
+                      aria-expanded={expanded}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        selectKey(p.id);
+                        if (e.detail === 0) toggle();
+                      }}
+                      onDoubleClick={(e) => {
+                        e.preventDefault();
+                        toggle();
+                      }}
+                      onKeyDown={(e) => {
+                        if ((e.key === "ArrowRight" && !expanded) || (e.key === "ArrowLeft" && expanded)) {
+                          e.preventDefault();
+                          toggle();
+                        }
+                      }}
+                      onContextMenu={(e) => context(e, items)}
+                      title={caption(p)}
+                    >
+                      <button
+                        className="db-disclosure"
+                        aria-label={expanded ? "折叠连接" : "展开连接"}
+                        disabled={pending.has(p.id)}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          toggle();
+                        }}
+                      >
+                        <ChevronRight size={14} />
+                      </button>
+                      <span data-online={!!node}>
+                        <DbIcon engine={p.engine} />
+                      </span>{" "}
+                      {caption(p)}
+                      {pending.has(p.id) && <small role="status">连接中…</small>}
                     </summary>
                     {node && branch(node.p, node.catalog)}
                   </details>
@@ -564,7 +719,12 @@ export function DatabaseWorkspace({
         label="对象操作"
         contextOnly
         context={menu}
-        items={menu?.items ?? []}
+        items={(menu?.items ?? []).map((item) => ({
+          ...item,
+          icon: menuIcon(item.label),
+          danger: /^(删除|清空)/.test(item.label),
+          separated: /^(删除连接|编辑连接|清空表)/.test(item.label),
+        }))}
         onDismiss={() => setMenu(undefined)}
       />
       {progress && <output role="status">正在转储 · {progress}</output>}
@@ -598,72 +758,79 @@ export function DatabaseWorkspace({
       {editing && (
         <DatabaseConnect
           key={editing.id}
+          back={
+            editing.id
+              ? undefined
+              : () => {
+                  setEditing(undefined);
+                  setPicker(true);
+                }
+          }
           profile={editing}
           sessions={sessions}
-          busy={busy}
+          busy={formBusy}
           connect={async (p, a) => {
-            setBusy(true);
+            setFormBusy(true);
             try {
               await connect(p, a);
             } finally {
-              setBusy(false);
+              setFormBusy(false);
             }
           }}
           cancel={() => setEditing(undefined)}
         />
       )}
       {picker && (
-        <Modal title="新建连接" size="medium" dismiss={() => setPicker(false)}>
+        <Modal title="新建连接" dismiss={() => setPicker(false)}>
           <div className="db-picker">
+            <div className="db-picker-toolbar">
+              <button aria-label="宫格" title="宫格" aria-pressed={!listMode} onClick={() => list(false)}>
+                <Grid2x2 size={15} />
+              </button>
+              <button aria-label="列表" title="列表" aria-pressed={listMode} onClick={() => list(true)}>
+                <List size={15} />
+              </button>
+              <Search size={15} />
+              <input
+                type="search"
+                autoFocus
+                aria-label="搜索数据库类型"
+                placeholder="搜索数据库类型"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
             <div className="db-picker-body">
               <nav className="db-picker-categories" aria-label="数据库分类">
-                {Object.keys(databaseCategories).map((category) => (
+                {["全部", ...Object.keys(databaseCategories)].map((category) => (
                   <button
                     type="button"
                     key={category}
                     aria-pressed={databaseCategory === category}
-                    onClick={() => setDatabaseCategory(category)}
+                    onClick={() => {
+                      setSearch("");
+                      setDatabaseCategory(category);
+                    }}
                   >
                     {category}
-                    <span>{databaseCategories[category].length}</span>
                   </button>
                 ))}
               </nav>
               <section className="db-picker-content">
-                <div className="db-picker-toolbar">
-                  <Search size={15} />
-                  <input
-                    type="search"
-                    autoFocus
-                    placeholder="搜索类型"
-                    aria-label="搜索数据库类型"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
-                  <span>
-                    {
-                      (search.trim()
-                        ? Object.values(databaseCategories).flat()
-                        : databaseCategories[databaseCategory]
-                      ).filter((e) => e.toLowerCase().includes(search.trim().toLowerCase())).length
-                    }{" "}
-                    种
-                  </span>
-                </div>
-                <div className="db-picker-grid">
-                  {(search.trim()
+                <div className="db-picker-grid" data-list={listMode}>
+                  {(search.trim() || databaseCategory === "全部"
                     ? Object.values(databaseCategories).flat()
                     : databaseCategories[databaseCategory]
                   )
                     .filter((engine) => engine.toLowerCase().includes(search.trim().toLowerCase()))
                     .map((engine) => {
                       const port = ports[engine];
-                      const meta = engineDetails(engine);
-                      const Icon = meta.icon;
+
                       return (
                         <button
                           type="button"
                           className="db-engine-card"
+                          title={port ? "默认端口 " + port : "本地文件"}
                           key={engine}
                           onClick={() => {
                             setPicker(false);
@@ -680,21 +847,13 @@ export function DatabaseWorkspace({
                             });
                           }}
                         >
-                          <span className={"db-engine-icon tone-" + meta.tone}>
-                            <Icon size={18} />
-                          </span>
-                          <span className="db-engine-copy">
-                            <strong>{engine}</strong>
-                            <small>
-                              {meta.family} · {port ? "默认端口 " + port : "本地文件"}
-                            </small>
-                          </span>
-                          <ChevronRight size={15} />
+                          <DbIcon engine={engine} size={listMode ? 22 : 34} />
+                          <strong>{engine}</strong>
                         </button>
                       );
                     })}
                   {!(
-                    search.trim()
+                    search.trim() || databaseCategory === "全部"
                       ? Object.values(databaseCategories).flat()
                       : databaseCategories[databaseCategory]
                   ).some((engine) => engine.toLowerCase().includes(search.trim().toLowerCase())) && (
@@ -711,19 +870,24 @@ export function DatabaseWorkspace({
           <nav className="db-workspace-tabs">
             <div>
               {tabs.map((t) => (
-                <div key={t.id} className="db-tab">
+                <div
+                  key={t.id}
+                  className="db-tab"
+                  data-active={active === t.id}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      guard([t], () => closeTabs([t]));
+                    }
+                  }}
+                >
                   <button
-                    className={active === t.id ? "active" : ""}
+                    aria-current={active === t.id ? "page" : undefined}
                     onClick={() => focus(t.id)}
                     title={targetLabel(t.p)}
                   >
-                    {t.kind === "query" ? (
-                      <FileCode2 size={14} />
-                    ) : t.kind === "design" ? (
-                      <Columns3 size={14} />
-                    ) : (
-                      <Table2 size={14} />
-                    )}
+                    <DbIcon engine={t.p.engine} size={14} />
+                    {t.kind === "design" ? "设计 · " : ""}
                     {t.name} · {[t.p.database || caption(t.p), t.p.schema].filter(Boolean).join(".")}
                   </button>
                   <IconButton label={"关闭 " + t.name} onClick={() => guard([t], () => closeTabs([t]))}>
@@ -757,7 +921,7 @@ export function DatabaseWorkspace({
         {!tabs.length && (
           <div className="db-idle">
             <Database size={24} />
-            <p>{busy ? "正在连接…" : targets.length ? "数据库" : "未连接"}</p>
+            <p>{pending.size ? "正在连接…" : targets.length ? "数据库" : "未连接"}</p>
             <button className="pill" onClick={openPicker}>
               <Plus size={15} />
               新建连接

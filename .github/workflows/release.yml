@@ -22,6 +22,12 @@ jobs:
         with:
           node-version: '22'
       - run: node --experimental-strip-types --test src/*.test.mjs
+      - run: npm ci
+      - run: npm run build
+      - name: Install isolated database UI test dependencies
+        run: npm install --prefix .artifacts/database-ui --no-audit --no-fund --ignore-scripts playwright-core@1.56.1 @sparticuz/chromium@141.0.0
+      - name: Check database workspace interactions
+        run: node .github/scripts/database-ui.mjs
 
   build:
     needs: frontend-tests
@@ -185,7 +191,18 @@ jobs:
         run: cargo test --locked --release --target ${{ matrix.target }} --manifest-path src-tauri/Cargo.toml credentials::macos::tests
       - name: Run Rust tests
         if: matrix.name == 'linux-x64'
-        run: cargo test --locked --release --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml -- --include-ignored
+        run: |
+          set -eu
+          pg=$(docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_USER=fixture -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine)
+          trap 'docker stop "$pg" >/dev/null' EXIT
+          export KAVRO_TEST_PG_PORT=$(docker port "$pg" 5432/tcp | cut -d: -f2)
+          test -n "$KAVRO_TEST_PG_PORT"
+          for i in {1..45}; do
+            if docker exec "$pg" pg_isready -h 127.0.0.1 -U fixture -d postgres; then break; fi
+            sleep 1
+          done
+          docker exec "$pg" pg_isready -h 127.0.0.1 -U fixture -d postgres
+          cargo test --locked --release --target x86_64-unknown-linux-gnu --manifest-path src-tauri/Cargo.toml -- --include-ignored
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}

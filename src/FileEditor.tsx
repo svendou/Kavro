@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { basicSetup, EditorView } from "codemirror";
 import { Compartment, Prec } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
-import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
-import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { message, request } from "./data";
 import { Modal } from "./ui";
 import { editorTheme, languageForFile } from "./codeEditor";
@@ -29,7 +27,7 @@ export function FileEditor({ file, dismiss, saved, dark }: {
     const view = new EditorView({
       parent: root.current,
       doc: file.previous,
-      extensions: [basicSetup, editorTheme(dark), syntaxHighlighting(dark ? oneDarkHighlightStyle : defaultHighlightStyle), syntax.of([]), EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
+      extensions: [basicSetup, editorTheme(dark), syntax.of([]), EditorView.contentAttributes.of({ "aria-label": "远端文本内容" }),
         Prec.highest(keymap.of([{ key: "Mod-s", run: () => { void save(); return true; }, preventDefault: true }])),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {

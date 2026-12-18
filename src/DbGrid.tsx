@@ -1,12 +1,17 @@
 import { useRef, useState } from "react";
-import { Minus, Plus, Save, Undo2 } from "lucide-react";
-import { IconButton, Modal } from "./ui";
+import { FileCode2, Minus, Plus, Save, Undo2 } from "lucide-react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { inserts } from "./dbDump";
+import { resultCsv } from "./resultCsv";
+import { ActionMenu, type MenuItem, IconButton, Modal } from "./ui";
 import { request } from "./data";
 import { targetLabel, wire, type Page, type Target } from "./dbClient";
 
 type Values = Record<string, string | null>;
 type Edit = { kind: "insert" | "update" | "delete"; values: Values; keys: Values };
 export function DbGrid({
+  tools,
+  sort,
   page,
   p,
   table,
@@ -15,6 +20,12 @@ export function DbGrid({
   reload,
   fail,
 }: {
+  tools?: React.ReactNode;
+  sort?: {
+    direction: (name: string) => "ascending" | "descending" | "none";
+    disabled: boolean;
+    toggle: (name: string) => void;
+  };
   page: Page;
   p: Target;
   table?: string;
@@ -31,8 +42,13 @@ export function DbGrid({
   const [detail, inspect] = useState<string>();
   const [preview, setPreview] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] }>();
+  const [dialog, setDialog] = useState<{ name: string; text: string; apply: (v: string) => void }>();
+  const [formatError, showError] = useState("");
   const [selected, select] = useState<number>();
   const { columns, rows } = page;
+  const [widths, setWidths] = useState<Record<number, number>>({});
+  const width = (j: number) => widths[j] ?? 160;
   const ids = Object.keys(rows).map(Number).concat(extra);
   function update(next: Record<number, Edit>) {
     setEdits(next);
@@ -64,6 +80,10 @@ export function DbGrid({
     update({});
     setCell(undefined);
     select(undefined);
+  }
+  function save() {
+    const batch = Object.values(edits);
+    return submit(batch.length >= 10 || batch.some((entry) => entry.kind === "delete"));
   }
   async function submit(dry: boolean) {
     if (saving || !Object.keys(edits).length) return;
@@ -97,7 +117,7 @@ export function DbGrid({
         column >= 0 &&
         rows.every((row) => {
           const v = row[column];
-          return v != null && !v.includes("\ufffd") && !v.endsWith("…") && !v.startsWith("<BLOB ");
+          return v != null && !v.includes("\ufffd") && !v.startsWith("<BLOB ");
         })
       );
     });
@@ -109,43 +129,100 @@ export function DbGrid({
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && table) {
           e.preventDefault();
           e.stopPropagation();
-          void submit(true);
+          if (!dialog && !preview) void save();
         }
       }}
     >
-      {table && (
-        <div className="db-tools">
-          <IconButton label="新增行" disabled={saving || !columns.length} onClick={insert}>
-            <Plus size={15} />
-          </IconButton>
-          <IconButton
-            label="删除行"
-            disabled={saving || selected === undefined || (!editable && edits[selected]?.kind !== "insert")}
-            onClick={() => remove(selected!)}
-          >
-            <Minus size={15} />
-          </IconButton>
-          <IconButton
-            label="保存变更"
-            disabled={saving || !Object.keys(edits).length}
-            onClick={() => void submit(true)}
-          >
-            <Save size={15} />
-          </IconButton>
-          <IconButton label="放弃变更" disabled={saving || !Object.keys(edits).length} onClick={discard}>
-            <Undo2 size={15} />
-          </IconButton>
-          {!!Object.keys(edits).length && <span>{Object.keys(edits).length} 行待提交</span>}
+      {(table || tools) && (
+        <div className="db-tools db-row-tools">
+          {table && (
+            <div className="db-edit-group">
+              <IconButton label="新增行" disabled={saving || !columns.length} onClick={insert}>
+                <Plus size={15} />
+              </IconButton>
+              <IconButton
+                label="删除行"
+                disabled={
+                  saving || selected === undefined || (!editable && edits[selected]?.kind !== "insert")
+                }
+                onClick={() => remove(selected!)}
+              >
+                <Minus size={15} />
+              </IconButton>
+              <IconButton
+                label="保存变更"
+                disabled={saving || !Object.keys(edits).length}
+                onClick={() => void save()}
+              >
+                <Save size={15} />
+              </IconButton>
+              <IconButton
+                label="预览 SQL"
+                disabled={saving || !Object.keys(edits).length}
+                onClick={() => void submit(true)}
+              >
+                <FileCode2 size={15} />
+              </IconButton>
+              <IconButton label="放弃变更" disabled={saving || !Object.keys(edits).length} onClick={discard}>
+                <Undo2 size={15} />
+              </IconButton>
+              {!!Object.keys(edits).length && <span>{Object.keys(edits).length} 行待提交</span>}
+            </div>
+          )}
+          {tools}
         </div>
       )}
       <div className="db-grid">
-        <table>
+        <table
+          style={{
+            tableLayout: "fixed",
+            width: 48 + columns.reduce((sum, _, j) => sum + width(j), 0),
+            minWidth: "100%",
+          }}
+        >
+          <colgroup>
+            <col style={{ width: 48 }} />
+            {columns.map((_, j) => (
+              <col key={j} style={{ width: width(j) }} />
+            ))}
+          </colgroup>
           <thead>
             <tr>
               <th>#</th>
               {columns.map((name, j) => (
-                <th key={j}>
-                  <div className="db-width">{name}</div>
+                <th key={j} aria-sort={sort?.direction(name)}>
+                  <div className="db-width">
+                    {sort ? (
+                      <button disabled={sort.disabled} title={name} onClick={() => sort.toggle(name)}>
+                        {name}
+                        {sort.direction(name) === "ascending"
+                          ? " ▲"
+                          : sort.direction(name) === "descending"
+                            ? " ▼"
+                            : ""}
+                      </button>
+                    ) : (
+                      name
+                    )}
+                    <span
+                      className="db-col-grip"
+                      onPointerDown={(e) => {
+                        const grip = e.currentTarget;
+                        const start = e.clientX;
+                        const cells = grip.closest("tr")!.cells;
+                        const measured = Array.from(cells).slice(1).map(col=>col.getBoundingClientRect().width);
+                        const base = measured[j] || width(j);
+                        grip.setPointerCapture(e.pointerId);
+                        grip.onpointermove = (move) => {
+                          const size = Math.max(80, Math.min(1024, base + move.clientX - start));
+                          setWidths({ ...measured, [j]: size });
+                        };
+                        grip.onlostpointercapture = () => {
+                          grip.onpointermove = null;
+                        };
+                      }}
+                    />
+                  </div>
                 </th>
               ))}
             </tr>
@@ -161,8 +238,7 @@ export function DbGrid({
                     const value = dirty ? edit.values[name] : (rows[i]?.[j] ?? null);
                     const raw = rows[i]?.[j];
                     const incomplete =
-                      raw != null &&
-                      (raw.includes("\ufffd") || raw.endsWith("…") || /^<BLOB \d+ bytes>$/.test(raw));
+                      raw != null && (raw.includes("\ufffd") || /^<BLOB \d+ bytes>$/.test(raw));
                     const canEdit =
                       !incomplete &&
                       !saving &&
@@ -170,14 +246,65 @@ export function DbGrid({
                       (editable || edit?.kind === "insert") &&
                       edit?.kind !== "delete";
                     function change(v: string | null) {
-                      update({
-                        ...edits,
-                        [i]: { ...(edit ?? original(i)), values: { ...edit?.values, [name]: v } },
-                      });
+                      const next = { ...edits };
+                      const base = edit ?? original(i);
+                      const values = { ...base.values, [name]: v };
+                      if (base.kind === "update" && v === raw) delete values[name];
+                      if (base.kind === "update" && !Object.keys(values).length) delete next[i];
+                      else next[i] = { ...base, values };
+                      update(next);
+                    }
+                    function expandCell() {
+                      showError("");
+                      setDialog({ name, text: value ?? "", apply: change });
+                    }
+                    function context(e: React.MouseEvent) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      select(i);
+                      const copy = (text: () => string) => {
+                        try {
+                          void writeText(text()).catch((e) => fail(String(e)));
+                        } catch (e) {
+                          fail(String(e));
+                        }
+                      };
+                      const row = columns.map((n, k) =>
+                        edit && Object.hasOwn(edit.values, n) ? edit.values[n] : (rows[i]?.[k] ?? null),
+                      );
+                      const single = { ...page, rows: [row] };
+                      const items: MenuItem[] = [
+                        {
+                          label: canEdit ? "编辑单元格" : "查看单元格",
+                          action: canEdit ? expandCell : activate,
+                        },
+                        { label: "设为 NULL", disabled: !canEdit, action: () => change(null) },
+                        { label: "复制单元格", separated: true, action: () => copy(() => value ?? "NULL") },
+                        {
+                          label: "复制整行",
+                          action: () => copy(() => row.map((v) => v ?? "NULL").join("\t")),
+                        },
+                        { label: "复制为 CSV", action: () => copy(() => resultCsv(single)) },
+                      ];
+                      if (table)
+                        items.push(
+                          { label: "复制为 INSERT", action: () => copy(() => inserts(p, table, single)) },
+                          {
+                            label: "删除行",
+                            separated: true,
+                            danger: true,
+                            disabled:
+                              saving || edit?.kind === "delete" || (!editable && edit?.kind !== "insert"),
+                            action: () => remove(i),
+                          },
+                        );
+                      setMenu({ x: e.clientX, y: e.clientY, items });
                     }
                     function activate() {
                       snapshot.current = edits;
-                      if (canEdit) setCell([i, j]);
+                      if (canEdit && value && (value.length > 160 || /[\r\n]|^\s*[\[{]/.test(value)))
+                        expandCell();
+                      else if (canEdit) setCell([i, j]);
                       else {
                         let formatted = value ?? "NULL";
                         try {
@@ -192,6 +319,7 @@ export function DbGrid({
                         tabIndex={j === 0 && i === (selected ?? ids[0]) ? 0 : -1}
                         title={value ?? "NULL"}
                         data-dirty={dirty}
+                        onContextMenu={context}
                         onDoubleClick={activate}
                         onFocus={() => select(i)}
                         onKeyDown={(e) => {
@@ -215,19 +343,54 @@ export function DbGrid({
                         {cell?.[0] === i && cell[1] === j ? (
                           <input
                             autoFocus
+                            readOnly={saving}
                             aria-label={name}
                             value={value ?? ""}
-                            onBlur={() => setCell(undefined)}
+                            onBlur={() =>
+                              setCell((prev) => (prev?.[0] === i && prev[1] === j ? undefined : prev))
+                            }
                             onChange={(e) => change(e.target.value)}
                             onKeyDown={(e) => {
-                              if (e.nativeEvent.isComposing) return;
+                              if (saving || e.nativeEvent.isComposing) return;
+                              if (e.key === "Enter" || e.key === "Tab") {
+                                const d = e.shiftKey ? -1 : 1;
+                                let idx =
+                                  ids.indexOf(i) * columns.length +
+                                  j +
+                                  d * (e.key === "Enter" ? columns.length : 1);
+                                while (idx >= 0 && idx < ids.length * columns.length) {
+                                  const r = ids[Math.floor(idx / columns.length)],
+                                    k = idx % columns.length;
+                                  const values = edits[r]?.values;
+                                  const next = (values && Object.hasOwn(values, columns[k])
+                                    ? values[columns[k]]
+                                    : rows[r]?.[k]) ?? "";
+                                  if (
+                                    edits[r]?.kind !== "delete" &&
+                                    (editable || edits[r]?.kind === "insert") &&
+                                    !next.includes("\ufffd") &&
+                                    !next.startsWith("<BLOB ")
+                                  ) {
+                                    e.preventDefault();
+                                    snapshot.current = edits;
+                                    select(r);
+                                    if (next.length > 160 || /[\r\n]/.test(next)) {
+                                      const tr = e.currentTarget.closest("tbody")?.rows[ids.indexOf(r)];
+                                      tr?.cells[k + 1]?.focus();
+                                      setCell(undefined);
+                                    } else setCell([r, k]);
+                                    return;
+                                  }
+                                  idx += d * (e.key === "Enter" ? columns.length : 1);
+                                }
+                              }
                               if (e.key === "Escape") {
                                 e.stopPropagation();
                                 if (!snapshot.current[i] && edit?.kind === "insert")
                                   setExtra(extra.filter((n) => n !== i));
                                 update(snapshot.current);
                               }
-                              if (e.key === "Enter" || e.key === "Escape") {
+                              if (e.key === "Enter" || e.key === "Tab" || e.key === "Escape") {
                                 e.preventDefault();
                                 setCell(undefined);
                                 e.currentTarget.parentElement?.focus();
@@ -248,6 +411,61 @@ export function DbGrid({
         </table>
         {!ids.length && <p>{page.affected == null ? "无结果" : "影响 " + page.affected + " 行"}</p>}
       </div>
+      <ActionMenu
+        contextOnly
+        label="单元格操作"
+        context={menu}
+        items={menu?.items ?? []}
+        onDismiss={() => setMenu(undefined)}
+      />
+      {dialog && (
+        <Modal title={"编辑单元格 · " + dialog.name} dismiss={() => setDialog(undefined)}>
+          <div className="dialog-content">
+            <textarea
+              className="db-value"
+              aria-label="单元格值"
+              autoFocus
+              spellCheck={false}
+              value={dialog.text}
+              onChange={(e) => {
+                showError("");
+                setDialog({ ...dialog, text: e.target.value });
+              }}
+            />
+            {formatError && <div role="alert">{formatError}</div>}
+          </div>
+          <footer className="dialog-actions">
+            <button
+              className="pill"
+              onClick={() => {
+                try {
+                  const parsed = JSON.parse(dialog.text, (_, v) => {
+                    if (typeof v === "number" && !Number.isSafeInteger(v)) throw Error();
+                    return v;
+                  });
+                  setDialog({ ...dialog, text: JSON.stringify(parsed, null, 2) });
+                } catch {
+                  showError("无法无损格式化此 JSON");
+                }
+              }}
+            >
+              格式化 JSON
+            </button>
+            <button className="pill" onClick={() => setDialog(undefined)}>
+              取消
+            </button>
+            <button
+              className="pill primary"
+              onClick={() => {
+                dialog.apply(dialog.text);
+                setDialog(undefined);
+              }}
+            >
+              应用
+            </button>
+          </footer>
+        </Modal>
+      )}
       {detail !== undefined && (
         <Modal title="单元格内容" dismiss={() => inspect(undefined)}>
           <pre className="command-output">{detail}</pre>

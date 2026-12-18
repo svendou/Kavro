@@ -1,5 +1,8 @@
-import { EditorView } from "@codemirror/view";
+import { EditorView,ViewPlugin } from "@codemirror/view";
 import { StreamLanguage } from "@codemirror/language";
+import {oneDarkHighlightStyle} from "@codemirror/theme-one-dark";
+import {syntaxHighlighting,defaultHighlightStyle} from "@codemirror/language";
+import {Compartment} from "@codemirror/state";
 import type { Extension } from "@codemirror/state";
 import type { SqlScriptType } from "./scriptType";
 
@@ -8,7 +11,19 @@ export async function loadSqlLanguage(type: SqlScriptType = "sql") {
   return sql({ dialect: { sql: StandardSQL, mysql: MySQL, postgresql: PostgreSQL, sqlite: SQLite, mssql: MSSQL }[type] });
 }
 
-export const editorTheme = (dark: boolean) => EditorView.theme({
+export function editorTheme(_initial?:boolean) {
+ const theme=new Compartment();
+ const palette=()=>{
+   const dark=document.documentElement.dataset.theme!=="light";
+   return [editorColors(dark),syntaxHighlighting(dark?oneDarkHighlightStyle:defaultHighlightStyle)];
+ };
+ return [theme.of(palette()),ViewPlugin.define(view=>{
+    const observer=new MutationObserver(()=>view.dispatch({effects:theme.reconfigure(palette())}));
+    observer.observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
+    return {destroy:()=>observer.disconnect()};
+ })];
+}
+const editorColors = (dark:boolean)=>EditorView.theme({
   "&": { color: "var(--text)", backgroundColor: "var(--recess)" },
   ".cm-scroller": { fontFamily: "var(--font-code)" },
   ".cm-gutters": { color: "var(--muted)", backgroundColor: "var(--surface-toolbar)", borderColor: "var(--edge)" },

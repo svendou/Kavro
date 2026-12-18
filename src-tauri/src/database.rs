@@ -77,9 +77,12 @@ fn open_database(request: &DatabaseOpen) -> Reply<Connection> {
     Ok(db)
 }
 
-pub(crate) fn grid_connection(path:String)->Reply<Connection>{
-    let db=open_database(&DatabaseOpen{path,read_only:false})?;
-    db.authorizer(None::<fn(AuthContext<'_>)->Authorization>);
+pub(crate) fn grid_connection(path: String) -> Reply<Connection> {
+    let db = open_database(&DatabaseOpen {
+        path,
+        read_only: false,
+    })?;
+    db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     Ok(db)
 }
 
@@ -108,10 +111,7 @@ fn cell(value: ValueRef<'_>) -> Option<String> {
         ValueRef::Null => return None,
         ValueRef::Integer(v) => v.to_string(),
         ValueRef::Real(v) => v.to_string(),
-        ValueRef::Text(v) => {
-            String::from_utf8_lossy(&v[..v.len().min(4096)]).into_owned()
-                + if v.len() > 4096 { "…" } else { "" }
-        }
+        ValueRef::Text(v) => String::from_utf8_lossy(v).into_owned(),
         ValueRef::Blob(v) => format!("<BLOB {} bytes>", v.len()),
     })
 }
@@ -151,6 +151,7 @@ pub fn query(
         stmt.execute([]).map_err(|e| e.to_string())?;
     } else {
         let mut cursor = stmt.query([]).map_err(|e| e.to_string())?;
+        let mut bytes = 0usize;
         let mut skipped = 0;
         while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
             if skipped < offset {
@@ -168,6 +169,17 @@ pub fn query(
                 .map(|idx| row.get_ref(idx).map(cell))
                 .collect::<rusqlite::Result<_>>()
                 .map_err(|e| e.to_string())?;
+            let values: Vec<Option<String>> = values;
+            bytes += values.iter().flatten().map(String::len).sum::<usize>();
+            if bytes > 8 * 1024 * 1024 {
+                if request.read_only {
+                    return Err("结果超过 8 MB，请减少列或行数".into());
+                }
+                // Drain RETURNING so a committed write is never reported as failed for its preview size.
+                has_more = true;
+                while cursor.next().map_err(|e| e.to_string())?.is_some() {}
+                break;
+            }
             rows.push(values);
         }
     }
@@ -184,6 +196,40 @@ pub fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sqlite_page_total_is_bounded() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let request = DatabaseOpen {
+            path: file.path().to_str().unwrap().into(),
+            read_only: true,
+        };
+        let sql = "SELECT hex(zeroblob(2097152)) UNION ALL SELECT hex(zeroblob(2097153))";
+        let error = query(request, sql.into(), 100, 0).err().unwrap();
+        assert!(error.contains("8 MB"));
+    }
+    #[test]
+    fn long_utf8_text_roundtrip() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap().to_string();
+        let db = Connection::open(&path).unwrap();
+        db.execute("CREATE TABLE notes(body TEXT)", []).unwrap();
+        let original = "中文".repeat(1400) + "…";
+        db.execute("INSERT INTO notes VALUES(?)", [&original])
+            .unwrap();
+        let request = DatabaseOpen {
+            path,
+            read_only: true,
+        };
+        let loaded = query(request, "SELECT body FROM notes".into(), 100, 0).unwrap();
+        let value = loaded.rows[0][0].as_ref().unwrap();
+        assert_eq!(value, &original);
+        db.execute("UPDATE notes SET body=?", [value]).unwrap();
+        assert_eq!(
+            db.query_row("SELECT body FROM notes", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            original
+        );
+    }
     #[test]
     fn browse_and_protect_database() {
         let file = tempfile::NamedTempFile::new().unwrap();

@@ -1,8 +1,7 @@
 import { useEffect, useRef } from "react";
 import { basicSetup, EditorView } from "codemirror";
 import { Compartment, EditorState } from "@codemirror/state";
-import { defaultHighlightStyle, ensureSyntaxTree, syntaxHighlighting } from "@codemirror/language";
-import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { isParameterName } from "./commandParameters";
 import { editorTheme, languageForFile, loadSqlLanguage } from "./codeEditor";
 import { isSqlScriptType, normalizeScript, scriptFilename } from "./scriptType";
@@ -33,7 +32,6 @@ export function ScriptEditor({ text, type, dark, change, handle, focus, readOnly
       extensions: [
         basicSetup,
         editorTheme(dark),
-        syntaxHighlighting(dark ? oneDarkHighlightStyle : defaultHighlightStyle),
         syntax.current.of([]),
         editing.current.of([]),
         EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false" }),

@@ -207,6 +207,8 @@
 .editor-meta { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .editor-meta > span { flex: none; }
 .editor-shell .editor-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-editor .cm-editor,.script-editor .cm-editor,.db-code .cm-editor {overflow:hidden;background:var(--workbench-canvas,Canvas)}
+.file-editor .cm-scroller,.script-editor .cm-scroller,.db-code .cm-scroller {display:flex;overflow:auto;min-height:0}
 .file-editor .cm-editor { height: min(52vh, 410px); min-height: 130px; border: 1px solid var(--edge); border-radius: var(--control-radius); }
 .terminal-find { position: absolute; top: 7px; right: 7px; z-index: 3; display: flex; align-items: center; gap: 3px; padding: 4px; border: 1px solid; }
 .terminal-find input { width: min(150px, 30vw); }
