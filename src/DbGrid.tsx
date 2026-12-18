@@ -47,8 +47,8 @@ export function DbGrid({
   const [formatError, showError] = useState("");
   const [selected, select] = useState<number>();
   const { columns, rows } = page;
-  const [widths, setWidths] = useState<Record<number, number>>({});
-  const width = (j: number) => widths[j] ?? 160;
+  const [widths, setWidths] = useState<number[]>();
+  const width = (j: number) => widths?.[j] ?? 160;
   const ids = Object.keys(rows).map(Number).concat(extra);
   function update(next: Record<number, Edit>) {
     setEdits(next);
@@ -177,13 +177,13 @@ export function DbGrid({
           style={{
             tableLayout: "fixed",
             width: 48 + columns.reduce((sum, _, j) => sum + width(j), 0),
-            minWidth: "100%",
+            minWidth: widths ? undefined : "100%",
           }}
         >
           <colgroup>
             <col style={{ width: 48 }} />
             {columns.map((_, j) => (
-              <col key={j} style={{ width: width(j) }} />
+              <col key={j} style={{ width: widths ? width(j) : undefined }} />
             ))}
           </colgroup>
           <thead>
@@ -210,12 +210,15 @@ export function DbGrid({
                         const grip = e.currentTarget;
                         const start = e.clientX;
                         const cells = grip.closest("tr")!.cells;
-                        const measured = Array.from(cells).slice(1).map(col=>col.getBoundingClientRect().width);
+                        // Freeze the distributed widths so only the dragged column changes.
+                        const measured = Array.from(cells, (col) => col.getBoundingClientRect().width).slice(1);
                         const base = measured[j] || width(j);
                         grip.setPointerCapture(e.pointerId);
                         grip.onpointermove = (move) => {
-                          const size = Math.max(80, Math.min(1024, base + move.clientX - start));
-                          setWidths({ ...measured, [j]: size });
+                          const size = Math.max(80, Math.min(Math.max(base, 1024), base + move.clientX - start));
+                          const next = measured.slice();
+                          next[j] = size;
+                          setWidths(next);
                         };
                         grip.onlostpointercapture = () => {
                           grip.onpointermove = null;

@@ -140,11 +140,20 @@ try {
   const grip = await page.locator(".db-col-grip").first().boundingBox();
   await page.mouse.move(grip.x + 2, grip.y + 8);
   await page.mouse.down();
-  const col=page.locator(".db-grid tr th").nth(1);
-  const initialWidth=(await col.boundingBox()).width;
-  await page.mouse.move(grip.x+3,grip.y+8);
-  await page.waitForTimeout(100);
-  assert.ok(Math.abs((await col.boundingBox()).width-initialWidth)<4);
+  const columns = page.locator(".db-grid tr th");
+  const col = columns.nth(1);
+  const initialWidth = (await col.boundingBox()).width;
+  const neighbor = (await columns.nth(2).boundingBox()).width;
+  assert.equal((await columns.first().boundingBox()).width, 48);
+  for (const delta of [1, -20]) {
+    await page.mouse.move(grip.x + 2 + delta, grip.y + 8);
+    await page.waitForFunction(
+      (target) => Math.abs(document.querySelector(".db-grid th:nth-child(2)").getBoundingClientRect().width - target) < 1,
+      initialWidth + delta,
+    );
+    assert.ok(Math.abs((await col.boundingBox()).width - initialWidth - delta) < 1);
+    assert.ok(Math.abs((await columns.nth(2).boundingBox()).width - neighbor) < 1);
+  }
   await page.mouse.move(grip.x + 365, grip.y + 8);
   await page.mouse.up();
   await page.waitForTimeout(180);
@@ -257,6 +266,8 @@ try {
   assert.equal(await page.locator(".db-tab").count(), 0);
   console.log("workspace fixture passed");
 } catch (e) {
+  const message = String(e.stack || e).replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+  console.error("::error title=Database UI regression::" + message.slice(0, 2500));
   console.log((await page.locator("body").innerText()).slice(-550));
   throw e;
 } finally {
