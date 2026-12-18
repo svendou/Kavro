@@ -77,6 +77,12 @@ fn open_database(request: &DatabaseOpen) -> Reply<Connection> {
     Ok(db)
 }
 
+pub(crate) fn grid_connection(path:String)->Reply<Connection>{
+    let db=open_database(&DatabaseOpen{path,read_only:false})?;
+    db.authorizer(None::<fn(AuthContext<'_>)->Authorization>);
+    Ok(db)
+}
+
 pub fn inspect(mut request: DatabaseOpen) -> Reply<DatabaseInfo> {
     request.read_only = true;
     let db = open_database(&request)?;

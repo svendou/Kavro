@@ -1,21 +1,47 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Copy, Database, Eye, EyeOff, FolderOpen, Plug, ShieldCheck } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
-import {driver,type SshSessionOption} from "./dbProfiles";
-export const initial = {id:"",authSource:"",engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:true,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080,proxyUser:"",proxyPassword:""};export type Profile = typeof initial;
-export type Credentials = Profile & {password:string;session?:string;rememberPassword?:boolean};
-export const previewOnly=(engine:string)=>["Redis","MongoDB","Oracle","SQL Server","ClickHouse","Elasticsearch","OpenSearch"].includes(driver(engine));
-const privateHost=(host:string)=>{
-  const value=host.trim().toLowerCase();
-  if(value==="localhost" || value==="127.0.0.1" || value==="::1" || value==="[::1]")return true;
-  const parts=value.replace(/^\[/,"").replace(/\]$/,"").split(".");
-  if(parts.length!==4 || parts.some(part=>!/^\d+$/.test(part)))return false;
-  const [a,b]=parts.map(Number);
-  return a===10 || (a===172 && b>=16 && b<=31) || (a===192 && b===168);
+import { advancedDefaults, driver, type SshSessionOption } from "./dbProfiles";
+import { Modal, SelectField, IconButton } from "./ui";
+export const initial = {
+  ...advancedDefaults,
+  id: "",
+  authSource: "",
+  engine: "MySQL",
+  host: "localhost",
+  port: 3306,
+  database: "",
+  user: "",
+  name: "",
+  path: "",
+  disableTls: true,
+  timeout: 20,
+  sshHost: "",
+  proxyHost: "",
+  proxyPort: 8080,
+  proxyUser: "",
+  proxyPassword: "",
 };
-export const caption = (p:Profile) => p.name || (p.engine === "SQLite" ? p.path.split(/[\\/]/).pop()! : p.database ? p.database + " @ " + p.host : p.host + ":" + p.port);
+export type Profile = typeof initial;
+export type Credentials = Profile & {
+  password: string;
+  session?: string;
+  rememberPassword?: boolean;
+  clearStoredPassword?: boolean;
+};
+export const previewOnly = (engine: string) =>
+  ["Redis", "MongoDB", "Oracle", "SQL Server", "ClickHouse", "Elasticsearch", "OpenSearch"].includes(
+    driver(engine),
+  );
+export const caption = (p: Profile) =>
+  p.name ||
+  (p.engine === "SQLite"
+    ? p.path.split(/[\\/]/).pop()!
+    : p.database
+      ? p.database + " @ " + p.host
+      : p.host + ":" + p.port);
 export type RemotePage = {
   columns: string[];
   rows: (string | null)[][];
@@ -23,20 +49,35 @@ export type RemotePage = {
   hasMore: boolean;
   pageSize: number;
 };
-export const remote = (profile:Credentials, sql:string, offset=0, mode:"query"|"catalog"="query") =>
-  request<RemotePage>("remote_read",{profile:{...profile,engine:driver(profile.engine)},sql,offset,catalog:mode==="catalog"});
+export const remote = (profile: Credentials, sql: string, offset = 0, mode: "query" | "catalog" = "query") =>
+  request<RemotePage>("remote_read", {
+    profile: { ...profile, engine: driver(profile.engine) },
+    sql,
+    offset,
+    catalog: mode === "catalog",
+  });
 
-export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
-  sessions:SshSessionOption[];
-  profile:Profile; busy:boolean; connect:(p:Credentials,action:"test"|"save"|"saveOnly")=>Promise<void>; cancel?:()=>void;
+export function DatabaseConnect({
+  profile,
+  busy,
+  connect,
+  cancel,
+  sessions,
+}: {
+  sessions: SshSessionOption[];
+  profile: Profile;
+  busy: boolean;
+  connect: (p: Credentials, action: "test" | "save" | "saveOnly") => Promise<void>;
+  cancel?: () => void;
 }) {
-  const [form,setForm]=useState({...profile,disableTls:profile.disableTls===true,password:""});
-  const [rememberPassword,setRememberPassword]=useState(true);
-  const [tlsTouched,setTlsTouched]=useState(Boolean(profile.id));
-  const [visible,setVisible]=useState(false);
-  const [copyStatus,setCopyStatus]=useState("");
-  async function copyPassword(){
-    if(!form.password)return;
+  const [form, setForm] = useState({ ...profile, password: "" });
+  const [rememberPassword, setRememberPassword] = useState(profile.id ? profile.rememberPassword : true);
+  const [consent,setConsent]=useState(false);
+  const [visible, setVisible] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
+  const passwordDirty = useRef(false);
+  async function copyPassword() {
+    if (!form.password) return;
     try {
       await writeText(form.password);
       setCopyStatus("密码已复制");
@@ -44,115 +85,479 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
       setCopyStatus("复制失败，请检查剪贴板权限");
     }
   }
-  useEffect(()=>{
-    if(!copyStatus)return;
-    const timer=window.setTimeout(()=>setCopyStatus(""),2200);
-    return ()=>window.clearTimeout(timer);
-  },[copyStatus]);
-  useEffect(()=>{
-    let mounted=true;
-    if(!profile.id)return;
-    void request<string | null>("read_db_credential",{profile:profile.id,background:true})
-      .then(secret=>{ if(mounted && secret) setForm(value=>({...value,password:secret})); })
-      .catch(()=>{});
-    return ()=>{mounted=false;};
-  },[profile.id]);
-  function hide(){ setVisible(false); }
-  useEffect(()=>{
-    window.addEventListener("blur",hide);
-    document.addEventListener("visibilitychange",hide);
-    return ()=>{
-      window.removeEventListener("blur",hide);
-      document.removeEventListener("visibilitychange",hide);
+  useEffect(() => {
+    if (!copyStatus) return;
+    const timer = window.setTimeout(() => setCopyStatus(""), 2200);
+    return () => window.clearTimeout(timer);
+  }, [copyStatus]);
+  useEffect(() => {
+    let mounted = true;
+    if (!profile.id || !profile.rememberPassword || profile.engine === "SQLite") return;
+    void request<string | null>("read_db_credential", { profile: profile.id, background: true })
+      .then((secret) => {
+        if (mounted && secret && !passwordDirty.current) setForm((value) => ({ ...value, password: secret }));
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
     };
-  },[]);
-  const [message,setMessage]=useState("");
-  const [failed,setFailed]=useState(false);
-  const [testing,setTesting]=useState(false);
-  const local=form.engine==="SQLite";
-  const engine=driver(form.engine);
-  const requiredDb=["Oracle","PostgreSQL"].includes(engine);
-  const [tab,setTab]=useState("常规");
-  const tabs=["常规","高级",...(!["Elasticsearch","OpenSearch"].includes(engine)?["数据库"]:[]),"SSL",
-    ...(["MySQL","TiDB","MariaDB","PostgreSQL","Redis","SQL Server"].includes(engine)?["SSH","HTTP"]:
-      ["Elasticsearch","OpenSearch","ClickHouse"].includes(engine)?["HTTP"]:[])];
-  function change(values:Partial<Credentials>){
+  }, [profile.id]);
+  function hide() {
+    setVisible(false);
+  }
+  useEffect(() => {
+    window.addEventListener("blur", hide);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      window.removeEventListener("blur", hide);
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, []);
+  const [message, setMessage] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const local = form.engine === "SQLite";
+  const engine = driver(form.engine);
+  const requiredDb = ["Oracle", "PostgreSQL"].includes(engine);
+  const [tab, setTab] = useState("常规");
+  const tabs = [
+    "常规",
+    "高级",
+    ...(!["Elasticsearch", "OpenSearch"].includes(engine) ? ["数据库"] : []),
+    "SSL",
+    ...(["MySQL", "TiDB", "MariaDB", "PostgreSQL", "Redis", "SQL Server"].includes(engine)
+      ? ["SSH", "HTTP"]
+      : ["Elasticsearch", "OpenSearch", "ClickHouse"].includes(engine)
+        ? ["HTTP"]
+        : []),
+  ];
+  function change(values: Partial<Credentials>) {
     setCopyStatus("");
     setMessage("");
-    if("disableTls" in values)setTlsTouched(true);
-    const next={...form,...values};
-    if("host" in values && !profile.id && !tlsTouched)next.disableTls=privateHost(String(values.host ?? ""));
+    if ("password" in values) passwordDirty.current = true;
+    setConsent(false);
+    const next = { ...form, ...values };
+    if (
+      profile.id &&
+      (
+        [
+          "host",
+          "port",
+          "user",
+          "sshHost",
+          "proxyHost",
+          "proxyPort",
+          "socket",
+          "disableTls",
+          "authSource",
+        ] as const
+      ).some((k) => next[k] !== form[k])
+    ) {
+      passwordDirty.current = true;
+      next.password = "";
+      setVisible(false);
+    }
     setForm(next);
   }
-  async function submit(mode:"test"|"connect"|"saveOnly"){
-    const test=mode==="test";
-    hide(); setTesting(test); setMessage("");
-    try {
-      if(mode!=="saveOnly" && !local && (!form.host || !form.port || (!form.user && !["Redis","MongoDB","Elasticsearch","OpenSearch","ClickHouse"].includes(engine)))){setTab("常规"); throw Error("请检查主机、端口和用户名");}
-      if(mode!=="saveOnly" && requiredDb && !form.database.trim()){setTab("数据库"); throw Error(engine==="Oracle"?"请输入服务名":"请填写初始数据库");}
-      const session=form.sshHost?sessions.find(s=>s.id===form.sshHost)?.session:undefined;
-      if(form.sshHost && !session)throw Error("请先连接选中的 SSH 资产");
-      await connect({...form,session,rememberPassword},mode==="saveOnly"?"saveOnly":test?"test":"save");
-      if(test){setFailed(false);setMessage("连接成功");}
-    } catch(e){ setFailed(true); setMessage(/server does not support TLS/i.test(String(e))?"服务器不支持 TLS。请先确认网络可信，再取消勾选「使用 TLS」并重试。":String(e)); }
-  }
-  async function browse(){
-    try {
-      const path=await request<string|null>("pick_local_path",{directory:false,initialDirectory:null,title:"选择 SQLite 文件"});
-      if(path) change({path});
-    } catch(e){setFailed(true);setMessage(String(e));}
-  }
-  return <form className="db-connect" onKeyDown={e=>{
-    if(e.key==="Escape" && cancel && !busy && !e.nativeEvent.isComposing) {
-      e.stopPropagation();
-      cancel();
+  async function submit(mode: "test" | "connect" | "saveOnly") {
+    const test = mode === "test";
+    if(!test&&!local&&rememberPassword&&form.password&&(!profile.id||!profile.rememberPassword||passwordDirty.current)&&!consent){
+      setConsent(true);
+      return;
     }
-  }} onSubmit={e=>{
-    e.preventDefault();
-    const mode=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
-    void submit(mode==="test"?"test":mode==="saveOnly"?"saveOnly":"connect");
-  }}>
-    <fieldset disabled={busy}>
-      <legend><Database size={18}/>{profile.engine} 连接</legend>
-      {!local && <nav className="db-tabs">{tabs.map(t=><button type="button" key={t} aria-pressed={tab===t} onClick={()=>{hide();setTab(t)}}>{t}</button>)}</nav>}
-      <div className="db-tab-content">
-      {tab==="常规" && <>
-      <label>连接名称<input value={form.name} placeholder="可选" onChange={e=>change({name:e.target.value})}/></label>
-      {local ? <div className="db-pair"><label>数据库文件<input required value={form.path} onChange={e=>change({path:e.target.value})}/></label>
-        <button type="button" className="pill" onClick={()=>void browse()}><FolderOpen size={15}/>浏览</button></div> : <>
-        <div className="db-pair"><label>主机<input required placeholder="db.example.com" value={form.host} onChange={e=>change({host:e.target.value.trim()})}/></label>
-        <label>端口<input required type="number" min={1} max={65535} value={form.port||""} onChange={e=>change({port:Number(e.target.value)})}/></label></div>
-        <label>用户名<input autoComplete="username" value={form.user} onChange={e=>change({user:e.target.value})}/></label>
-        <div className="db-password">
-          <label>密码<input type={visible?"text":"password"} autoComplete="off" spellCheck={false} placeholder="仅当前会话" value={form.password} onChange={e=>change({password:e.target.value})}/></label>
-          <button type="button" className="icon db-toggle" aria-label={visible?"隐藏密码":"显示密码"} title={visible?"隐藏密码":"显示密码"} onClick={()=>setVisible(value=>!value)}>{visible?<EyeOff size={16}/>:<Eye size={16}/>}</button>
-          <button type="button" className="icon" title="复制密码" aria-label="复制密码" disabled={!form.password} onClick={()=>void copyPassword()}><Copy size={16}/></button>
-          <span role="status">{copyStatus}</span>
-        </div>
-        <label className="db-tls"><input type="checkbox" checked={rememberPassword} onChange={e=>setRememberPassword(e.target.checked)}/>记住密码（系统钥匙串）</label>
-        <label className="db-tls"><input type="checkbox" checked={!form.disableTls} onChange={e=>change({disableTls:!e.target.checked})}/><ShieldCheck size={14}/>使用 TLS</label>
-        {engine==="Oracle" && <span>需要 Oracle Instant Client</span>}
-        {engine==="TiDB" && <span>建议使用只读账号</span>}
-      </>}
-      </>}
-      {tab==="高级" && <label>请求超时（秒）<input type="number" min={1} max={120} value={form.timeout||""} onChange={e=>change({timeout:Number(e.target.value)})}/></label>}
-      {tab==="数据库" && <><label>{engine==="Oracle"?"服务名":engine==="Redis"?"数据库编号":requiredDb?"初始数据库":"默认数据库（可选）"}<input value={form.database} onChange={e=>change({database:e.target.value})}/></label>{engine==="MongoDB" && <label>认证数据库（authSource）<input value={form.authSource} placeholder="留空使用默认" onChange={e=>change({authSource:e.target.value})}/></label>}</>}
-      {tab==="SSH" && <label>已连接的 SSH 资产<select value={form.sshHost} onChange={e=>change({sshHost:e.target.value,proxyHost:""})}>
-        <option value="">不使用隧道</option>
-        {form.sshHost && !sessions.some(s=>s.id===form.sshHost) && <option value={form.sshHost}>资产未连接</option>}
-        {sessions.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}
-      </select></label>}
-      {tab==="HTTP" && <><div className="db-pair"><label>HTTP 代理主机<input value={form.proxyHost} placeholder="留空直连" onChange={e=>change({proxyHost:e.target.value,sshHost:""})}/></label><label>代理端口<input type="number" min={1} max={65535} value={form.proxyPort||""} onChange={e=>change({proxyPort:Number(e.target.value)})}/></label></div><div className="db-pair"><label>代理用户名（可选）<input autoComplete="username" value={form.proxyUser} onChange={e=>change({proxyUser:e.target.value})}/></label><label>代理密码（本次会话）<input type="password" autoComplete="off" value={form.proxyPassword} onChange={e=>change({proxyPassword:e.target.value})}/></label></div></>}      {tab==="SSL" && <>
-        <label className="db-tls"><input type="checkbox" checked={!form.disableTls}
-          onChange={e=>change({disableTls:!e.target.checked})}/><ShieldCheck size={14}/>使用 TLS 并验证服务器证书</label>
-      </>}
+    hide();
+    setTesting(test);
+    setMessage("");
+    try {
+      if (
+        mode !== "saveOnly" &&
+        !local &&
+        (!form.host ||
+          !form.port ||
+          (!form.user && !["Redis", "MongoDB", "Elasticsearch", "OpenSearch", "ClickHouse"].includes(engine)))
+      ) {
+        setTab("常规");
+        throw Error("请检查主机、端口和用户名");
+      }
+      if (mode !== "saveOnly" && requiredDb && !form.database.trim()) {
+        setTab("数据库");
+        throw Error(engine === "Oracle" ? "请输入服务名" : "请填写初始数据库");
+      }
+      const session = form.sshHost ? sessions.find((s) => s.id === form.sshHost)?.session : undefined;
+      if (mode !== "saveOnly" && form.sshHost && !session) throw Error("请先连接选中的 SSH 资产");
+      if (!form.disableTls && !!form.cert !== !!form.key) {
+        setTab("SSL");
+        throw Error("客户端证书和密钥需要一起设置");
+      }
+      if (
+        !form.disableTls &&
+        (form.sshHost || form.proxyHost) &&
+        !["Elasticsearch", "ClickHouse", "OpenSearch"].includes(engine)
+      )
+        throw Error("当前转发无法校验目标主机证书，请更改转发或 SSL 配置");
+      if (form.socket && (form.sshHost || form.proxyHost)) throw Error("本地套接字不能与转发同时使用");
+      await connect(
+        { ...form, session, rememberPassword, clearStoredPassword: passwordDirty.current && !form.password },
+        mode === "saveOnly" ? "saveOnly" : test ? "test" : "save",
+      );
+      if (test) {
+        setFailed(false);
+        setMessage("连接成功");
+      }
+    } catch (e) {
+      setFailed(true);
+      setMessage(
+        /server does not support TLS/i.test(String(e))
+          ? "服务器不支持 TLS。请先确认网络可信，再取消勾选「使用 TLS」并重试。"
+          : String(e),
+      );
+    }
+  }
+  async function browse() {
+    try {
+      const path = await request<string | null>("pick_local_path", {
+        directory: false,
+        initialDirectory: null,
+        title: "选择 SQLite 文件",
+      });
+      if (path) change({ path });
+    } catch (e) {
+      setFailed(true);
+      setMessage(String(e));
+    }
+  }
+  const sql = !local && !previewOnly(form.engine);
+  const mysql = sql && engine !== "PostgreSQL";
+  const [newDb, setNewDb] = useState("");
+  const [ssh, setSsh] = useState(!!form.sshHost);
+  const [http, setHttp] = useState(!!form.proxyHost);
+  function field(label: string, key: keyof Profile, type = "text", disabled = false) {
+    return (
+      <label>
+        {label}
+        <input
+          type={type}
+          disabled={disabled}
+          autoComplete="off"
+          value={String(form[key] || "")}
+          onChange={(e) => change({ [key]: type === "number" ? Number(e.target.value) : e.target.value })}
+        />
+      </label>
+    );
+  }
+  function file(label: string, key: "cert" | "ca" | "key") {
+    return (
+      <div className="db-file" key={key}>
+        {field(label, key)}
+        <IconButton
+          label={"选择" + label}
+          onClick={async () => {
+            try {
+              const path = await request<string | null>("pick_local_path", {
+                directory: false,
+                initialDirectory: null,
+                title: "选择" + label,
+              });
+              if (path) change({ [key]: path });
+            } catch (e) {
+              setFailed(true);
+              setMessage(String(e));
+            }
+          }}
+        >
+          <FolderOpen size={15} />
+        </IconButton>
       </div>
-      {!local && form.disableTls && <output role="alert">TLS 已关闭，请仅在可信网络中使用。</output>}
-      {message && <output role={failed?"alert":"status"}>{message}</output>}
-      <footer><button className="pill" value="test"><Plug size={14}/>{busy && testing?"测试中…":"测试连接"}</button>
-        {cancel && <button type="button" className="pill" onClick={cancel}>取消</button>}
-        <button className="pill" value="saveOnly">仅保存</button>
-        <button className="pill primary" value="connect">{busy && !testing?"连接中…":"保存并连接"}</button></footer>
-    </fieldset>
-  </form>;
+    );
+  }
+  return (
+    <Modal
+      title={profile.engine + (profile.id ? " · 编辑连接" : " · 新建连接")}
+      dismiss={() => {
+        if (!busy) cancel?.();
+      }}
+      movable
+    >
+      <form
+        className="db-connect fixed-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if ((ssh && !form.sshHost) || (http && !form.proxyHost)) {
+            setFailed(true);
+            setMessage(ssh ? "请选择 SSH 资产" : "请填写代理地址");
+            return;
+          }
+          if (
+            !local &&
+            (!form.host.trim() || !Number.isInteger(form.port) || form.port < 1 || form.port > 65535)
+          ) {
+            setTab("常规");
+            setFailed(true);
+            setMessage("主机或端口无效");
+            return;
+          }
+          if (form.timeout < 1 || form.timeout > 120 || form.maxConnections < 1 || form.maxConnections > 10) {
+            setTab("高级");
+            setFailed(true);
+            setMessage("超时范围 1–120 秒，连接数范围 1–10");
+            return;
+          }
+          void submit(form.autoConnect ? "connect" : "saveOnly");
+        }}
+      >
+        {!local && (
+          <nav className="db-tabs">
+            {tabs.map((t) => (
+              <button
+                type="button"
+                key={t}
+                aria-pressed={tab === t}
+                onClick={() => {
+                  hide();
+                  setTab(t);
+                }}
+              >
+                {t}
+              </button>
+            ))}
+          </nav>
+        )}
+        <fieldset className="dialog-content form-grid" disabled={busy}>
+          {tab === "常规" && (
+            <>
+              <label>
+                连接名
+                <input
+                  data-modal-focus
+                  value={form.name}
+                  onChange={(e) => change({ name: e.target.value })}
+                />
+              </label>
+              {local ? (
+                <div className="db-file">
+                  {field("数据库文件", "path")}
+                  <IconButton label="浏览" onClick={browse}>
+                    <FolderOpen size={15} />
+                  </IconButton>
+                </div>
+              ) : (
+                <>
+                  {field("主机", "host")}
+                  {field("端口", "port", "number")}
+                  {field("用户名", "user")}
+                  <div className="db-file">
+                    <label>
+                      密码
+                      <input
+                        type={visible ? "text" : "password"}
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={form.password}
+                        onChange={(e) => change({ password: e.target.value })}
+                      />
+                    </label>
+                    <IconButton
+                      label={visible ? "隐藏密码" : "显示密码"}
+                      onClick={() => setVisible(!visible)}
+                    >
+                      {visible ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </IconButton>
+                    <IconButton label="复制密码" disabled={!form.password} onClick={copyPassword}>
+                      <Copy size={15} />
+                    </IconButton>
+                  </div>
+                  <label className="checkbox">
+                    <input
+                      type="checkbox"
+                      checked={rememberPassword}
+                      onChange={(e) => setRememberPassword(e.target.checked)}
+                    />
+                    保存密码
+                  </label>
+                </>
+              )}
+            </>
+          )}
+          {tab === "高级" && (
+            <>
+              {field("请求超时（秒）", "timeout", "number")}
+              {sql && field("最大连接数", "maxConnections", "number")}
+              {mysql && (
+                <label>
+                  编码
+                  <SelectField
+                    label="编码"
+                    value={form.charset}
+                    options={["", "utf8mb4", "utf8", "latin1"].map((value) => ({
+                      value,
+                      label: value || "自动",
+                    }))}
+                    change={(charset) => change({ charset })}
+                  />
+                </label>
+              )}
+              {sql && field("本地套接字", "socket")}
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={form.autoConnect}
+                  onChange={(e) => change({ autoConnect: e.target.checked })}
+                />
+                保存后自动连接
+              </label>
+            </>
+          )}
+          {tab === "数据库" && (
+            <>
+              {field(
+                engine === "Oracle" ? "服务名" : engine === "Redis" ? "数据库编号" : "初始数据库",
+                "database",
+              )}
+              {engine === "MongoDB" && field("认证数据库", "authSource")}
+              {(mysql || engine === "MongoDB") && (
+                <>
+                  <div className="db-file">
+                    <label>
+                      自定义数据库
+                      <input value={newDb} onChange={(e) => setNewDb(e.target.value)} />
+                    </label>
+                    <button
+                      type="button"
+                      className="pill"
+                      disabled={!newDb.trim() || form.databases.includes(newDb.trim())}
+                      onClick={() => {
+                        change({ databases: [...form.databases, newDb.trim()] });
+                        setNewDb("");
+                      }}
+                    >
+                      添加
+                    </button>
+                  </div>
+                  {form.databases.map((name: string) => (
+                    <div key={name} className="db-file">
+                      <label className="checkbox">
+                        <input
+                          type="checkbox"
+                          checked={form.database === name}
+                          onChange={(e) => change({ database: e.target.checked ? name : "" })}
+                        />
+                        {name} · 自动打开
+                      </label>
+                      <button
+                        type="button"
+                        className="pill"
+                        onClick={() =>
+                          change({
+                            databases: form.databases.filter((v: string) => v !== name),
+                            database: form.database === name ? "" : form.database,
+                          })
+                        }
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </>
+          )}
+          {tab === "SSL" && (
+            <>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={!form.disableTls}
+                  onChange={(e) => change({ disableTls: !e.target.checked })}
+                />
+                使用 SSL
+              </label>
+              {sql && (
+                <fieldset disabled={form.disableTls}>
+                  <legend>证书验证</legend>
+                  {file("客户端密钥", "key")}
+                  {file("客户端证书", "cert")}
+                  {file("CA 证书", "ca")}
+                </fieldset>
+              )}
+            </>
+          )}
+          {tab === "SSH" && (
+            <>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={ssh}
+                  onChange={(e) => {
+                    setSsh(e.target.checked);
+                    setHttp(false);
+                    change({ sshHost: "", proxyHost: "" });
+                  }}
+                />
+                使用 SSH 隧道
+              </label>
+              <label>
+                SSH 资产
+                <SelectField
+                  disabled={!ssh}
+                  label="SSH 资产"
+                  value={form.sshHost}
+                  change={(sshHost) => change({ sshHost })}
+                  options={[
+                    { value: "", label: "选择已连接的资产" },
+                    ...sessions.map((s) => ({ value: s.id, label: s.name })),
+                  ]}
+                  selectedLabel={
+                    form.sshHost && !sessions.some((s) => s.id === form.sshHost) ? "资产未连接" : undefined
+                  }
+                />
+              </label>
+            </>
+          )}
+          {tab === "HTTP" && (
+            <>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={http}
+                  onChange={(e) => {
+                    setHttp(e.target.checked);
+                    setSsh(false);
+                    change({ sshHost: "", proxyHost: "" });
+                  }}
+                />
+                使用 HTTP 代理
+              </label>
+              <fieldset disabled={!http}>
+                {field("代理主机", "proxyHost")}
+                {field("端口", "proxyPort", "number")}
+                {field("用户名", "proxyUser")}
+                {field("密码（本次）", "proxyPassword", "password")}
+              </fieldset>
+            </>
+          )}
+        </fieldset>
+        {(message || copyStatus) && (
+          <output
+            className={failed && message ? "warning-box" : "connection-feedback"}
+            role={failed && message ? "alert" : "status"}
+          >
+            {copyStatus || message}
+          </output>
+        )}
+        <footer className="dialog-actions">
+          <button type="button" className="pill" disabled={busy} onClick={() => void submit("test")}>
+            <Plug size={14} />
+            {testing && busy ? "测试中…" : "测试连接"}
+          </button>
+          {consent&&<button type="button" className="pill" onClick={()=>{setConsent(false);setRememberPassword(false)}}>不保存密码</button>}
+          <button className="pill primary" disabled={busy}>
+            {consent?"确认存入系统钥匙串":"确定"}
+          </button>
+          <button type="button" className="pill" disabled={busy} onClick={cancel}>
+            取消
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
 }

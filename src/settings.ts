@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { SavedGitHub } from "./automaticSync";
 import configFields from "./configFields.json";
-import { cleanProfiles, recoverProfiles, savedKey } from "./dbProfiles";
+import { cleanProfiles, recoverProfiles, savedKey, portableProfiles, restoreProfiles } from "./dbProfiles";
 
 export const syncable = (key: string) => configFields.snapshotKeys.includes(key)
   || configFields.snapshotPrefixes.some((prefix) => key.startsWith(prefix));
@@ -83,7 +83,7 @@ export function configSnapshot() {
 
 export function portableSnapshot(snapshot: Record<string, unknown>) {
   const portable = { ...snapshot };
-  if (Object.hasOwn(portable,savedKey)) portable[savedKey]=cleanProfiles(portable[savedKey]);
+  if (Object.hasOwn(portable,savedKey)) portable[savedKey]=portableProfiles(portable[savedKey]);
   delete portable["kavro-layout"];
   const preferences = portable["kavro-preferences"];
   if (preferenceRecord(preferences)) {
@@ -130,6 +130,7 @@ function preferenceRecord(value: unknown): value is Record<string, unknown> {
 
 export function withDevicePreferences(snapshot: Record<string, unknown>, previous: Record<string, unknown>) {
   const portable = portableSnapshot(snapshot);
+  if(Object.hasOwn(portable,savedKey))portable[savedKey]=restoreProfiles(portable[savedKey],previous[savedKey]);
   if(!Object.hasOwn(portable,savedKey) && previous[savedKey]) portable[savedKey]=cleanProfiles(previous[savedKey]);
   const active = previous["kavro-preferences"];
   const incoming = portable["kavro-preferences"];

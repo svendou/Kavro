@@ -404,7 +404,7 @@ export function FolderIcon() {
   return <Folder className="folder-icon" size={16} aria-hidden="true" />;
 }
 
-export type MenuItem = { id?: string; label: string; selected?: boolean; shortcut?: string; separated?: boolean; action: () => void; danger?: boolean; disabled?: boolean };
+export type MenuItem = { icon?: ReactNode; id?: string; label: string; selected?: boolean; shortcut?: string; separated?: boolean; action: () => void; danger?: boolean; disabled?: boolean };
 
 export function menuKeyPosition(event: ReactKeyboardEvent<HTMLButtonElement>) {
   if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
@@ -485,7 +485,7 @@ export function ActionMenu({ label, items, disabled, context, contextOnly, resto
       }}>
       {items.map((item) => <button key={item.id ?? item.label} type="button" role={item.selected === undefined ? "menuitem" : "menuitemradio"}
         aria-checked={item.selected} className={item.danger ? "danger" : undefined} data-separated={item.separated || undefined}
-        disabled={item.disabled} onClick={() => { close(true); item.action(); }}><span>{item.label}</span>
+        disabled={item.disabled} onClick={() => { close(true); item.action(); }}>{item.icon}<span>{item.label}</span>
         {item.shortcut && <kbd className="mono">{item.shortcut}</kbd>}{item.selected && <Check size={14} aria-hidden="true" />}</button>)}
     </div>, document.body)}
   </>;

@@ -1,7 +1,14 @@
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
-use sqlx::{Column, ConnectOptions, Executor, Row};
-mod browse;
+use sqlx::{Column, Executor, Row, TypeInfo};
+pub(crate) mod grid;
+pub(crate) mod sessions;
+use sessions::Pools;
+#[tauri::command]
+pub fn remote_disconnect(id: String, window: tauri::WebviewWindow) {
+    sessions::close(window.label(), Some(&id));
+}
+pub(crate) mod browse;
 struct Route(tokio::task::JoinHandle<()>);
 impl Drop for Route {
     fn drop(&mut self) {
@@ -132,8 +139,28 @@ async fn route(
     p.port = port;
     Ok(Some(Route(task)))
 }
-#[derive(Deserialize)]
+fn default_disable_tls() -> bool {
+    true
+}
+
+#[derive(Default, Deserialize, Serialize)]
 pub struct Profile {
+    #[serde(default)]
+    id: String,
+    #[serde(default, rename = "maxConnections")]
+    max_connections: Option<u32>,
+    #[serde(default)]
+    charset: String,
+    #[serde(default)]
+    schema: String,
+    #[serde(default)]
+    socket: String,
+    #[serde(default)]
+    ca: String,
+    #[serde(default)]
+    cert: String,
+    #[serde(default)]
+    key: String,
     engine: String,
     host: String,
     port: u16,
@@ -142,7 +169,7 @@ pub struct Profile {
     database: String,
     #[serde(default, rename = "authSource")]
     auth_source: String,
-    #[serde(default, rename = "disableTls")]
+    #[serde(default = "default_disable_tls", rename = "disableTls")]
     disable_tls: bool,
     #[serde(default)]
     timeout: Option<u64>,
@@ -186,7 +213,12 @@ fn has_unquoted_semicolon(sql: &str) -> bool {
     }
     false
 }
+#[cfg(test)]
 fn select(sql: &str, offset: u32, catalog: bool) -> Result<String, String> {
+    paginate(sql, offset, catalog, 100).map(|(sql, _)| sql)
+}
+fn paginate(sql: &str, offset: u32, catalog: bool, size: usize) -> Result<(String, u32), String> {
+    let limit = size + 1;
     let mut cleaned = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();
     let mut quote = None;
@@ -246,14 +278,35 @@ fn select(sql: &str, offset: u32, catalog: bool) -> Result<String, String> {
         return Err("远程查询仅支持只读语句".into());
     }
     if matches!(keyword.as_str(), "show" | "describe" | "desc" | "explain") {
-        return Ok(sql.to_string());
+        return Ok((sql.to_string(), offset));
     }
-    let order = if catalog { " ORDER BY 1" } else { "" };
-    Ok(format!(
-        "SELECT * FROM (\n{sql}\n) AS kavro_page{order} LIMIT 101 OFFSET {offset}"
+    if !catalog
+        && !sql.split_whitespace().any(|w| {
+            matches!(
+                w.to_ascii_lowercase().as_str(),
+                "limit" | "offset" | "fetch" | "union" | "intersect" | "except"
+            )
+        })
+    {
+        return Ok((format!("{sql}\nLIMIT {limit} OFFSET {offset}"), 0));
+    }
+    if !catalog {
+        return Ok((sql.to_owned(), offset));
+    }
+    Ok((
+        format!("SELECT * FROM (\n{sql}\n) AS kavro_page ORDER BY 1 LIMIT {limit} OFFSET {offset}"),
+        0,
     ))
 }
 // Raw SQL uses the text protocol. PostgreSQL's byte slice decoder expects binary bytea.
+fn blob_preview(ty: &str, bytes: &[u8]) -> String {
+    let length = if ty == "BYTEA" && bytes.starts_with(b"\\x") {
+        (bytes.len() - 2) / 2
+    } else {
+        bytes.len()
+    };
+    format!("<BLOB {length} bytes>")
+}
 fn pg_cell(row: &sqlx::postgres::PgRow, i: usize) -> sqlx::Result<Option<&[u8]>> {
     Ok(row
         .try_get_unchecked::<Option<&str>, _>(i)?
@@ -296,18 +349,32 @@ async fn begin_pg(db: &mut sqlx::PgConnection) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+struct Lease<D: sqlx::Database>(Option<sqlx::pool::PoolConnection<D>>);
+impl<D: sqlx::Database> Drop for Lease<D> {
+    fn drop(&mut self) {
+        if let Some(db) = self.0.as_mut() {
+            db.close_on_drop()
+        }
+    }
+}
 macro_rules! read_page {
-    ($opts:expr,$sql:expr,$cell:ident,$begin:ident) => {{
-        let mut db = $opts.connect().await.map_err(|e| e.to_string())?;
-        $begin(&mut db).await?;
+    ($pool:expr,$sql:expr,$cell:ident,$begin:ident,$size:expr,$skip:expr) => {{
+        let mut lease = Lease(Some($pool.acquire().await.map_err(|e| e.to_string())?));
+        let db = lease.0.as_mut().unwrap();
+        $begin(db).await?;
         let mut stream = db.fetch($sql.as_str());
         let mut page = Page {
-            page_size: 100,
+            page_size: $size,
             ..Default::default()
         };
         let mut bytes = 0;
+        let mut skip = $skip;
         while let Some(row) = stream.try_next().await.map_err(|e| e.to_string())? {
-            if page.rows.len() == 100 {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if page.rows.len() == $size {
                 page.has_more = true;
                 break;
             }
@@ -324,12 +391,28 @@ macro_rules! read_page {
                         if bytes > 8388608 {
                             return Err("结果超过 8 MB，请减少列或行数".into());
                         }
-                        Some(String::from_utf8_lossy(v).into_owned())
+                        let binary = matches!(
+                            row.column(i).type_info().name(),
+                            "BYTEA"
+                                | "BLOB"
+                                | "LONGBLOB"
+                                | "BINARY"
+                                | "VARBINARY"
+                                | "MEDIUMBLOB"
+                                | "TINYBLOB"
+                        );
+                        Some(match std::str::from_utf8(v) {
+                            Ok(s) if !binary => s.to_owned(),
+                            _ => blob_preview(row.column(i).type_info().name(), v),
+                        })
                     }
                 });
             }
             page.rows.push(cells)
         }
+        drop(stream);
+        db.execute("ROLLBACK").await.map_err(|e| e.to_string())?;
+        drop(lease.0.take());
         Ok(page)
     }};
 }
@@ -345,6 +428,21 @@ fn mysql_options(p: &Profile) -> sqlx::mysql::MySqlConnectOptions {
         } else {
             sqlx::mysql::MySqlSslMode::VerifyIdentity
         });
+    let mut options = options;
+    if !p.charset.is_empty() {
+        options = options.charset(&p.charset)
+    }
+    if !p.socket.is_empty() {
+        options = options.socket(&p.socket)
+    }
+    if !p.disable_tls {
+        if !p.ca.is_empty() {
+            options = options.ssl_ca(&p.ca)
+        }
+        if !p.cert.is_empty() {
+            options = options.ssl_client_cert(&p.cert).ssl_client_key(&p.key)
+        }
+    }
     if p.database.is_empty() {
         options
     } else {
@@ -353,61 +451,156 @@ fn mysql_options(p: &Profile) -> sqlx::mysql::MySqlConnectOptions {
 }
 
 fn write_sql(sql: &str) -> Result<String, String> {
-    let sql=sql.trim();
-    if sql.is_empty() { return Err("请输入要执行的 SQL".into()); }
+    let mut sql = sql.trim();
+    loop {
+        if sql.starts_with("--") {
+            sql = sql
+                .split_once('\n')
+                .map_or("", |(_, rest)| rest.trim_start());
+        } else if let Some(block) = sql.strip_prefix("/*") {
+            sql = block.split_once("*/").ok_or("注释未结束")?.1.trim_start();
+        } else {
+            break;
+        }
+    }
+    if sql.is_empty() {
+        return Err("请输入要执行的 SQL".into());
+    }
     if has_unquoted_semicolon(sql.strip_suffix(';').map(str::trim).unwrap_or(sql)) {
         return Err("远程写入仅支持单条语句".into());
     }
-    let sql=sql.strip_suffix(';').map(str::trim).unwrap_or(sql);
-    let keyword=sql.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-    if matches!(keyword.as_str(),"select"|"with"|"show"|"describe"|"desc"|"explain") {
+    let sql = sql.strip_suffix(';').map(str::trim).unwrap_or(sql);
+    let keyword = sql
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        keyword.as_str(),
+        "select" | "show" | "describe" | "desc" | "explain"
+    ) {
         return Err("查询语句请关闭写入模式".into());
     }
-    if !matches!(keyword.as_str(),"insert"|"update"|"delete"|"replace"|"create"|"alter"|"drop"|"truncate"|"grant"|"revoke"|"use"|"set"|"rename"|"comment") {
+    if !matches!(
+        keyword.as_str(),
+        "with"
+            | "insert"
+            | "update"
+            | "delete"
+            | "replace"
+            | "create"
+            | "alter"
+            | "drop"
+            | "truncate"
+            | "grant"
+            | "revoke"
+            | "rename"
+            | "comment"
+            | "merge"
+    ) {
         return Err("不支持的远程写入语句".into());
     }
     Ok(sql.to_owned())
 }
 
-async fn write(p: Profile, sql: String) -> Result<u64, String> {
-    let sql=write_sql(&sql)?;
-    match p.engine.as_str() {
-        "MySQL" | "MariaDB" | "TiDB" => {
-            let mut db=mysql_options(&p).connect().await.map_err(|e| e.to_string())?;
-            db.execute(sql.as_str()).await.map(|result| result.rows_affected()).map_err(|e| e.to_string())
+fn pg_options(p: &Profile) -> sqlx::postgres::PgConnectOptions {
+    use sqlx::postgres::{PgConnectOptions, PgSslMode};
+    let mut opts = PgConnectOptions::new_without_pgpass()
+        .host(&p.host)
+        .port(p.port)
+        .username(&p.user)
+        .password(&p.password)
+        .database(&p.database)
+        .ssl_mode(if p.disable_tls {
+            PgSslMode::Disable
+        } else {
+            PgSslMode::VerifyFull
+        });
+    if !p.socket.is_empty() {
+        opts = opts.socket(&p.socket)
+    }
+    if !p.disable_tls {
+        if !p.ca.is_empty() {
+            opts = opts.ssl_root_cert(&p.ca)
         }
-        "PostgreSQL" => {
-            let mut db=sqlx::postgres::PgConnectOptions::new_without_pgpass()
-                .host(&p.host).port(p.port).username(&p.user).password(&p.password)
-                .database(&p.database)
-                .ssl_mode(if p.disable_tls { sqlx::postgres::PgSslMode::Disable } else { sqlx::postgres::PgSslMode::VerifyFull })
-                .connect().await.map_err(|e| e.to_string())?;
-            db.execute(sql.as_str()).await.map(|result| result.rows_affected()).map_err(|e| e.to_string())
+        if !p.cert.is_empty() {
+            opts = opts.ssl_client_cert(&p.cert).ssl_client_key(&p.key)
         }
-        _ => Err("当前数据库类型暂不支持远程写入".into()),
+    }
+    opts
+}
+async fn write(pool: Pools, sql: String) -> Result<Page, String> {
+    let sql = write_sql(&sql)?;
+    macro_rules! write_page {
+        ($pool:expr,$cell:ident) => {{
+            let mut db = $pool.acquire().await.map_err(|e| e.to_string())?;
+            db.close_on_drop();
+            db.prepare(&sql).await.map_err(|e| e.to_string())?;
+            let mut stream = db.fetch_many(sql.as_str());
+            let mut page = Page {
+                page_size: 100,
+                ..Default::default()
+            };
+            let mut bytes = 0;
+            while let Some(item) = stream.try_next().await.map_err(|e| e.to_string())? {
+                match item {
+                    sqlx::Either::Left(result) => page.affected = Some(result.rows_affected()),
+                    sqlx::Either::Right(row) => {
+                        if page.rows.len() >= 100 || page.has_more {
+                            page.has_more = true;
+                            continue;
+                        }
+                        if page.columns.is_empty() {
+                            page.columns =
+                                row.columns().iter().map(|c| c.name().to_owned()).collect()
+                        }
+                        let mut cells = Vec::new();
+                        for i in 0..row.len() {
+                            let value = $cell(&row, i).map_err(|e| e.to_string())?;
+                            bytes += value.map_or(0, |s| s.len()) + 16;
+                            if bytes > 8388608 {
+                                page.has_more = true;
+                                break;
+                            }
+                            cells.push(value.map(|v| match std::str::from_utf8(v) {
+                                Ok(text)
+                                    if !matches!(
+                                        row.column(i).type_info().name(),
+                                        "BYTEA"
+                                            | "BLOB"
+                                            | "LONGBLOB"
+                                            | "BINARY"
+                                            | "VARBINARY"
+                                            | "MEDIUMBLOB"
+                                            | "TINYBLOB"
+                                    ) =>
+                                {
+                                    text.to_owned()
+                                }
+                                _ => blob_preview(row.column(i).type_info().name(), v),
+                            }));
+                        }
+                        if !page.has_more {
+                            page.rows.push(cells)
+                        }
+                    }
+                }
+            }
+            Ok(page)
+        }};
+    }
+    match pool {
+        Pools::Pg(pool) => write_page!(pool, pg_cell),
+        Pools::Mysql(pool) => write_page!(pool, mysql_cell),
     }
 }
-
-async fn read(p: Profile, sql: String) -> Result<Page, String> {
-    match p.engine.as_str() {
-        "PostgreSQL" => read_page!(
-            sqlx::postgres::PgConnectOptions::new_without_pgpass()
-                .host(&p.host)
-                .port(p.port)
-                .username(&p.user)
-                .password(&p.password)
-                .database(&p.database)
-                .ssl_mode(if p.disable_tls {
-                    sqlx::postgres::PgSslMode::Disable
-                } else {
-                    sqlx::postgres::PgSslMode::VerifyFull
-                }),
-            sql,
-            pg_cell,
-            begin_pg
-        ),
-        "MySQL" | "MariaDB" | "TiDB" => read_page!(mysql_options(&p), sql, mysql_cell, begin_mysql),
-        _ => Err("未知数据库类型".into()),
+async fn read(pool: Pools, sql: String, size: usize) -> Result<Page, String> {
+    read_offset(pool, sql, size, 0).await
+}
+async fn read_offset(pool: Pools, sql: String, size: usize, skip: u32) -> Result<Page, String> {
+    match pool {
+        Pools::Pg(pool) => read_page!(pool, sql, pg_cell, begin_pg, size, skip),
+        Pools::Mysql(pool) => read_page!(pool, sql, mysql_cell, begin_mysql, size, skip),
     }
 }
 fn valid_host(value: &str) -> bool {
@@ -425,6 +618,7 @@ pub async fn remote_read(
     sql: String,
     offset: u32,
     catalog: Option<bool>,
+    page_size: Option<usize>,
     object: Option<String>,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::Workspace>,
@@ -439,14 +633,20 @@ pub async fn remote_read(
             {
                 return Err("主机地址无效".into());
             }
-            let _route = route(&mut profile, &state, window.label()).await?;
             match profile.engine.as_str() {
                 "MySQL" | "TiDB" | "PostgreSQL" | "MariaDB" => {
-                    read(profile, select(&sql, offset, catalog.unwrap_or(false))?).await
+                    let size = page_size.unwrap_or(100).clamp(1, 1000);
+                    let (statement, skip) = paginate(&sql, offset, catalog.unwrap_or(false), size)?;
+                    let (pool, _route) =
+                        sessions::routed(&mut profile, &state, window.label()).await?;
+                    read_offset(pool, statement, size, skip).await
                 }
-                _ => browse::load(profile, object)
-                    .await
-                    .map_err(|e| e.to_string()),
+                _ => {
+                    let _route = route(&mut profile, &state, window.label()).await?;
+                    browse::load(profile, object)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
             }
         },
     )
@@ -462,23 +662,24 @@ pub async fn remote_execute(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::Workspace>,
 ) -> Result<Page, String> {
-    let started=std::time::Instant::now();
-    let affected=tokio::time::timeout(
-        std::time::Duration::from_secs(profile.timeout.unwrap_or(20).clamp(1,120)),
+    let started = std::time::Instant::now();
+    let mut page = tokio::time::timeout(
+        std::time::Duration::from_secs(profile.timeout.unwrap_or(20).clamp(1, 120)),
         async move {
-            let mut profile=profile;
-            if !valid_host(&profile.host) || (!profile.proxy_host.is_empty() && !valid_host(&profile.proxy_host)) {
+            let mut profile = profile;
+            if !valid_host(&profile.host)
+                || (!profile.proxy_host.is_empty() && !valid_host(&profile.proxy_host))
+            {
                 return Err("主机地址无效".into());
             }
-            let _route=route(&mut profile,&state,window.label()).await?;
-            write(profile,sql).await
+            let (pool, _route) = sessions::routed(&mut profile, &state, window.label()).await?;
+            write(pool, sql).await
         },
-    ).await.map_err(|_| "连接或写入超时")??;
-    Ok(Page {
-        elapsed_ms:started.elapsed().as_millis(),
-        affected:Some(affected),
-        ..Default::default()
-    })
+    )
+    .await
+    .map_err(|_| "连接或写入超时")??;
+    page.elapsed_ms = started.elapsed().as_millis();
+    Ok(page)
 }
 
 #[cfg(test)]
@@ -490,6 +691,12 @@ mod tests {
         assert!(select("WITH items AS (SELECT 1) SELECT * FROM items", 0, false).is_ok());
         assert!(select("SHOW TABLES", 0, false).is_ok());
         assert!(select("SELECT 1; DROP TABLE t", 0, false).is_err());
+        let repeated = "SELECT 1 AS x,2 AS x LIMIT 1";
+        assert_eq!(select(repeated, 0, false).unwrap(), repeated);
+        assert_eq!(
+            write_sql("-- note\n/* ok */ UPDATE tab SET x=1").unwrap(),
+            "UPDATE tab SET x=1"
+        );
         assert!(select("DELETE FROM t", 0, false).is_err());
     }
     #[test]
@@ -497,6 +704,56 @@ mod tests {
         assert!(valid_host("[2001:db8::1]"));
         assert!(valid_host("proxy.example.com"));
         assert!(!valid_host("proxy host"));
+    }
+    #[tokio::test]
+    async fn proxy_route_accepts_reconnect_and_stops() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::{TcpListener, TcpStream},
+        };
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut profile = Profile {
+            engine: "MySQL".into(),
+            host: "localhost".into(),
+            port: 3306,
+            disable_tls: true,
+            proxy_host: "127.0.0.1".into(),
+            proxy_port: proxy.local_addr().unwrap().port(),
+            ..Default::default()
+        };
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = proxy.accept().await.unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    headers.push(stream.read_u8().await.unwrap());
+                }
+                assert!(headers.starts_with(b"CONNECT localhost:3306 "));
+                stream.write_all(b"HTTP/1.1 200 OK\r\n\r\nY").await.unwrap();
+            }
+        });
+        let guard = route(&mut profile, &crate::Workspace::default(), "fixture")
+            .await
+            .unwrap()
+            .unwrap();
+        for _ in 0..2 {
+            let mut client = TcpStream::connect(("127.0.0.1", profile.port))
+                .await
+                .unwrap();
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(3), client.read_u8())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                b'Y'
+            );
+        }
+        server.await.unwrap();
+        drop(guard);
+        tokio::task::yield_now().await;
+        assert!(TcpStream::connect(("127.0.0.1", profile.port))
+            .await
+            .is_err());
     }
     #[test]
     fn only_accept_tidb_read_only_noop() {
@@ -526,27 +783,33 @@ mod tests {
             password: String::new(),
             database: String::new(),
             auth_source: String::new(),
+            ..Default::default()
         };
         assert_eq!(mysql_options(&profile).get_database(), None);
         profile.database = "reports".into();
         assert_eq!(mysql_options(&profile).get_database(), Some("reports"));
     }
     #[test]
-    fn tls_requires_explicit_opt_out() {
+    fn tls_requires_explicit_opt_in() {
         use sqlx::mysql::MySqlSslMode;
         let mut data = serde_json::json!({"engine":"MariaDB","host":"localhost","port":4000,
             "user":"reader","database":"","password":""});
-        let secure: Profile = serde_json::from_value(data.clone()).unwrap();
-        assert!(matches!(
-            mysql_options(&secure).get_ssl_mode(),
-            MySqlSslMode::VerifyIdentity
-        ));
-        data["disableTls"] = true.into();
-        let plain: Profile = serde_json::from_value(data).unwrap();
+        let plain: Profile = serde_json::from_value(data.clone()).unwrap();
         assert!(matches!(
             mysql_options(&plain).get_ssl_mode(),
             MySqlSslMode::Disabled
         ));
+        data["disableTls"] = false.into();
+        let secure: Profile = serde_json::from_value(data).unwrap();
+        assert!(matches!(
+            mysql_options(&secure).get_ssl_mode(),
+            MySqlSslMode::VerifyIdentity
+        ));
+    }
+    #[test]
+    fn pg_binary_length() {
+        assert_eq!(blob_preview("BYTEA", br"\x0a"), "<BLOB 1 bytes>");
+        assert_eq!(blob_preview("BLOB", br"\x0a"), "<BLOB 4 bytes>");
     }
     #[test]
     fn single_page() {
@@ -554,7 +817,7 @@ mod tests {
         assert!(select("SELECT 1; DROP TABLE t", 0, false).is_err());
         assert!(select("select 1;", 100, false)
             .unwrap()
-            .ends_with("kavro_page LIMIT 101 OFFSET 100"));
+            .ends_with("LIMIT 101 OFFSET 100"));
         assert!(select(
             "select schema_name from information_schema.schemata",
             100,

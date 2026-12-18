@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   --font-code: "JetBrains Mono Variable", "Noto Sans SC", monospace;
-  --font-ui: "Noto Sans SC", "Source Han Sans SC", sans-serif;
+  --font-ui: "Noto Sans SC Variable", "Noto Sans SC", "Source Han Sans SC", sans-serif;
   font-family: var(--font-ui);
   font-size: 13px;
   line-height: 1.4;

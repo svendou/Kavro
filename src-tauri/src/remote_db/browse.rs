@@ -112,11 +112,8 @@ fn list(names: impl IntoIterator<Item = String>) -> Page {
     }
 }
 
-async fn mongo(p: &Profile, object: Option<&str>) -> ResultPage {
-    use mongodb::{
-        bson::doc,
-        options::{ClientOptions, Credential, ServerAddress, Tls},
-    };
+fn mongo_client(p: &Profile) -> mongodb::error::Result<mongodb::Client> {
+    use mongodb::options::{ClientOptions, Credential, ServerAddress, Tls};
     let mut opts = ClientOptions::default();
     opts.hosts = vec![ServerAddress::Tcp {
         host: p.host.clone(),
@@ -142,7 +139,18 @@ async fn mongo(p: &Profile, object: Option<&str>) -> ResultPage {
                 .build(),
         );
     }
-    let client = mongodb::Client::with_options(opts)?;
+    mongodb::Client::with_options(opts)
+}
+
+async fn mongo(p: &Profile, object: Option<&str>) -> ResultPage {
+    mongo_find(p, object, mongodb::bson::Document::new()).await
+}
+async fn mongo_find(
+    p: &Profile,
+    object: Option<&str>,
+    filter: mongodb::bson::Document,
+) -> ResultPage {
+    let client = mongo_client(p)?;
     if p.database.is_empty() {
         return Ok(list(client.list_database_names().await?));
     }
@@ -152,7 +160,7 @@ async fn mongo(p: &Profile, object: Option<&str>) -> ResultPage {
     };
     let mut cursor = db
         .collection::<mongodb::bson::Document>(name)
-        .find(doc! {})
+        .find(filter)
         .limit(100)
         .await?;
     let mut page = Page {
@@ -161,7 +169,8 @@ async fn mongo(p: &Profile, object: Option<&str>) -> ResultPage {
     };
     let mut bytes = 0;
     while let Some(item) = cursor.try_next().await? {
-        let value = serde_json::to_string(&item)?;
+        let value =
+            serde_json::to_string(&mongodb::bson::Bson::Document(item).into_canonical_extjson())?;
         bytes += value.len();
         if bytes > 8388608 {
             return Err("预览超过 8 MB".into());
@@ -171,7 +180,9 @@ async fn mongo(p: &Profile, object: Option<&str>) -> ResultPage {
     Ok(page)
 }
 
-async fn redis_page(p: &Profile, object: Option<&str>) -> ResultPage {
+async fn redis_connection(
+    p: &Profile,
+) -> Result<redis::aio::MultiplexedConnection, Box<dyn std::error::Error + Send + Sync>> {
     use redis::{ConnectionAddr, ConnectionInfo, RedisConnectionInfo};
     let addr = if p.disable_tls {
         ConnectionAddr::Tcp(p.host.clone(), p.port)
@@ -196,8 +207,46 @@ async fn redis_page(p: &Profile, object: Option<&str>) -> ResultPage {
             ..Default::default()
         },
     })?;
-    let mut conn = client.get_multiplexed_async_connection().await?;
+    Ok(client.get_multiplexed_async_connection().await?)
+}
+async fn redis_page(p: &Profile, object: Option<&str>) -> ResultPage {
+    redis_scan(p, object, "*").await
+}
+#[cfg(test)]
+#[test]
+fn binary_key_roundtrip() {
+    let key = vec![255, 0, 10, 42];
+    assert_eq!(key_bytes(&key_name(key.clone())), key);
+}
+fn key_name(bytes: Vec<u8>) -> String {
+    if let Ok(text) = std::str::from_utf8(&bytes) {
+        if !text.starts_with("hex:") {
+            return text.to_owned();
+        }
+    }
+    format!(
+        "hex:{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    )
+}
+fn key_bytes(name: &str) -> Vec<u8> {
+    if let Some(hex) = name.strip_prefix("hex:") {
+        if hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+        }
+    }
+    name.as_bytes().to_vec()
+}
+
+async fn redis_scan(p: &Profile, object: Option<&str>, pattern: &str) -> ResultPage {
+    let mut conn = redis_connection(p).await?;
     if let Some(key) = object {
+        let raw = key_bytes(key);
+        let key = raw.as_slice();
+        let ttl: i64 = redis::cmd("TTL").arg(key).query_async(&mut conn).await?;
         let kind: String = redis::cmd("TYPE").arg(key).query_async(&mut conn).await?;
         let val: String = match kind.as_str() {
             "string" => {
@@ -286,8 +335,8 @@ async fn redis_page(p: &Profile, object: Option<&str>) -> ResultPage {
             _ => "仅显示类型".into(),
         };
         return Ok(Page {
-            columns: vec!["类型".into(), "值预览".into()],
-            rows: vec![vec![Some(kind), Some(val)]],
+            columns: vec!["类型".into(), "值预览".into(), "TTL (s)".into()],
+            rows: vec![vec![Some(kind), Some(val), Some(ttl.to_string())]],
             ..Default::default()
         });
     }
@@ -296,21 +345,213 @@ async fn redis_page(p: &Profile, object: Option<&str>) -> ResultPage {
     loop {
         let (next, items): (u64, Vec<Vec<u8>>) = redis::cmd("SCAN")
             .arg(cursor)
+            .arg("MATCH")
+            .arg(pattern)
             .arg("COUNT")
             .arg(100)
             .query_async(&mut conn)
             .await?;
-        keys.extend(
-            items
-                .into_iter()
-                .map(|v| String::from_utf8_lossy(&v).into_owned()),
-        );
+        keys.extend(items.into_iter().map(key_name));
+        if keys.len() > 100000 {
+            return Err("匹配超过十万个键，请缩小 MATCH 范围".into());
+        }
         cursor = next;
-        if cursor == 0 || keys.len() >= 5000 {
+        if cursor == 0 {
             break;
         }
     }
-    Ok(list(keys))
+    Ok(Page {
+        columns: vec!["键".into()],
+        rows: keys.into_iter().map(|k| vec![Some(k)]).collect(),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn redis_fixture() {
+    let Ok(port) = std::env::var("KAVRO_TEST_REDIS_PORT") else {
+        return;
+    };
+    let p = Profile {
+        host: "127.0.0.1".into(),
+        port: port.parse().unwrap(),
+        engine: "Redis".into(),
+        disable_tls: true,
+        ..Default::default()
+    };
+    for cmd in [
+        "SET test:a x",
+        "HSET test:b name x",
+        "LPUSH test:c x",
+        "SADD test:d x",
+        "ZADD test:e 3 x",
+        "EXPIRE test:a 300",
+    ] {
+        document(&p, "", "command", cmd).await.unwrap();
+    }
+    let keys = document(&p, "", "match", "test:*").await.unwrap();
+    assert_eq!(keys.rows.len(), 5);
+    for row in keys.rows {
+        let key = row[0].as_deref().unwrap();
+        let page = redis_page(&p, Some(key)).await.unwrap();
+        assert!(page.rows[0][1].as_deref().unwrap().contains('x'));
+        if key == "test:a" {
+            assert!(page.rows[0][2].as_deref().unwrap().parse::<i32>().unwrap() > 0)
+        }
+    }
+    assert!(redis_args("DEL foo bar").is_err());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn mongo_fixture() {
+    let Ok(port) = std::env::var("KAVRO_TEST_MONGO_PORT") else {
+        return;
+    };
+    let p = Profile {
+        host: "127.0.0.1".into(),
+        port: port.parse().unwrap(),
+        database: "fixture".into(),
+        engine: "MongoDB".into(),
+        disable_tls: true,
+        ..Default::default()
+    };
+    document(&p, "docs", "insert", r#"{"_id":1,"v":"before"}"#)
+        .await
+        .unwrap();
+    document(&p, "docs", "replace", r#"{"_id":1,"v":"after"}"#)
+        .await
+        .unwrap();
+    let result = document(&p, "docs", "find", r#"{"v":"after"}"#)
+        .await
+        .unwrap();
+    assert_eq!(result.rows.len(), 1);
+    document(&p, "docs", "delete", r#"{"_id":1}"#)
+        .await
+        .unwrap();
+    assert!(document(&p, "docs", "find", "{}")
+        .await
+        .unwrap()
+        .rows
+        .is_empty());
+}
+fn redis_args(text: &str) -> Result<Vec<String>, String> {
+    let args = shlex::split(text).ok_or("命令引号未闭合")?;
+    let cmd = args.first().ok_or("请输入命令")?.to_uppercase();
+    if !matches!(
+        cmd.as_str(),
+        "GET"
+            | "SET"
+            | "TYPE"
+            | "TTL"
+            | "EXPIRE"
+            | "PERSIST"
+            | "DEL"
+            | "HGET"
+            | "HSET"
+            | "HDEL"
+            | "LSET"
+            | "RPUSH"
+            | "LPUSH"
+            | "LREM"
+            | "SADD"
+            | "SREM"
+            | "ZADD"
+            | "ZREM"
+            | "ZSCORE"
+            | "HEXISTS"
+            | "LLEN"
+            | "SCARD"
+            | "ZCARD"
+            | "HLEN"
+            | "INCR"
+            | "DECR"
+            | "PING"
+    ) {
+        return Err("不支持该命令".into());
+    }
+    if cmd == "DEL" && args.len() != 2 {
+        return Err("仅允许删除一个键".into());
+    }
+    Ok(args)
+}
+
+async fn document(p: &Profile, object: &str, action: &str, value: &str) -> ResultPage {
+    use mongodb::bson::{doc, Bson, Document};
+    let result = match p.engine.as_str() {
+        "Redis" if action == "match" => return redis_scan(p, None, value).await,
+        "Redis" if action == "command" => {
+            let args = redis_args(value)?;
+            let mut conn = redis_connection(p).await?;
+            let mut cmd = redis::cmd(&args[0]);
+            if let Some(key) = args.get(1) {
+                cmd.arg(key_bytes(key)).arg(&args[2..]);
+            }
+            let result: redis::Value = cmd.query_async(&mut conn).await?;
+            format!("{result:?}")
+        }
+        "MongoDB" => {
+            let data: Value = serde_json::from_str(value)?;
+            let Bson::Document(doc) = Bson::try_from(data)? else {
+                return Err("需要 JSON 对象".into());
+            };
+            if action == "find" {
+                return mongo_find(p, Some(object), doc).await;
+            }
+            let collection = mongo_client(p)?
+                .database(&p.database)
+                .collection::<Document>(object);
+            if action == "insert" {
+                collection.insert_one(doc).await?.inserted_id.to_string()
+            } else {
+                let id = doc.get("_id").ok_or("缺少 _id")?.clone();
+                let filter = doc! {"_id":{"$eq":id}};
+                let matched = match action {
+                    "replace" => collection.replace_one(filter, doc).await?.matched_count,
+                    "delete" => collection.delete_one(filter).await?.deleted_count,
+                    _ => return Err("不支持的操作".into()),
+                };
+                if matched != 1 {
+                    return Err("文档已不存在".into());
+                }
+                matched.to_string()
+            }
+        }
+        _ => return Err("不支持的操作".into()),
+    };
+    Ok(Page {
+        columns: vec!["结果".into()],
+        rows: vec![vec![Some(result)]],
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn database_document(
+    mut profile: Profile,
+    object: String,
+    action: String,
+    value: String,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::Workspace>,
+) -> Result<Page, String> {
+    if !valid_host(&profile.host)
+        || (!profile.proxy_host.is_empty() && !valid_host(&profile.proxy_host))
+    {
+        return Err("主机地址无效".into());
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(profile.timeout.unwrap_or(20).clamp(1, 120)),
+        async {
+            let _route = route(&mut profile, &state, window.label()).await?;
+            document(&profile, &object, &action, &value)
+                .await
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await
+    .map_err(|_| "请求超时，请刷新确认".to_string())?
 }
 
 async fn http(p: &Profile, object: Option<&str>) -> ResultPage {

@@ -1443,6 +1443,7 @@ fn main() {
                 }
             }
             if matches!(event, WindowEvent::Destroyed) {
+                remote_db::sessions::close(window.label(), None);
                 window.state::<settings::Config>().window_destroyed(window.label());
                 let state = window.state::<Workspace>();
                 let mut sessions = state.0.lock().unwrap();
@@ -1476,6 +1477,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             database_inspect,
             remote_db::remote_read,
+            remote_db::browse::database_document,
+            remote_db::remote_disconnect,
+            remote_db::grid::database_changes,
             remote_db::remote_execute,
             database_query,
             open_host_window,

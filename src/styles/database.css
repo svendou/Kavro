@@ -491,34 +491,8 @@
   margin: 0;
 }
 
-.db-workspace dialog {
-  margin: auto;
-  color: var(--text);
-  border: 1px solid var(--edge);
-  border-radius: 14px;
-  background: var(--glass-modal-fill);
-  box-shadow: var(--glass-shadow), inset 1px 1px rgba(255,255,255,.12);
-  backdrop-filter: var(--glass-modal-blur);
-}
-
-.db-workspace dialog::backdrop {
-  background: rgba(0, 0, 0, .58);
-  backdrop-filter: blur(3px);
-}
-
-.db-workspace dialog.db-picker {
-  width: min(860px, calc(100vw - 48px));
-  height: min(680px, calc(100dvh - 72px));
-  max-height: calc(100dvh - 32px);
-  padding: 0;
-  overflow: hidden;
-}
-
-.db-workspace dialog.db-picker[open] {
-  display: flex;
-  flex-direction: column;
-}
-
+.modal:has(> .db-picker) {width:min(820px,94vw);}
+.db-picker {display:flex; flex-direction:column; min-height:0;height:min(540px,72dvh);}
 .db-picker-head {
   min-height: 66px !important;
   justify-content: space-between;
@@ -754,134 +728,38 @@
   white-space: nowrap;
 }
 
-.db-workspace dialog.db-edit {
-  width: min(560px, 94vw);
-  min-height: 520px;
-  max-height: 92dvh;
-  padding: 0;
-  overflow: auto;
-}
-
-.db-edit .db-connect {
-  --space: 24px;
-}
-
-.db-connect {
-  --space: clamp(14px, 4vw, 28px);
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: var(--space);
-  padding-block: max(var(--space), env(safe-area-inset-top)) max(var(--space), env(safe-area-inset-bottom));
-  font-family: var(--font-ui);
-  font-variant-numeric: tabular-nums;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  background: rgba(22, 28, 38, .34);
-}
-
-.db-connect fieldset {
-  display: grid;
-  width: min(100%, 536px);
-  min-width: 0;
-  gap: 15px;
-  margin: auto;
-  padding: 0;
-  border: 0;
-}
-
-.db-connect legend {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 0 4px;
-  color: var(--text);
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.db-connect legend svg {
-  color: var(--accent);
-}
-
-.db-workspace .db-connect label {
-  display: grid;
-  min-width: 0;
-  gap: 6px;
-  color: var(--muted);
-}
-
-.db-connect input:not([type=radio], [type=checkbox]),
-.db-connect select {
-  width: 100%;
-  min-width: 0;
-  height: 38px;
-  padding: 6px 10px;
-  border: 1px solid var(--edge);
-  border-radius: 7px;
-  outline: 0;
-  color: var(--text);
-  background: var(--surface-subtle);
-  font: inherit;
-  font-size: 16px;
-  user-select: text;
-}
-
-.db-connect input:not([type=radio], [type=checkbox]):focus-visible,
-.db-connect select:focus-visible {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 2px rgba(45,212,191,.08);
-}
-
-.db-connect select {
-  cursor: pointer;
-}
-
-.db-password {
-  position: relative;
-}
-
-.db-connect .db-password input {
-  padding-right: 76px;
-}
-
-.db-password button.icon.db-toggle {
-  right: 37px;
-}
-
-.db-password span[role=status] {
-  position: absolute;
-  top: 0;
-  right: 0;
-}
-
-.db-password input::-ms-reveal {
-  display: none;
-}
-
-.db-password button.icon {
-  position: absolute;
-  right: 3px;
-  bottom: 2px;
-  width: 34px;
-  height: 34px;
-  touch-action: none;
-}
-
-.db-workspace .db-connect label.db-tls {
-  display: flex;
-  width: fit-content;
-  cursor: pointer;
-}
-
-.db-connect .db-tls input {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent);
-}
-
+.modal:has(> .db-connect) {width:min(540px,94vw);}
+.db-workspace .db-connect {padding:0;background:transparent;font:inherit;}
+.db-workspace .db-connect fieldset {min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-content:start;}
+.db-workspace .db-connect > fieldset {height:min(310px,50dvh);overflow:auto;border:none;margin:0;padding:16px 20px;}
+.db-workspace .db-connect fieldset fieldset {border:1px solid var(--edge);padding:10px;border-radius:var(--control-radius);}
+.db-workspace .db-connect label:not(.checkbox) {display:grid;grid-template-columns:105px minmax(0,1fr);align-items:center;flex:1;min-width:0;}
+.db-workspace .db-connect label.checkbox {display:flex;align-items:center;gap:7px;cursor:pointer;}
+.db-workspace .db-connect input:not([type=checkbox]) {height:31px;min-width:0;width:100%;font:inherit;}
+.db-workspace .db-connect input[type=checkbox] {width:15px;height:15px;flex:none;accent-color:var(--accent);}
+.db-workspace .db-connect .checkbox{justify-content:flex-start;width:max-content;}
+.db-workspace .db-tools input:not([type=checkbox]),.db-grid input{flex:none;border:1px solid var(--field-border);background:var(--recess);border-radius:var(--control-radius);padding:4px 8px;height:30px;font:inherit;}
+.db-workspace .db-tools input[type=checkbox]{flex:none;}
+.db-workspace .db-connect input:disabled {opacity:.5;}
+.db-workspace .db-connect nav {padding:8px 12px;}
+.db-file,.db-tools,.db-tab {display:flex;align-items:center;gap:5px;min-width:0;}
+.db-tools {flex-wrap:wrap;padding:6px 10px;border-bottom:1px solid var(--edge);background:var(--surface-toolbar);}
+.db-tools>input {width:120px;}
+.db-tools .select-field {max-width:210px;}
+.db-sheet:not([hidden]),.db-grid-wrap {display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;}
+.db-code {height:clamp(105px,28%,380px);resize:vertical;overflow:auto;flex:none;}
+.db-code .cm-editor {height:100%;}
+.db-width {resize:horizontal;overflow:auto;min-width:60px;width:124px;}
+.db-grid td[data-dirty=true],.db-grid tr[data-edit=insert]{background:var(--accent-soft);}
+.db-grid tr[data-edit=delete]{color:var(--danger);}
+.db-grid tr[aria-selected=true]{background:var(--surface-selected);}
+.db-grid table :is(td,th){max-width:none;padding:5px 9px;}
+.db-grid table td {max-width:460px;}
+.db-tab{flex:none;}
+.db-workspace .warning-box {overflow-wrap:anywhere;max-height:120px;overflow:auto;}
+.db-workspace>output.warning-box {position:absolute;top:8px;right:12px;max-width:80%;z-index:4;background:var(--surface-toolbar);}
+.db-sidebar .db-tree summary{line-height:26px;padding-block:0;}
+.db-sidebar .db-tree summary svg{vertical-align:middle;}
 .db-engines {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
