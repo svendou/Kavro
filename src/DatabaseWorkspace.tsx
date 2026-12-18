@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Columns3, Database, Eye, Plus, Pencil, Play, RefreshCw, Search, ShieldCheck, Table2, Unplug, Copy as CopyIcon, Download, Plug } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns3, Database, Eye, Plus, Pencil, Play, RefreshCw, Search, ShieldCheck, Table2, Unplug, Copy as CopyIcon, Download, Plug, X, Server, Braces, FileCode2, Boxes, HardDrive, Globe2, Layers3 } from "lucide-react";
 import { createPortal } from "react-dom";
 import {DatabaseConnect, caption, initial, remote, previewOnly, type Profile, type Credentials, type RemotePage} from "./DatabaseConnect";
 import { request } from "./data";
@@ -16,6 +16,19 @@ const databaseCategories: Record<string, string[]> = {
   "轻量数据库": ["SQLite", "Redis", "Valkey", "KeyDB", "MongoDB"],
   "分析与搜索": ["ClickHouse", "Elasticsearch", "OpenSearch"],
 };
+const engineFamily: Record<string, {family:string; tone:string; icon:typeof Database}> = {
+  "MySQL": {family:"关系型", tone:"mysql", icon:Database}, "PostgreSQL": {family:"关系型", tone:"postgres", icon:Braces},
+  "SQL Server": {family:"关系型", tone:"sqlserver", icon:Server}, "Oracle": {family:"关系型", tone:"oracle", icon:Layers3},
+  "MariaDB": {family:"关系型", tone:"maria", icon:Database}, "TiDB": {family:"分布式", tone:"tidb", icon:Boxes},
+  "OceanBase (MySQL)": {family:"分布式", tone:"oceanbase", icon:Boxes}, "Aurora MySQL": {family:"云数据库", tone:"aurora", icon:Globe2},
+  "Aurora PostgreSQL": {family:"云数据库", tone:"aurora", icon:Globe2}, "CockroachDB": {family:"分布式", tone:"cockroach", icon:Globe2},
+  "YugabyteDB YSQL": {family:"分布式", tone:"yugabyte", icon:Globe2}, "PolarDB MySQL": {family:"云数据库", tone:"polardb", icon:Globe2},
+  "SQLite": {family:"本地文件", tone:"sqlite", icon:FileCode2}, "Redis": {family:"键值", tone:"redis", icon:HardDrive},
+  "Valkey": {family:"键值", tone:"valkey", icon:HardDrive}, "KeyDB": {family:"键值", tone:"keydb", icon:HardDrive},
+  "MongoDB": {family:"文档型", tone:"mongo", icon:Braces}, "ClickHouse": {family:"分析型", tone:"clickhouse", icon:Boxes},
+  "Elasticsearch": {family:"搜索", tone:"elastic", icon:Search}, "OpenSearch": {family:"搜索", tone:"opensearch", icon:Search},
+};
+function engineDetails(engine:string) { return engineFamily[engine] ?? {family:"数据库", tone:"default", icon:Database}; }
 async function catalogRows(profile:Credentials,sql:string){
   const rows:RemotePage["rows"]=[];
   for(;;){
@@ -203,26 +216,28 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
       </div>
     </aside>,sidebar)}
     <dialog ref={picker} className="db-picker" aria-label="选择数据库类型">
-      <header className="db-picker-head"><div><span className="eyebrow">DATABASE CONNECTION</span><h3>新建连接</h3></div><button className="icon" aria-label="关闭" onClick={()=>picker.current?.close()}>×</button></header>
+      <header className="db-picker-head"><div><span className="eyebrow">DATABASE CONNECTION</span><h3>新建连接</h3></div><button className="icon" aria-label="关闭" title="关闭" onClick={()=>picker.current?.close()}><X size={16}/></button></header>
       <div className="db-picker-body">
         <nav className="db-picker-categories" aria-label="数据库分类">
           {Object.keys(databaseCategories).map(category=><button type="button" key={category} aria-pressed={databaseCategory===category} onClick={()=>setDatabaseCategory(category)}>{category}<span>{databaseCategories[category].length}</span></button>)}
         </nav>
         <section className="db-picker-content">
-          <div className="db-picker-toolbar"><Search size={15}/><input type="search" autoFocus placeholder="搜索数据库类型" aria-label="搜索数据库类型" value={search} onChange={e=>setSearch(e.target.value)}/><span>{(search.trim()?Object.values(databaseCategories).flat():databaseCategories[databaseCategory]).filter(e=>e.toLowerCase().includes(search.trim().toLowerCase())).length} 种</span></div>
+          <div className="db-picker-toolbar"><Search size={15}/><input type="search" autoFocus placeholder="搜索类型" aria-label="搜索数据库类型" value={search} onChange={e=>setSearch(e.target.value)}/><span>{(search.trim()?Object.values(databaseCategories).flat():databaseCategories[databaseCategory]).filter(e=>e.toLowerCase().includes(search.trim().toLowerCase())).length} 种</span></div>
           <div className="db-picker-grid">
             {(search.trim()?Object.values(databaseCategories).flat():databaseCategories[databaseCategory]).filter(engine=>engine.toLowerCase().includes(search.trim().toLowerCase())).map(engine=>{
               const port=ports[engine];
+              const meta=engineDetails(engine);
+              const Icon=meta.icon;
               return <button type="button" className="db-engine-card" key={engine} onClick={()=>{
                 picker.current?.close();
                 setEditing({...initial,engine,port,database:driver(engine)==="PostgreSQL"?"postgres":driver(engine)==="Redis"?"0":""});
-              }}><span className="db-engine-icon"><Database size={19}/></span><strong>{engine}</strong><small>{port || "本地文件"}</small><ChevronRight size={15}/></button>;
+              }}><span className={"db-engine-icon tone-" + meta.tone}><Icon size={18}/></span><span className="db-engine-copy"><strong>{engine}</strong><small>{meta.family} · {port ? ("默认端口 " + port) : "本地文件"}</small></span><ChevronRight size={15}/></button>;
             })}
             {!(search.trim()?Object.values(databaseCategories).flat():databaseCategories[databaseCategory]).some(engine=>engine.toLowerCase().includes(search.trim().toLowerCase())) && <p className="db-picker-empty">没有匹配的数据库类型</p>}
           </div>
         </section>
       </div>
-      <footer className="db-picker-footer"><span>请选择数据库类型，下一步填写连接信息</span><button className="pill" onClick={()=>picker.current?.close()}>取消</button></footer>
+      <footer className="db-picker-footer"><span>数据库连接</span><button className="pill" onClick={()=>picker.current?.close()}>取消</button></footer>
     </dialog>
     <dialog ref={editor} className="db-edit" aria-label="连接设置" onCancel={e=>{
       e.preventDefault();
@@ -230,23 +245,23 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
     }}>
       {editing && <DatabaseConnect sessions={sessions} profile={editing} connect={connect} busy={busy} cancel={()=>setEditing(undefined)}/>}
     </dialog>
-    {!active ? <div className="db-idle"><Database size={28}/><button className="pill" onClick={openPicker}><Plus size={15}/>新建连接</button></div> : <div className="db-panel">
-      <header>
+    {!active ? <div className="db-idle"><Database size={28}/><p>未连接</p><button className="pill" onClick={openPicker}><Plus size={15}/>新建连接</button></div> : <div className="db-panel">
+      <header className="db-panel-toolbar">
         <strong title={info?.path}>{active && caption(server ?? active)}{server && active?.database && " / " + active.database}</strong>
         <button className="icon" title="断开连接" aria-label="断开连接" disabled={busy} onClick={()=>{setServer(undefined);setActive(undefined);setInfo(undefined);setResult(undefined);setEditing(undefined);}}><Unplug size={15}/></button>
         {local && <button className="pill" disabled={!canRun} onClick={() => confirm.current?.showModal()}><Pencil size={13}/>写入…</button>}
         {!preview && <button className="pill primary" disabled={!canRun} onClick={() => execute()} title="执行只读查询"><Play size={14}/>查询</button>}
       </header>
-      {!preview && <textarea className="mono" aria-label="SQL 编辑器" value={sql} spellCheck={false} onChange={e => setSql(e.target.value)}
+      {!preview && <section className="db-query-editor" aria-label="SQL 查询编辑器"><div className="db-query-editor-head"><span><FileCode2 size={14}/>SQL 查询</span><small>{active?.database || "当前连接"}</small></div><textarea className="mono" aria-label="SQL 编辑器" value={sql} spellCheck={false} onChange={e => setSql(e.target.value)}
         onKeyDown={e => {
           if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
             if (!e.repeat) execute();
           }
-        }}/>}
+        }}/></section>}
       {error && <p role="alert">{error}</p>}
-      <header role="status">
+      <section className="db-result-panel"><header className="db-result-toolbar" role="status">
         <strong title={result?.sql}>{result?.label ?? "结果"}</strong>
         {busy ? "处理中…" : result && <>
           {result.write ? "影响 " + result.affected + " 行" + (result.hasMore ? " · 部分显示" : "") :
@@ -266,9 +281,9 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
             {row.map((v,j) => <td key={j} title={v ?? "NULL"}>{v ?? <em>NULL</em>}</td>)}
           </tr>)}</tbody>
         </table>}
-        {!busy && !error && !result && <p><ShieldCheck size={16}/>默认只读</p>}
+        {!busy && !error && !result && <p className="db-empty-result"><ShieldCheck size={16}/><span><strong>准备就绪</strong><small>尚未运行查询</small></span></p>}
         {result && !result.rows.length && <p>{result.write ? "执行完成" : "无结果"}</p>}
-      </div>
+      </div></section>
     </div>}
     <dialog ref={confirm} className="db-confirm" aria-label="确认写入">
       <strong>确认写入数据库？</strong>

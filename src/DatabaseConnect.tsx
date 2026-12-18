@@ -92,6 +92,7 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
     <fieldset disabled={busy}>
       <legend><Database size={18}/>{profile.engine} 连接</legend>
       {!local && <nav className="db-tabs">{tabs.map(t=><button type="button" key={t} aria-pressed={tab===t} onClick={()=>{hide();setTab(t)}}>{t}</button>)}</nav>}
+      <div className="db-tab-content">
       {tab==="常规" && <>
       <label>连接名称<input value={form.name} placeholder="可选" onChange={e=>change({name:e.target.value})}/></label>
       {local ? <div className="db-pair"><label>数据库文件<input required value={form.path} onChange={e=>change({path:e.target.value})}/></label>
@@ -120,6 +121,7 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
         <label className="db-tls"><input type="checkbox" checked={!form.disableTls}
           onChange={e=>change({disableTls:!e.target.checked})}/><ShieldCheck size={14}/>使用 TLS 并验证服务器证书</label>
       </>}
+      </div>
       {!local && form.disableTls && <output role="alert">TLS 已关闭，请仅在可信网络中使用。</output>}
       {message && <output role={failed?"alert":"status"}>{message}</output>}
       <footer><button className="pill" value="test"><Plug size={14}/>{busy && testing?"测试中…":"测试连接"}</button>
