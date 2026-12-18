@@ -199,32 +199,90 @@ async fn redis_page(p: &Profile, object: Option<&str>) -> ResultPage {
     let mut conn = client.get_multiplexed_async_connection().await?;
     if let Some(key) = object {
         let kind: String = redis::cmd("TYPE").arg(key).query_async(&mut conn).await?;
-        let val = match kind.as_str() {
-            "string" => redis::cmd("GETRANGE")
-                .arg(key)
-                .arg(0)
-                .arg(65535)
-                .query_async::<Vec<u8>>(&mut conn)
-                .await
-                .map(|v| String::from_utf8_lossy(&v).into_owned())?,
-            "list" | "zset" => serde_json::to_string(
-                &redis::cmd(if kind == "list" { "LRANGE" } else { "ZRANGE" })
+        let val: String = match kind.as_str() {
+            "string" => {
+                let length: usize = redis::cmd("STRLEN").arg(key).query_async(&mut conn).await?;
+                let bytes: Vec<u8> = redis::cmd("GETRANGE")
+                    .arg(key)
+                    .arg(0)
+                    .arg(65535)
+                    .query_async(&mut conn)
+                    .await?;
+                let mut value = String::from_utf8_lossy(&bytes).into_owned();
+                if length > bytes.len() {
+                    value.push_str("… [已截断]");
+                }
+                value
+            }
+            "list" => serde_json::to_string(
+                &redis::cmd("LRANGE")
                     .arg(key)
                     .arg(0)
                     .arg(99)
                     .query_async::<Vec<String>>(&mut conn)
                     .await?,
             )?,
-            "hash" | "set" => serde_json::to_string(
-                &redis::cmd(if kind == "hash" { "HSCAN" } else { "SSCAN" })
+            "zset" => serde_json::to_string(
+                &redis::cmd("ZRANGE")
                     .arg(key)
                     .arg(0)
-                    .arg("COUNT")
-                    .arg(100)
-                    .query_async::<(u64, Vec<String>)>(&mut conn)
-                    .await?
-                    .1,
+                    .arg(99)
+                    .arg("WITHSCORES")
+                    .query_async::<Vec<String>>(&mut conn)
+                    .await?,
             )?,
+            "hash" => {
+                let mut cursor = 0u64;
+                let mut pairs: Vec<(String, String)> = Vec::new();
+                loop {
+                    let (next, items): (u64, Vec<Vec<u8>>) = redis::cmd("HSCAN")
+                        .arg(key)
+                        .arg(cursor)
+                        .arg("COUNT")
+                        .arg(100)
+                        .query_async(&mut conn)
+                        .await?;
+                    for item in items.chunks(2) {
+                        if let Some(field) = item.first() {
+                            pairs.push((
+                                String::from_utf8_lossy(field).into_owned(),
+                                String::from_utf8_lossy(
+                                    item.get(1).map(Vec::as_slice).unwrap_or_default(),
+                                )
+                                .into_owned(),
+                            ));
+                        }
+                    }
+                    cursor = next;
+                    if cursor == 0 || pairs.len() >= 5000 {
+                        break;
+                    }
+                }
+                serde_json::to_string(&pairs)?
+            }
+            "set" => {
+                let mut cursor = 0u64;
+                let mut values: Vec<String> = Vec::new();
+                loop {
+                    let (next, items): (u64, Vec<Vec<u8>>) = redis::cmd("SSCAN")
+                        .arg(key)
+                        .arg(cursor)
+                        .arg("COUNT")
+                        .arg(100)
+                        .query_async(&mut conn)
+                        .await?;
+                    values.extend(
+                        items
+                            .into_iter()
+                            .map(|v| String::from_utf8_lossy(&v).into_owned()),
+                    );
+                    cursor = next;
+                    if cursor == 0 || values.len() >= 5000 {
+                        break;
+                    }
+                }
+                serde_json::to_string(&values)?
+            }
             _ => "仅显示类型".into(),
         };
         return Ok(Page {
@@ -235,7 +293,7 @@ async fn redis_page(p: &Profile, object: Option<&str>) -> ResultPage {
     }
     let mut keys = std::collections::BTreeSet::new();
     let mut cursor = 0u64;
-    for _ in 0..50 {
+    loop {
         let (next, items): (u64, Vec<Vec<u8>>) = redis::cmd("SCAN")
             .arg(cursor)
             .arg("COUNT")
@@ -260,10 +318,11 @@ async fn http(p: &Profile, object: Option<&str>) -> ResultPage {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
     if !p.proxy_host.is_empty() {
-        builder = builder.proxy(reqwest::Proxy::all(format!(
-            "http://{}:{}",
-            p.proxy_host, p.proxy_port
-        ))?)
+        let mut proxy = reqwest::Proxy::all(format!("http://{}:{}", p.proxy_host, p.proxy_port))?;
+        if !p.proxy_user.is_empty() {
+            proxy = proxy.basic_auth(&p.proxy_user, &p.proxy_password);
+        }
+        builder = builder.proxy(proxy);
     }
     let client = builder.build()?;
     let mut url = reqwest::Url::parse("https://localhost")?;
@@ -275,10 +334,11 @@ async fn http(p: &Profile, object: Option<&str>) -> ResultPage {
     let click = p.engine == "ClickHouse";
     if click {
         let sql = if let Some(name) = object {
-            if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                return Err("不支持该表名".into());
+            if name.is_empty() || name.contains('\0') {
+                return Err("表名无效".into());
             }
-            format!("SELECT * FROM `{name}` LIMIT 100 FORMAT JSON")
+            let escaped = name.replace('`', "``");
+            format!("SELECT * FROM `{escaped}` LIMIT 100 FORMAT JSON")
         } else {
             "SELECT name FROM system.tables WHERE database=currentDatabase() LIMIT 5000 FORMAT JSON"
                 .into()
