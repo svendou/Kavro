@@ -1,7 +1,7 @@
 cask "kavro" do
   arch arm: "Apple-Silicon", intel: "Intel"
 
-  version "0.7.5"
+  version "0.7.6"
   sha256 arm:   "699a5941899e375ee9e366cef3c2b46721e1c46279da7fa53675a7353c918c4d",
          intel: "53f48e83842db3418804e58ab653b2666db4970aabb41c500a8ca9f5cd3f0625"
 
