@@ -1,3 +1,9 @@
+## Kavro v0.7.6
+
+- 升级服务器 Rust/Cargo stable 工具链，固定项目构建环境并支持 Cargo.lock v4。
+- 修复远程 SQL 只读校验对注释、CTE、SHOW、DESCRIBE、EXPLAIN 和字符串分号的处理。
+- 改进 HTTP 代理并发隧道、代理认证、Redis 游标扫描、Hash/Set/Sorted Set 预览和 ClickHouse 标识符转义。
+- 支持 MongoDB `authSource`、数据库连接管理、选择器搜索和结果导出。
 ## Kavro v0.7.5
 
 - 重做新建数据库连接选择器，增加分类导航、网格卡片、搜索、端口提示和响应式窄屏布局。
