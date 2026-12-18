@@ -38,6 +38,7 @@ export function cleanProfiles(value:unknown){
     return {id:text("id")||profileIdentity(p),engine:text("engine"),name:text("name"),host,port:Number(p.port),database:text("database"),authSource:text("authSource"),
       user:text("user"),path:p.engine==="SQLite"?text("path"):"",disableTls:p.disableTls===true,
       timeout:Number.isInteger(p.timeout)?p.timeout:20,sshHost:text("sshHost"),
-      proxyHost:/^[^\s/@?#]+$/.test(text("proxyHost"))?text("proxyHost"): "",
-      proxyPort:Number.isInteger(p.proxyPort)?p.proxyPort:8080};  });
+      proxyHost:/^[^\s/@?#]+$/.test(text("proxyHost"))?text("proxyHost"):"",
+      proxyPort:Number.isInteger(p.proxyPort)?p.proxyPort:8080,proxyUser:text("proxyUser"),proxyPassword:""};
+  });
 }

@@ -5,8 +5,31 @@ mod browse;
 struct Route(tokio::task::JoinHandle<()>);
 impl Drop for Route {
     fn drop(&mut self) {
-        self.0.abort()
+        self.0.abort();
     }
+}
+fn proxy_basic_auth(user: &str, password: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = format!("{user}:{password}").into_bytes();
+    let mut output = String::new();
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0] as u32;
+        let b = chunk.get(1).copied().unwrap_or(0) as u32;
+        let c = chunk.get(2).copied().unwrap_or(0) as u32;
+        output.push(TABLE[((a >> 2) & 63) as usize] as char);
+        output.push(TABLE[(((a & 3) << 4) | (b >> 4)) as usize] as char);
+        output.push(if chunk.len() > 1 {
+            TABLE[(((b & 15) << 2) | (c >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        output.push(if chunk.len() > 2 {
+            TABLE[(c & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    output
 }
 async fn route(
     p: &mut Profile,
@@ -59,27 +82,49 @@ async fn route(
             }
         })
     } else {
-        let mut stream = TcpStream::connect((p.proxy_host.as_str(), p.proxy_port))
-            .await
-            .map_err(|e| e.to_string())?;
-        let addr = format!("{}:{}", p.host, p.port);
-        stream
-            .write_all(format!("CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut buf = Vec::new();
-        while !buf.ends_with(b"\r\n\r\n") {
-            if buf.len() > 16384 {
-                return Err("代理响应过大".into());
-            }
-            buf.push(stream.read_u8().await.map_err(|e| e.to_string())?);
-        }
-        if !buf.starts_with(b"HTTP/1.1 200 ") && !buf.starts_with(b"HTTP/1.0 200 ") {
-            return Err("HTTP 代理拒绝 CONNECT".into());
-        }
+        let proxy_host = p.proxy_host.clone();
+        let proxy_port = p.proxy_port;
+        let target_host = p.host.clone();
+        let target_port = p.port;
+        let proxy_user = p.proxy_user.clone();
+        let proxy_password = p.proxy_password.clone();
         tokio::spawn(async move {
-            if let Ok((mut client, _)) = listener.accept().await {
-                let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+            while let Ok((mut client, _)) = listener.accept().await {
+                let Ok(mut stream) = TcpStream::connect((proxy_host.as_str(), proxy_port)).await
+                else {
+                    continue;
+                };
+                let addr = format!("{}:{}", target_host, target_port);
+                let auth = if proxy_user.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "Proxy-Authorization: Basic {}\r\n",
+                        proxy_basic_auth(&proxy_user, &proxy_password)
+                    )
+                };
+                if stream
+                    .write_all(
+                        format!("CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n{auth}\r\n").as_bytes(),
+                    )
+                    .await
+                    .is_err()
+                {
+                    continue;
+                }
+                let mut buf = Vec::new();
+                while !buf.ends_with(b"\r\n\r\n") && buf.len() <= 16384 {
+                    let Ok(byte) = stream.read_u8().await else {
+                        break;
+                    };
+                    buf.push(byte);
+                }
+                if !buf.starts_with(b"HTTP/1.1 200 ") && !buf.starts_with(b"HTTP/1.0 200 ") {
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+                });
             }
         })
     };
@@ -87,7 +132,6 @@ async fn route(
     p.port = port;
     Ok(Some(Route(task)))
 }
-
 #[derive(Deserialize)]
 pub struct Profile {
     engine: String,
@@ -106,6 +150,10 @@ pub struct Profile {
     proxy_host: String,
     #[serde(default, rename = "proxyPort")]
     proxy_port: u16,
+    #[serde(default, rename =  proxyUser)]
+    proxy_user: String,
+    #[serde(default, rename = proxyPassword)]
+    proxy_password: String,
     #[serde(default)]
     session: String,
 }
@@ -390,6 +438,8 @@ mod tests {
             timeout: None,
             proxy_host: String::new(),
             proxy_port: 8080,
+            proxy_user: String::new(),
+            proxy_password: String::new(),
             session: String::new(),
             user: "reader".into(),
             password: String::new(),

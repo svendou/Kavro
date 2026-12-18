@@ -4,8 +4,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
 import {driver,type SshSessionOption} from "./dbProfiles";
-export const initial = {id:"",authSource:"",engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:false,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080};
-export type Profile = typeof initial;
+export const initial = {id:"",authSource:"",engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:false,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080,proxyUser:"",proxyPassword:""};export type Profile = typeof initial;
 export type Credentials = Profile & {password:string;session?:string};
 export const previewOnly=(engine:string)=>["Redis","MongoDB","Oracle","SQL Server","ClickHouse","Elasticsearch","OpenSearch"].includes(driver(engine));
 export const caption = (p:Profile) => p.name || (p.engine === "SQLite" ? p.path.split(/[\\/]/).pop()! : p.database ? p.database + " @ " + p.host : p.host + ":" + p.port);
@@ -117,9 +116,7 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
         {form.sshHost && !sessions.some(s=>s.id===form.sshHost) && <option value={form.sshHost}>资产未连接</option>}
         {sessions.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}
       </select></label>}
-      {tab==="HTTP" && <div className="db-pair"><label>HTTP 代理主机<input value={form.proxyHost} placeholder="留空直连" onChange={e=>change({proxyHost:e.target.value,sshHost:""})}/></label>
-        <label>代理端口<input type="number" min={1} max={65535} value={form.proxyPort||""} onChange={e=>change({proxyPort:Number(e.target.value)})}/></label></div>}
-      {tab==="SSL" && <>
+      {tab==="HTTP" && <><div className="db-pair"><label>HTTP 代理主机<input value={form.proxyHost} placeholder="留空直连" onChange={e=>change({proxyHost:e.target.value,sshHost:""})}/></label><label>代理端口<input type="number" min={1} max={65535} value={form.proxyPort||""} onChange={e=>change({proxyPort:Number(e.target.value)})}/></label></div><div className="db-pair"><label>代理用户名（可选）<input autoComplete="username" value={form.proxyUser} onChange={e=>change({proxyUser:e.target.value})}/></label><label>代理密码（本次会话）<input type="password" autoComplete="off" value={form.proxyPassword} onChange={e=>change({proxyPassword:e.target.value})}/></label></div></>}      {tab==="SSL" && <>
         <label className="db-tls"><input type="checkbox" checked={!form.disableTls}
           onChange={e=>change({disableTls:!e.target.checked})}/><ShieldCheck size={14}/>使用 TLS 并验证服务器证书</label>
       </>}
