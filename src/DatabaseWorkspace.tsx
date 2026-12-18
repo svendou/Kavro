@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Columns3, Database, Eye, Plus, Pencil, Play, RefreshCw, Search, ShieldCheck, Table2, Unplug, Copy as CopyIcon, Download, Plug, X, Server, Braces, FileCode2, Boxes, HardDrive, Globe2, Layers3 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns3, Database, Eye, Plus, Pencil, Play, RefreshCw, Search, ShieldCheck, Table2, Unplug, Copy as CopyIcon, Download, Plug, X, Trash2, Server, Braces, FileCode2, Boxes, HardDrive, Globe2, Layers3 } from "lucide-react";
 import { createPortal } from "react-dom";
 import {DatabaseConnect, caption, initial, remote, previewOnly, type Profile, type Credentials, type RemotePage} from "./DatabaseConnect";
 import { request } from "./data";
@@ -87,7 +87,20 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
     setSearch("");
     if(!busy)picker.current?.showModal();
   }
-  function deleteProfile(id:string){ const next=profiles.filter(p=>p.id!==id); updateConfig({[savedKey]:cleanProfiles(next)}); setProfiles(next); if(editing?.id===id)setEditing(undefined); }
+  const deleteConfirm=useRef<HTMLDialogElement>(null);
+  const [pendingDelete,setPendingDelete]=useState<string>();
+  async function deleteProfile(id:string){
+    const next=profiles.filter(p=>p.id!==id);
+    updateConfig({[savedKey]:cleanProfiles(next)});
+    setProfiles(next);
+    if(editing?.id===id)setEditing(undefined);
+    try { await request("forget_db_credential",{profile:id}); } catch {}
+    setPendingDelete(undefined);
+  }
+  function requestDelete(id:string){
+    setPendingDelete(id);
+    deleteConfirm.current?.showModal();
+  }
   const [active,setActive]=useState<Credentials>();
   const [server,setServer]=useState<Credentials>();
   const local=active?.engine==="SQLite";
@@ -105,25 +118,44 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
   const ready = !busy && info && active && !editing;
   const canRun = ready && !!sql.trim();
 
-  async function connect(profile:Credentials,action:"test"|"save"|"refresh") {
+  async function connect(profile:Credentials,action:"test"|"save"|"saveOnly"|"refresh") {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      if(action==="test" && profile.engine!=="SQLite" && !previewOnly(profile.engine)){
-        await remote(profile,"SELECT 1");
-        return;
+      let effective={...profile};
+      if(!effective.password && effective.id){
+        try {
+          const stored=await request<string | null>("read_db_credential",{profile:effective.id,background:true});
+          if(stored) effective={...effective,password:stored};
+        } catch {}
       }
-      const next=await discover(profile);
-      if(action==="test")return;
-      if(action==="save"){
-        const [safe]=cleanProfiles([profile]);
+      const [safe]=cleanProfiles([effective]);
+      const remember=effective.rememberPassword!==false;
+      if(action==="saveOnly"){
         const saved=[safe,...profiles.filter(p=>p.id!==editing?.id && p.id!==safe.id)];
         updateConfig({[savedKey]:cleanProfiles(saved)});
         setProfiles(saved);
+        if(remember && effective.password) await request("save_db_credential",{profile:safe.id,secret:effective.password});
+        if(!remember) await request("forget_db_credential",{profile:safe.id});
+        setEditing(undefined);
+        return;
       }
-      setServer(next.databases ? profile : undefined);
-      setActive(profile);
+      if(action==="test" && effective.engine!=="SQLite" && !previewOnly(effective.engine)){
+        await remote(effective,"SELECT 1");
+        return;
+      }
+      const next=await discover(effective);
+      if(action==="test")return;
+      if(action==="save"){
+        const saved=[safe,...profiles.filter(p=>p.id!==editing?.id && p.id!==safe.id)];
+        updateConfig({[savedKey]:cleanProfiles(saved)});
+        setProfiles(saved);
+        if(remember && effective.password) await request("save_db_credential",{profile:safe.id,secret:effective.password});
+        if(!remember) await request("forget_db_credential",{profile:safe.id});
+      }
+      setServer(next.databases ? effective : undefined);
+      setActive(effective);
       setEditing(undefined);
       setResult(undefined);
       setFilter("");
@@ -186,7 +218,7 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
         <button className="icon" title="刷新对象" aria-label="刷新对象" disabled={!ready} onClick={() => server ? void selectDatabase(active!.database) : active && void connect(active,"refresh").catch(e=>setError(String(e)))}><RefreshCw size={15}/></button>
       </header>
       <div className="db-profiles">
-        {profiles.map(p=><div className="db-profile-row" key={p.id}><button className="db-profile-main" disabled={busy} onClick={()=>setEditing(p)} title={caption(p)}><Database size={14}/><span>{caption(p)}</span><small>{p.engine}</small></button><button className="icon" disabled={busy} title="快捷连接" aria-label="快捷连接" onClick={()=>void connect({...p,password:""},"save").catch(e=>setError(String(e)))}><Plug size={14}/></button><button className="icon" disabled={busy} title="复制连接" aria-label="复制连接" onClick={()=>{const copy={...p,id:"",name:p.name?p.name+" 副本":"副本"}; const [safe]=cleanProfiles([copy]); const next=[safe,...profiles]; updateConfig({[savedKey]:cleanProfiles(next)}); setProfiles(next);}}><Plus size={14}/></button><button className="icon" disabled={busy} title="删除连接" aria-label="删除连接" onClick={()=>deleteProfile(p.id)}><Unplug size={14}/></button></div>)}      </div>      {server && active?.database && <button className="pill" disabled={!ready} onClick={()=>void selectDatabase("")}><ChevronLeft size={14}/>切换数据库</button>}
+        {profiles.map(p=><div className="db-profile-row" key={p.id}><button className="db-profile-main" disabled={busy} onClick={()=>setEditing(p)} title={caption(p)}><Database size={14}/><span>{caption(p)}</span><small>{p.engine}</small></button><button className="icon" disabled={busy} title="快捷连接" aria-label="快捷连接" onClick={()=>void connect({...p,password:""},"save").catch(e=>setError(String(e)))}><Plug size={14}/></button><button className="icon" disabled={busy} title="复制连接" aria-label="复制连接" onClick={()=>{const copy={...p,id:"",name:p.name?p.name+" 副本":"副本"}; const [safe]=cleanProfiles([copy]); const next=[safe,...profiles]; updateConfig({[savedKey]:cleanProfiles(next)}); setProfiles(next);}}><CopyIcon size={14}/></button><button className="icon" disabled={busy} title="删除连接" aria-label="删除连接" onClick={()=>requestDelete(p.id)}><Trash2 size={14}/></button></div>)}      </div>      {server && active?.database && <button className="pill" disabled={!ready} onClick={()=>void selectDatabase("")}><ChevronLeft size={14}/>切换数据库</button>}
       {info && <label><Search size={14}/><input type="search" placeholder={server && !active?.database?"搜索数据库":"搜索表和视图"} aria-label="搜索对象" value={filter} onChange={e => setFilter(e.target.value)}/></label>}
       <div className="db-tree">
         {info && objects && <details key={filter} open>
@@ -291,6 +323,13 @@ export function DatabaseWorkspace({sidebar,sessions}:{sidebar:HTMLDivElement|nul
       <p>影响范围未知，执行后将立即提交，无法撤销。</p>
       <footer><button className="pill" autoFocus onClick={() => confirm.current?.close()}>取消</button>
         <button className="pill" onClick={() => { confirm.current?.close(); execute(true); }}>确认写入</button></footer>
+    </dialog>
+    <dialog ref={deleteConfirm} className="db-confirm" aria-label="确认删除连接">
+      <strong>删除连接？</strong>
+      <p>{pendingDelete ? caption(profiles.find(profile=>profile.id===pendingDelete) ?? profiles[0]) : ""}</p>
+      <p>连接配置会被删除，系统钥匙串中的密码也会清除。</p>
+      <footer><button className="pill" autoFocus onClick={() => {deleteConfirm.current?.close();setPendingDelete(undefined);}}>取消</button>
+        <button className="pill danger" onClick={() => {deleteConfirm.current?.close();if(pendingDelete)void deleteProfile(pendingDelete);}}>删除</button></footer>
     </dialog>
   </section>;
 }

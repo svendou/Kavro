@@ -4,8 +4,8 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
 import {driver,type SshSessionOption} from "./dbProfiles";
-export const initial = {id:"",authSource:"",engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:false,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080,proxyUser:"",proxyPassword:""};export type Profile = typeof initial;
-export type Credentials = Profile & {password:string;session?:string};
+export const initial = {id:"",authSource:"",engine:"MySQL", host:"localhost", port:3306, database:"", user:"", name:"", path:"", disableTls:true,timeout:20,sshHost:"",proxyHost:"",proxyPort:8080,proxyUser:"",proxyPassword:""};export type Profile = typeof initial;
+export type Credentials = Profile & {password:string;session?:string;rememberPassword?:boolean};
 export const previewOnly=(engine:string)=>["Redis","MongoDB","Oracle","SQL Server","ClickHouse","Elasticsearch","OpenSearch"].includes(driver(engine));
 export const caption = (p:Profile) => p.name || (p.engine === "SQLite" ? p.path.split(/[\\/]/).pop()! : p.database ? p.database + " @ " + p.host : p.host + ":" + p.port);
 export type RemotePage = {
@@ -20,9 +20,10 @@ export const remote = (profile:Credentials, sql:string, offset=0, mode:"query"|"
 
 export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
   sessions:SshSessionOption[];
-  profile:Profile; busy:boolean; connect:(p:Credentials,action:"test"|"save")=>Promise<void>; cancel?:()=>void;
+  profile:Profile; busy:boolean; connect:(p:Credentials,action:"test"|"save"|"saveOnly")=>Promise<void>; cancel?:()=>void;
 }) {
   const [form,setForm]=useState({...profile,disableTls:profile.disableTls===true,password:""});
+  const [rememberPassword,setRememberPassword]=useState(true);
   const [visible,setVisible]=useState(false);
   const [copyStatus,setCopyStatus]=useState("");
   async function copyPassword(){
@@ -39,6 +40,14 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
     const timer=window.setTimeout(()=>setCopyStatus(""),2200);
     return ()=>window.clearTimeout(timer);
   },[copyStatus]);
+  useEffect(()=>{
+    let mounted=true;
+    if(!profile.id)return;
+    void request<string | null>("read_db_credential",{profile:profile.id,background:true})
+      .then(secret=>{ if(mounted && secret) setForm(value=>({...value,password:secret})); })
+      .catch(()=>{});
+    return ()=>{mounted=false;};
+  },[profile.id]);
   function hide(){ setVisible(false); }
   useEffect(()=>{
     window.addEventListener("blur",hide);
@@ -63,14 +72,15 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
     setMessage("");
     setForm({...form,...values});
   }
-  async function submit(test:boolean){
+  async function submit(mode:"test"|"connect"|"saveOnly"){
+    const test=mode==="test";
     hide(); setTesting(test); setMessage("");
     try {
-      if(!local && (!form.host || !form.port || (!form.user && !["Redis","MongoDB","Elasticsearch","OpenSearch","ClickHouse"].includes(engine)))){setTab("常规"); throw Error("请检查主机、端口和用户名");}
-      if(requiredDb && !form.database.trim()){setTab("数据库"); throw Error(engine==="Oracle"?"请输入服务名":"请填写初始数据库");}
+      if(mode!=="saveOnly" && !local && (!form.host || !form.port || (!form.user && !["Redis","MongoDB","Elasticsearch","OpenSearch","ClickHouse"].includes(engine)))){setTab("常规"); throw Error("请检查主机、端口和用户名");}
+      if(mode!=="saveOnly" && requiredDb && !form.database.trim()){setTab("数据库"); throw Error(engine==="Oracle"?"请输入服务名":"请填写初始数据库");}
       const session=form.sshHost?sessions.find(s=>s.id===form.sshHost)?.session:undefined;
       if(form.sshHost && !session)throw Error("请先连接选中的 SSH 资产");
-      await connect({...form,session},test?"test":"save");
+      await connect({...form,session,rememberPassword},mode==="saveOnly"?"saveOnly":test?"test":"save");
       if(test){setFailed(false);setMessage("连接成功");}
     } catch(e){ setFailed(true); setMessage(/server does not support TLS/i.test(String(e))?"服务器不支持 TLS。请先确认网络可信，再取消勾选「使用 TLS」并重试。":String(e)); }
   }
@@ -87,7 +97,8 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
     }
   }} onSubmit={e=>{
     e.preventDefault();
-    void submit((e.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="test");
+    const mode=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
+    void submit(mode==="test"?"test":mode==="saveOnly"?"saveOnly":"connect");
   }}>
     <fieldset disabled={busy}>
       <legend><Database size={18}/>{profile.engine} 连接</legend>
@@ -106,6 +117,8 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
           <button type="button" className="icon" title="复制密码" aria-label="复制密码" disabled={!form.password} onClick={()=>void copyPassword()}><Copy size={16}/></button>
           <span role="status">{copyStatus}</span>
         </div>
+        <label className="db-tls"><input type="checkbox" checked={rememberPassword} onChange={e=>setRememberPassword(e.target.checked)}/>记住密码（系统钥匙串）</label>
+        <label className="db-tls"><input type="checkbox" checked={!form.disableTls} onChange={e=>change({disableTls:!e.target.checked})}/><ShieldCheck size={14}/>使用 TLS</label>
         {engine==="Oracle" && <span>需要 Oracle Instant Client</span>}
         {engine==="TiDB" && <span>建议使用只读账号</span>}
       </>}
@@ -126,7 +139,8 @@ export function DatabaseConnect({profile,busy,connect,cancel,sessions}:{
       {message && <output role={failed?"alert":"status"}>{message}</output>}
       <footer><button className="pill" value="test"><Plug size={14}/>{busy && testing?"测试中…":"测试连接"}</button>
         {cancel && <button type="button" className="pill" onClick={cancel}>取消</button>}
-        <button className="pill primary">{busy && !testing?"连接中…":"保存并连接"}</button></footer>
+        <button className="pill" value="saveOnly">仅保存</button>
+        <button className="pill primary" value="connect">{busy && !testing?"连接中…":"保存并连接"}</button></footer>
     </fieldset>
   </form>;
 }

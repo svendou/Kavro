@@ -30,9 +30,44 @@ fn storage_error(message: &str) -> String {
 }
 
 const SSH_SERVICE: &str = "com.svendou.kavro.ssh";
+const DB_SERVICE: &str = "com.svendou.kavro.database";
 
 fn entry(profile: &str) -> keyring::Result<keyring::Entry> {
     keyring::Entry::new(SSH_SERVICE, profile)
+}
+
+fn database_entry(profile: &str) -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new(DB_SERVICE, profile)
+}
+
+#[tauri::command]
+pub async fn read_db_credential(profile: String, background: Option<bool>) -> Reply<Option<String>> {
+    with_keychain(background.unwrap_or(false), move || {
+        match database_entry(&profile).and_then(|entry| entry.get_password()) {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err(storage_error("无法访问数据库凭据，请在应用中授权后重试")),
+        }
+    }).await
+}
+
+#[tauri::command]
+pub async fn save_db_credential(profile: String, secret: String) -> Reply<()> {
+    with_keychain(false, move || {
+        database_entry(&profile)
+            .and_then(|entry| entry.set_password(&secret))
+            .map_err(|_| storage_error("系统凭据库不可用，数据库密码未保存"))
+    }).await
+}
+
+#[tauri::command]
+pub async fn forget_db_credential(profile: String) -> Reply<()> {
+    with_keychain(false, move || {
+        match database_entry(&profile).and_then(|entry| entry.delete_credential()) {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(storage_error("无法清除数据库凭据，请检查系统凭据库是否已解锁")),
+        }
+    }).await
 }
 
 // Keychain interaction mode applies to the process. Serialize our Keychain calls

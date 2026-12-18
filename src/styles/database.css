@@ -105,11 +105,24 @@
   background: var(--accent-soft);
 }
 
+.db-tree button,
 .db-tree button:first-child {
+  appearance: none;
   flex: 1;
   min-width: 0;
   padding: 6px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
   text-align: left;
+  cursor: pointer;
+}
+.db-tree div > .icon {
+  flex: 0 0 30px;
+  justify-content: center;
+  text-align: center;
 }
 
 .db-sidebar label {
