@@ -56,7 +56,7 @@ export function DbDesign({
     const sqlType = t + (length ? "(" + length + ")" : "");
     const nulls = data.has("nullable") ? " NULL" : " NOT NULL";
     const defaultExpression = /^(NULL|TRUE|FALSE|CURRENT_TIMESTAMP(?:\(\d+\))?|CURRENT_DATE|CURRENT_TIME|-?\d+(\.\d+)?|[A-Z_][A-Z0-9_]*(?:\(.*\))?)$/i;
-    const defaults = def ?  DEFAULT  + (defaultExpression.test(def) ? def : literal(def)) : ";
+    const defaults = def ? " DEFAULT " + (defaultExpression.test(def) ? def : literal(def)) : "";
     const definition =
       sqlType +
       nulls +
