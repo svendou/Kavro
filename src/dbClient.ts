@@ -17,8 +17,12 @@ export const scope = (p: Pick<Target, "id" | "database" | "schema">) =>
   JSON.stringify([p.id, p.database, p.schema ?? ""]);
 export const wire = (p: Target) => ({ ...p, engine: driver(p.engine) });
 export function ident(p: Target, name: string) {
-  const q = ["PostgreSQL", "SQLite"].includes(driver(p.engine)) ? '"' : String.fromCharCode(96);
-  return q + name.replaceAll(q, q + q) + q;
+  const engine = driver(p.engine);
+  const q = ["PostgreSQL", "SQLite"].includes(engine) ? '"' : String.fromCharCode(96);
+  const table = q + name.replaceAll(q, q + q) + q;
+  return engine === "PostgreSQL" && p.schema
+    ? q + p.schema.replaceAll(q, q + q) + q + "." + table
+    : table;
 }
 export function query(
   p: Target,
@@ -81,6 +85,7 @@ export async function discover(p: Target): Promise<Catalog> {
         (engine === "PostgreSQL" ? (p.schema ? "'" + p.schema.replaceAll("'", "''") + "'" : "current_schema()") : "DATABASE()");
   const rows: Page["rows"] = [];
   for (;;) {
+    if (rows.length >= 10000) throw Error("对象数量超过 10000，已停止加载");
     const result = await query(p, sql, rows.length, 500, false, undefined, true);
     rows.push(...result.rows);
     if (!result.hasMore || !result.rows.length) break;
