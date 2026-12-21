@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { SelectField, Modal } from "./ui";
-import { type Structure, type Target, ident } from "./dbClient";
+import { type Structure, type Target, ident, quoteIdent } from "./dbClient";
 import { driver } from "./dbProfiles";
 
 export function DbDesign({
@@ -22,8 +22,8 @@ export function DbDesign({
   const sqlite = p.engine === "SQLite",
     pg = driver(p.engine) === "PostgreSQL",
     mysql = !sqlite && !pg;
-  const q = (s: string) => ident(p, s);
-  const table = q(name);
+  const q = (s: string) => quoteIdent(p, s);
+  const table = ident(p, name);
   const fields = schema.fields.rows.map((r) => r[sqlite ? 1 : 0]!);
   const row = schema.fields.rows[+index],
     old = fields[+index];
@@ -55,7 +55,7 @@ export function DbDesign({
     if ([col, t, length, def, comment].some((v) => v.includes("\0"))) return fail("不允许空字符");
     const sqlType = t + (length ? "(" + length + ")" : "");
     const nulls = data.has("nullable") ? " NULL" : " NOT NULL";
-    const defaultExpression = /^(NULL|TRUE|FALSE|CURRENT_TIMESTAMP(?:\(\d+\))?|CURRENT_DATE|CURRENT_TIME|-?\d+(\.\d+)?|[A-Z_][A-Z0-9_]*(?:\(.*\))?)$/i;
+    const defaultExpression = /^(NULL|TRUE|FALSE|CURRENT_TIMESTAMP(?:\(\d+\))?|CURRENT_DATE|CURRENT_TIME|-?\d+(\.\d+)?|[A-Z_][A-Z0-9_]*(?:\(\d*\))?)$/i;
     const defaults = def ? " DEFAULT " + (defaultExpression.test(def) ? def : literal(def)) : "";
     const definition =
       sqlType +

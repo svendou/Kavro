@@ -269,7 +269,7 @@ export function DatabaseConnect({
             setMessage("超时范围 1–120 秒，连接数范围 1–10");
             return;
           }
-          void submit("connect");
+          void submit(form.autoConnect ? "connect" : "saveOnly");
         }}
       >
         {(!local || back) && (

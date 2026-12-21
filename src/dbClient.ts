@@ -16,12 +16,16 @@ export type Catalog = {
 export const scope = (p: Pick<Target, "id" | "database" | "schema">) =>
   JSON.stringify([p.id, p.database, p.schema ?? ""]);
 export const wire = (p: Target) => ({ ...p, engine: driver(p.engine) });
-export function ident(p: Target, name: string) {
+export function quoteIdent(p: Pick<Target, "engine">, name: string) {
   const engine = driver(p.engine);
   const q = ["PostgreSQL", "SQLite"].includes(engine) ? '"' : String.fromCharCode(96);
-  const table = q + name.replaceAll(q, q + q) + q;
+  return q + name.replaceAll(q, q + q) + q;
+}
+export function ident(p: Target, name: string) {
+  const table = quoteIdent(p, name);
+  const engine = driver(p.engine);
   return engine === "PostgreSQL" && p.schema
-    ? q + p.schema.replaceAll(q, q + q) + q + "." + table
+    ? quoteIdent(p, p.schema) + "." + table
     : table;
 }
 export function query(
@@ -144,7 +148,7 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
       const serial = d?.startsWith("nextval(") && ["integer", "bigint", "smallint"].includes(t ?? "");
       if (serial)
         return (
-          ident(p, n!) +
+           quoteIdent(p, n!) +
           " " +
           (t === "integer" ? "serial" : t === "bigint" ? "bigserial" : "smallserial") +
           (required === "t" ? " NOT NULL" : "")
@@ -156,10 +160,10 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
           : d
             ? " DEFAULT " + d
             : "";
-      return ident(p, n!) + " " + t + expr + (required === "t" ? " NOT NULL" : "");
+      return quoteIdent(p, n!) + " " + t + expr + (required === "t" ? " NOT NULL" : "");
     });
     for (const [key, definition, kind] of constraints.rows) {
-      const clause = "CONSTRAINT " + ident(p, key!) + " " + definition;
+      const clause = "CONSTRAINT " + quoteIdent(p, key!) + " " + definition;
       if (defer && kind === "f") foreign.push("ALTER TABLE " + table + " ADD " + clause + ";");
       else parts.push(clause);
     }
@@ -172,7 +176,7 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
           "\nCOMMENT ON COLUMN " +
           table +
           "." +
-          ident(p, col!) +
+          quoteIdent(p, col!) +
           " IS '" +
           comment.replaceAll("'", "''") +
           "';";
@@ -191,7 +195,7 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
     if (local) {
       const unique = indexes.rows.find((r) => r[2] === "1" && r[4] === "0");
       if (unique) {
-        const parts = await query(p, "PRAGMA index_info(" + ident(p, unique[1]!) + ")");
+        const parts = await query(p, "PRAGMA index_info(" + quoteIdent(p, unique[1]!) + ")");
         if (parts.rows.every((r) => r[2] && fields.rows.some((f) => f[1] === r[2] && f[3] === "1")))
           keys.push(...parts.rows.map((r) => r[2]!));
       }

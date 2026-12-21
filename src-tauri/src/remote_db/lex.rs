@@ -1,5 +1,15 @@
 // Return only outer keywords. Preserve the original SQL for the driver.
 pub(super) fn words(sql: &str, pg: bool, escape: bool) -> Result<Vec<String>, String> {
+    scan_words(sql, pg, escape, true)
+}
+
+// Read guards need to see write keywords inside CTE bodies as well as at the
+// outer level. Quoted strings and comments are still ignored by the scanner.
+pub(super) fn all_words(sql: &str, pg: bool, escape: bool) -> Result<Vec<String>, String> {
+    scan_words(sql, pg, escape, false)
+}
+
+fn scan_words(sql: &str, pg: bool, escape: bool, outer_only: bool) -> Result<Vec<String>, String> {
     let b = sql.as_bytes();
     if b.contains(&0) {
         return Err("SQL 含空字符".into());
@@ -77,7 +87,7 @@ pub(super) fn words(sql: &str, pg: bool, escape: bool) -> Result<Vec<String>, St
             while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b'$')) {
                 i += 1
             }
-            if depth == 0 {
+            if !outer_only || depth == 0 {
                 out.push(sql[start..i].to_ascii_lowercase())
             }
         } else {

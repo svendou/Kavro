@@ -13,7 +13,7 @@ import {
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
 import { caption, previewOnly } from "./DatabaseConnect";
-import { type Target, query, structure, type Structure, type Page, scope, ident } from "./dbClient";
+import { type Target, query, structure, type Structure, type Page, scope, ident, quoteIdent } from "./dbClient";
 import { download, inserts } from "./dbDump";
 import { ActionMenu } from "./ui";
 import { request } from "./data";
@@ -74,7 +74,7 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
   const filterFields = page?.columns ?? schema?.fields.columns ?? [];
   function filterCondition() {
     if (!filterField) throw Error("请选择筛选字段");
-    const field = ident(p, filterField);
+    const field = quoteIdent(p, filterField);
     const value = filterValue.replaceAll("'", "''");
     if (filterOperator === "empty") return "(" + field + " IS NULL OR " + field + " = '')";
     if (!value) throw Error("请输入筛选值");
@@ -167,6 +167,18 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
   useEffect(() => {
     if (!editor && !(kind === "view" && driver(p.engine) === "Redis")) void load([sql]);
   }, []);
+  useEffect(() => {
+    if (kind !== "table" || preview || schema) return;
+    let alive = true;
+    void structure(p, name, false, false)
+      .then((metadata) => {
+        if (alive) setSchema(metadata);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [kind, preview, p.id, p.database, p.schema, name, schema]);
   useEffect(() => {
     if (!design) return;
     let alive = true;
@@ -527,13 +539,13 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                 : {
                     disabled: busy || changed,
                     direction: (c) =>
-                      result.sql === baseTableSql + " ORDER BY " + ident(p, c) + " ASC"
+                        result.sql === baseTableSql + " ORDER BY " + quoteIdent(p, c) + " ASC"
                         ? "ascending"
-                        : result.sql === baseTableSql + " ORDER BY " + ident(p, c) + " DESC"
+                        : result.sql === baseTableSql + " ORDER BY " + quoteIdent(p, c) + " DESC"
                           ? "descending"
                           : "none",
                     toggle: (c) => {
-                      const order = baseTableSql + " ORDER BY " + ident(p, c);
+                      const order = baseTableSql + " ORDER BY " + quoteIdent(p, c);
                       void load([
                         result.sql === order + " ASC"
                           ? order + " DESC"

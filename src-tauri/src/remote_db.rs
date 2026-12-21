@@ -216,15 +216,20 @@ fn page_sql(
     let sql = sql.trim();
     let sql = sql.strip_suffix(';').unwrap_or(sql).trim();
     let words = lex::words(sql, pg, true)?;
+    let all_words = lex::all_words(sql, pg, true)?;
     let keyword = words.first().cloned().unwrap_or_default();
-    if keyword ==  explain && words.iter().any(|w| w.eq_ignore_ascii_case(analyze)) {
-        return Err(EXPLAIN ANALYZE 可能执行副作用语句，请使用普通 EXPLAIN.into());
+    if keyword == "explain" && words.iter().any(|w| w.eq_ignore_ascii_case("analyze")) {
+        return Err("EXPLAIN ANALYZE 可能执行副作用语句，请使用普通 EXPLAIN".into());
     }
-    if keyword == select && words.iter().any(|w| w.eq_ignore_ascii_case(into)) {
-        return Err(远程查询禁止 SELECT INTO.into());
+    if keyword == "select" && all_words.iter().any(|w| w.eq_ignore_ascii_case("into")) {
+        return Err("远程查询禁止 SELECT INTO".into());
     }
-    if keyword == with && words.iter().any(|w| matches!(w.to_ascii_lowercase().as_str(), insert | update | delete | merge)) {
-        return Err(远程查询禁止包含写入操作的 CTE.into());
+    if keyword == "with"
+        && all_words
+            .iter()
+            .any(|w| matches!(w.as_str(), "insert" | "update" | "delete" | "merge"))
+    {
+        return Err("远程查询禁止包含写入操作的 CTE".into());
     }
     if !matches!(
         keyword.as_str(),
@@ -319,63 +324,73 @@ macro_rules! read_page {
     ($pool:expr,$sql:expr,$cell:ident,$begin:ident,$size:expr,$skip:expr) => {{
         let mut lease = Lease(Some($pool.acquire().await.map_err(|e| e.to_string())?));
         let db = lease.0.as_mut().unwrap();
-        let mut stream = db.fetch($sql.as_str());
-        let mut page = Page {
-            page_size: $size,
-            ..Default::default()
-        };
-        let mut bytes = 0;
-        let mut skip = $skip;
-        while let Some(row) = stream.try_next().await.map_err(|e| e.to_string())? {
-            if skip > 0 {
-                skip -= 1;
-                continue;
-            }
-            if page.rows.len() == $size {
-                page.has_more = true;
-                break;
-            }
-            if page.columns.is_empty() {
-                page.columns = row.columns().iter().map(|c| c.name().to_owned()).collect();
-            }
-            let mut cells = Vec::new();
-            for i in 0..row.len() {
-                let value = $cell(&row, i).map_err(|e| e.to_string())?;
-                cells.push(match value {
-                    None => None,
-                    Some(v) => {
-                        bytes += v.len() + 16;
-                        if bytes > 8388608 {
-                            return Err("结果超过 8 MB，请减少列或行数".into());
-                        }
-                        let binary = matches!(
-                            row.column(i).type_info().name(),
-                            "BYTEA"
-                                | "BLOB"
-                                | "LONGBLOB"
-                                | "BINARY"
-                                | "VARBINARY"
-                                | "MEDIUMBLOB"
-                                | "TINYBLOB"
-                        );
-                        Some(match std::str::from_utf8(v) {
-                            Ok(s)
-                                if !binary
-                                    || (!matches!(row.column(i).type_info().name(), "BYTEA")
-                                        && !s.contains('\0')) =>
-                            {
-                                s.to_owned()
+        $begin(db).await?;
+        let result: Result<Page, String> = async {
+            let mut stream = db.fetch($sql.as_str());
+            let mut page = Page {
+                page_size: $size,
+                ..Default::default()
+            };
+            let mut bytes = 0;
+            let mut skip = $skip;
+            while let Some(row) = stream.try_next().await.map_err(|e| e.to_string())? {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                if page.rows.len() == $size {
+                    page.has_more = true;
+                    break;
+                }
+                if page.columns.is_empty() {
+                    page.columns = row.columns().iter().map(|c| c.name().to_owned()).collect();
+                }
+                let mut cells = Vec::new();
+                for i in 0..row.len() {
+                    let value = $cell(&row, i).map_err(|e| e.to_string())?;
+                    cells.push(match value {
+                        None => None,
+                        Some(v) => {
+                            bytes += v.len() + 16;
+                            if bytes > 8388608 {
+                                return Err("结果超过 8 MB，请减少列或行数".into());
                             }
-                            _ => blob_preview(row.column(i).type_info().name(), v),
-                        })
-                    }
-                });
+                            let binary = matches!(
+                                row.column(i).type_info().name(),
+                                "BYTEA"
+                                    | "BLOB"
+                                    | "LONGBLOB"
+                                    | "BINARY"
+                                    | "VARBINARY"
+                                    | "MEDIUMBLOB"
+                                    | "TINYBLOB"
+                            );
+                            Some(match std::str::from_utf8(v) {
+                                Ok(s)
+                                    if !binary
+                                        || (!matches!(row.column(i).type_info().name(), "BYTEA")
+                                            && !s.contains('\0')) =>
+                                {
+                                    s.to_owned()
+                                }
+                                _ => blob_preview(row.column(i).type_info().name(), v),
+                            })
+                        }
+                    });
+                }
+                page.rows.push(cells)
             }
-            page.rows.push(cells)
+            drop(stream);
+            Ok(page)
         }
-        drop(stream);
+        .await;
+        let rollback = db.execute("ROLLBACK").await.map_err(|e| e.to_string());
         drop(lease.0.take());
-        Ok(page)
+        match (result, rollback) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(format!("只读事务回滚失败 · {error}")),
+            (Ok(page), Ok(_)) => Ok(page),
+        }
     }};
 }
 
@@ -691,6 +706,8 @@ mod tests {
             "UPDATE tab SET x=1"
         );
         assert!(select("DELETE FROM t", 0, false).is_err());
+        assert!(select("EXPLAIN ANALYZE SELECT 1", 0, false).is_err());
+        assert!(select("WITH gone AS (DELETE FROM t RETURNING id) SELECT * FROM gone", 0, false).is_err());
     }
     #[test]
     fn host_validation_accepts_ipv6_and_rejects_spaces() {

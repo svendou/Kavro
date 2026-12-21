@@ -1,4 +1,4 @@
-import { discover, ident, query, structure, type Target, type Page } from "./dbClient";
+import { discover, ident, quoteIdent, query, structure, type Target, type Page } from "./dbClient";
 import { driver } from "./dbProfiles";
 
 export function download(text: string, name: string) {
@@ -31,7 +31,7 @@ export function inserts(p: Target, name: string, page: Page, generated: string[]
     "INSERT INTO " +
     ident(p, name) +
     " (" +
-    cols.map(({ c }) => ident(p, c)).join(", ") +
+    cols.map(({ c }) => quoteIdent(p, c)).join(", ") +
     ") " +
     (engine === "PostgreSQL" ? "OVERRIDING SYSTEM VALUE " : "") +
     "VALUES (";
@@ -60,13 +60,13 @@ export async function dump(p: Target, includeData: boolean, progress: (text: str
     const target = { ...p, schema };
     if (schema) {
       append(
-        "CREATE SCHEMA IF NOT EXISTS " + ident(p, schema) + ";\nSET search_path TO " + ident(p, schema) + ";",
+        "CREATE SCHEMA IF NOT EXISTS " + quoteIdent(p, schema) + ";\nSET search_path TO " + quoteIdent(p, schema) + ";",
       );
     }
     const objects = schema && !p.schema ? (await discover(target)).objects : catalog.objects;
     for (const { name, kind } of objects) {
       progress([schema, name].filter(Boolean).join("."));
-      const table = ident(p, name);
+      const table = ident(target, name);
       if (kind === "view") {
         const sql = pg
           ? "SELECT pg_get_viewdef('" + table.replaceAll("'", "''") + "'::regclass,true)"
@@ -76,7 +76,7 @@ export async function dump(p: Target, includeData: boolean, progress: (text: str
         const definition = (await query(target, sql)).rows[0]?.[mysql ? 1 : 0];
         if (!definition) throw Error("视图定义读取失败 " + name);
         tail.push(
-          (schema ? "SET search_path TO " + ident(p, schema) + ";\n" : "") +
+            (schema ? "SET search_path TO " + quoteIdent(p, schema) + ";\n" : "") +
             (pg ? "CREATE VIEW " + table + " AS " : "") +
             definition.replace(/;$/, "") +
             ";",
@@ -85,14 +85,14 @@ export async function dump(p: Target, includeData: boolean, progress: (text: str
       }
       const info = await structure(target, name, true);
       if (schema && info.foreign.length)
-        tail.push("SET search_path TO " + ident(p, schema) + ";", ...info.foreign);
+         tail.push("SET search_path TO " + quoteIdent(p, schema) + ";", ...info.foreign);
       if (!info.ddl) throw Error("表定义不完整 " + name);
       append(info.ddl.replace(/;$/, "") + ";");
       if (!includeData) continue;
       const generated = info.fields.rows
         .filter((r) => (pg ? r[7] : mysql ? /VIRTUAL GENERATED|STORED GENERATED/i.test(r[6] ?? "") : false))
         .map((r) => r[0]!);
-      const order = info.keys.length ? " ORDER BY " + info.keys.map((k) => ident(p, k)).join(", ") : "";
+      const order = info.keys.length ? " ORDER BY " + info.keys.map((k) => quoteIdent(p, k)).join(", ") : "";
       let offset = 0;
       for (;;) {
         const page = await query(target, "SELECT * FROM " + table + order, offset, 250);
@@ -104,7 +104,7 @@ export async function dump(p: Target, includeData: boolean, progress: (text: str
       if (pg)
         for (const [column, , , def, , , identity] of info.fields.rows) {
           if (!identity && !def?.startsWith("nextval(")) continue;
-          const col = ident(p, column!);
+          const col = quoteIdent(p, column!);
           append(
             "SELECT setval(pg_get_serial_sequence('" +
               table.replaceAll("'", "''") +

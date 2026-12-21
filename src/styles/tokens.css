@@ -70,7 +70,11 @@
   --glass-shadow: 0 20px 48px rgba(0, 0, 0, .42), 0 4px 14px rgba(0, 0, 0, .24);
   --backdrop: #0005;
   --ambient-light:
-    radial-gradient(ellipse at 19% 0%, #546b8552, transparent 66%);
+    radial-gradient(ellipse at 8% 0%, rgba(76, 141, 196, .18), transparent 45%),
+    radial-gradient(ellipse at 92% 4%, rgba(238, 175, 111, .10), transparent 42%),
+    radial-gradient(ellipse at 2% 96%, rgba(57, 191, 158, .10), transparent 44%),
+    radial-gradient(ellipse at 98% 94%, rgba(117, 129, 211, .09), transparent 46%),
+    var(--window);
   --workspace-light: var(--ambient-light), var(--window);
   --primary: #e2f7f1;
   --primary-bg: #91cdbb25;
@@ -114,7 +118,7 @@
   --metric-upload: #a65b00;
   --metric-download: #087d58;
   --metric-memory: #0284c7;
-  --metric-storage: #7c3aed;
+  --metric-storage: #6c7fbd;
   --surface-sheet: #f8fafbc4;
   --glass-fill: rgba(248, 250, 253, .82);
   --glass-modal-fill: rgba(248, 250, 253, .94);
@@ -130,7 +134,11 @@
   --glass-shadow: 0 16px 36px #0f172a1a, 0 2px 6px #0f172a0f;
   --backdrop: #22222625;
   --ambient-light:
-    radial-gradient(ellipse at 19% 0%, #b2c9df91, transparent 66%);
+    radial-gradient(ellipse at 8% 0%, rgba(111, 178, 224, .24), transparent 45%),
+    radial-gradient(ellipse at 92% 4%, rgba(244, 181, 124, .16), transparent 42%),
+    radial-gradient(ellipse at 2% 96%, rgba(76, 185, 157, .14), transparent 44%),
+    radial-gradient(ellipse at 98% 94%, rgba(129, 139, 214, .12), transparent 46%),
+    var(--window);
   --primary: #174b42;
   --primary-bg: #3d9f8a18;
   --primary-hover: #3d9f8a2b;

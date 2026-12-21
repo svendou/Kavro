@@ -1,12 +1,14 @@
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: transparent transparent; }
+html { -webkit-tap-highlight-color: transparent; }
 :is(:hover, :focus-within) { scrollbar-color: color-mix(in srgb, var(--text) 12%, transparent) transparent; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: transparent; border-radius: var(--pill-radius); }
 :is(:hover, :focus-within)::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 12%, transparent); }
 [hidden] { display: none !important; }
-body { margin: 0; overscroll-behavior: contain; }
+body { margin: 0; overscroll-behavior: contain; -webkit-tap-highlight-color: transparent; }
 button, input, select, textarea, pre, kbd { font: inherit; }
 button { color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+input, textarea, [contenteditable="true"] { user-select: text; touch-action: auto; }
 button:disabled, input:disabled { cursor: default; opacity: .52; }
 button, input, select { outline-offset: 2px; }
 :focus-visible { outline: 2px solid var(--accent); }
@@ -132,7 +134,7 @@ code, kbd, .mono { font-family: var(--font-code); font-variant-numeric: tabular-
 .desk > .resizer { grid-column: 2; }
 .desk > .workbench { grid-column: 3; }
 .desk:has(> .resizer:active), .monitor-dock:has(.resizer:active) { transition: none; }
-.island { min-width: 0; min-height: 0; background: var(--panel); border: 1px solid var(--edge); border-radius: var(--panel-radius); overflow: hidden; }
+.island { min-width: 0; min-height: 0; background: var(--surface-glass); border: 1px solid var(--glass-rim); border-radius: var(--panel-radius); box-shadow: var(--glass-card-bevel), var(--glass-panel-shadow); overflow: hidden; }
 .desk > :is(.assets, .command-library).island {
   background: var(--surface-sidebar);
   border: 1px solid var(--glass-rim);

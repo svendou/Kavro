@@ -5,7 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#141821" />
     <link rel="icon" type="image/png" href="/kavro.png" />
-    <style>#root:empty { position:fixed; inset:0; background:#141821; color:#dde2ec; display:grid; place-items:center; font:500 16px system-ui } #root:empty::before { content:"Kavro" }</style>
+    <style>
+      #root:empty { position:fixed; inset:0; background:#141821; color:#dde2ec; display:grid; place-items:center; font:500 16px "Noto Sans SC", "Source Han Sans SC", sans-serif; overflow:hidden; }
+      #root:empty::before { content:"Kavro"; animation:kavro-prism .85s cubic-bezier(.22,1,.36,1) both; }
+      #root:empty::after { content:""; position:absolute; width:112px; height:3px; border-radius:999px; background:linear-gradient(90deg, transparent, #8fe6d4, #d9f7ed, transparent); animation:kavro-prism .85s cubic-bezier(.22,1,.36,1) both; }
+      @keyframes kavro-prism { from { opacity:0; transform:scaleX(.55) translateY(6px); filter:blur(6px); } 55% { opacity:1; filter:blur(0); } to { opacity:0; transform:scaleX(1) translateY(-4px); } }
+      @media (prefers-reduced-motion: reduce) { #root:empty::before, #root:empty::after { animation:none; } }
+    </style>
     <title>Kavro</title>
   </head>
   <body>
