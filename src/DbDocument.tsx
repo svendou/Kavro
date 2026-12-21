@@ -170,7 +170,7 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
   useEffect(() => {
     if (kind !== "table" || preview || schema) return;
     let alive = true;
-    void structure(p, name)
+    void structure(p, name, false, false)
       .then((metadata) => {
         if (alive) setSchema(metadata);
       })
@@ -184,7 +184,7 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
     let alive = true;
     function reload(e: Event) {
       if ((e as CustomEvent).detail !== scope(p)) return;
-      void structure(p, name)
+      void structure(p, name, false, false)
         .then((s) => {
           if (alive) setSchema(s);
         })
