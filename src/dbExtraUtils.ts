@@ -322,6 +322,83 @@ export function extractReadableStrings(bytes: Uint8Array, minLen = 4): string {
   return filtered.slice(0, 600).join("\n");
 }
 
+export function isPythonPickle(bytes: Uint8Array): boolean {
+  return bytes.length >= 2 && bytes[0] === 0x80 && bytes[1] >= 2 && bytes[1] <= 5;
+}
+
+export function tryDecodeMsgPack(bytes: Uint8Array): unknown | undefined {
+  if (!bytes.length) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let pos = 0;
+
+  function readStr(len: number): string {
+    if (pos + len > bytes.length) throw Error("eof");
+    const s = decoder.decode(bytes.subarray(pos, pos + len));
+    pos += len;
+    return s;
+  }
+
+  function read(depth: number): unknown {
+    if (depth > 24 || pos >= bytes.length) throw Error("eof");
+    const b = bytes[pos++];
+    if (b <= 0x7f) return b;
+    if (b >= 0xe0) return b - 256;
+    if ((b & 0xe0) === 0xa0) return readStr(b & 0x1f);
+    if ((b & 0xf0) === 0x90) {
+      const n = b & 0x0f;
+      return Array.from({ length: n }, () => read(depth + 1));
+    }
+    if ((b & 0xf0) === 0x80) {
+      const n = b & 0x0f;
+      const obj: Record<string, unknown> = {};
+      for (let i = 0; i < n; i++) obj[String(read(depth + 1))] = read(depth + 1);
+      return obj;
+    }
+    switch (b) {
+      case 0xc0: return null;
+      case 0xc2: return false;
+      case 0xc3: return true;
+      case 0xca: { const v = view.getFloat32(pos); pos += 4; return v; }
+      case 0xcb: { const v = view.getFloat64(pos); pos += 8; return v; }
+      case 0xcc: return bytes[pos++];
+      case 0xcd: { const v = view.getUint16(pos); pos += 2; return v; }
+      case 0xce: { const v = view.getUint32(pos); pos += 4; return v; }
+      case 0xd0: { const v = view.getInt8(pos); pos += 1; return v; }
+      case 0xd1: { const v = view.getInt16(pos); pos += 2; return v; }
+      case 0xd2: { const v = view.getInt32(pos); pos += 4; return v; }
+      case 0xd9: return readStr(bytes[pos++]);
+      case 0xda: { const n = view.getUint16(pos); pos += 2; return readStr(n); }
+      case 0xdb: { const n = view.getUint32(pos); pos += 4; return readStr(n); }
+      case 0xdc: { const n = view.getUint16(pos); pos += 2; return Array.from({ length: n }, () => read(depth + 1)); }
+      case 0xdd: { const n = view.getUint32(pos); pos += 4; return Array.from({ length: n }, () => read(depth + 1)); }
+      case 0xde: {
+        const n = view.getUint16(pos); pos += 2;
+        const obj: Record<string, unknown> = {};
+        for (let i = 0; i < n; i++) obj[String(read(depth + 1))] = read(depth + 1);
+        return obj;
+      }
+      case 0xdf: {
+        const n = view.getUint32(pos); pos += 4;
+        const obj: Record<string, unknown> = {};
+        for (let i = 0; i < n; i++) obj[String(read(depth + 1))] = read(depth + 1);
+        return obj;
+      }
+      default:
+        throw Error("unsupported");
+    }
+  }
+
+  try {
+    const val = read(0);
+    if (pos !== bytes.length) return undefined;
+    if (typeof val !== "object" || val === null) return undefined;
+    return val;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function tryDecompressBytes(
   bytes: Uint8Array,
 ): Promise<{ codec: "gzip" | "deflate"; text: string } | null> {

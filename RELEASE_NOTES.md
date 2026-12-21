@@ -1,5 +1,5 @@
-# Kavro v0.7.25
+# Kavro v0.7.26
 
-- 全面重构数据库与 Redis 仿 Navicat 工作台：支持多条件 WHERE 筛选、页码跳转、多选批量操作、列冻结、图表预览、JSON 语法高亮与行高密度切换。
-- Redis 支持多级命名空间目录树、db0–db15 主题下拉切换、键内搜索、重命名、Hash/List/Set/ZSet 值详情抽屉编辑、Gzip/Zlib 自动解压与可读文本提取。
-- 新增可视化表/索引/外键/选项设计器、ER 关系图、结构对比、表数据对比、跨库数据传输、数据字典导出、Mock 测试数据、SQL 别名补全与结果集对比。
+- 新增 AI SQL 助手（支持 OpenAI 兼容 / DeepSeek / 本地 Ollama）：自然语言生成 SQL、结合表结构优化慢查询与修复报错。
+- 新增 MySQL / PostgreSQL 可视化「用户与权限管理」面板与「快捷备份预设」，支持已保存查询的 JSON / SQL 导入导出。
+- Redis 新增 MessagePack 自动解码、Python Pickle 识别、Pub/Sub 频道发布调试与命名空间目录键导出。

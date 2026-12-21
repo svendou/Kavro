@@ -2248,3 +2248,319 @@ export function MockDataModal({
     </Modal>
   );
 }
+
+export function UserGrantsModal({ p, dismiss }: { p: Target; dismiss: () => void }) {
+  const [users, setUsers] = useState<{ user: string; host: string }[]>([]);
+  const [selected, setSelected] = useState<{ user: string; host: string } | null>(null);
+  const [grants, setGrants] = useState<string[]>([]);
+  const [newUser, setNewUser] = useState({ name: "", host: "%", password: "", db: "*", priv: "ALL PRIVILEGES" });
+  const [busy, setBusy] = useState(true);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const pg = driver(p.engine) === "PostgreSQL";
+
+  async function loadUsers() {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await query(
+        p,
+        pg
+          ? "SELECT rolname, CASE WHEN rolsuper THEN 'SUPERUSER' ELSE 'USER' END FROM pg_roles ORDER BY rolname"
+          : "SELECT User, Host FROM mysql.user ORDER BY User, Host",
+        0,
+        200,
+        false,
+      );
+      setUsers(res.rows.map((r) => ({ user: r[0] ?? "", host: r[1] ?? "" })).filter((u) => u.user));
+    } catch (e) {
+      setError("读取用户列表失败（可能需要管理员权限）：" + String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadUsers();
+  }, [p.id]);
+
+  async function loadGrants(u: { user: string; host: string }) {
+    setSelected(u);
+    setGrants([]);
+    setError("");
+    try {
+      if (pg) {
+        const uEsc = u.user.replaceAll("'", "''");
+        const res = await query(
+          p,
+          `SELECT table_schema || '.' || table_name || ': ' || privilege_type FROM information_schema.role_table_grants WHERE grantee='${uEsc}' LIMIT 100`,
+          0,
+          100,
+          false,
+        );
+        setGrants(res.rows.map((r) => r[0] ?? "").filter(Boolean));
+      } else {
+        const res = await query(
+          p,
+          `SHOW GRANTS FOR '${u.user.replaceAll("'", "''")}'@'${u.host.replaceAll("'", "''")}'`,
+          0,
+          100,
+          false,
+        );
+        setGrants(res.rows.map((r) => r[0] ?? "").filter(Boolean));
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function createUser() {
+    if (!newUser.name.trim()) return setError("请输入用户名");
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const u = newUser.name.trim().replaceAll("'", "''");
+      const pwd = newUser.password.replaceAll("'", "''");
+      if (pg) {
+        await query(p, `CREATE USER ${quoteIdent(p, newUser.name.trim())} WITH PASSWORD '${pwd}'`, 0, 1, true);
+      } else {
+        const h = (newUser.host.trim() || "%").replaceAll("'", "''");
+        await query(p, `CREATE USER '${u}'@'${h}' IDENTIFIED BY '${pwd}'`, 0, 1, true);
+        const targetDb = newUser.db.trim() === "*" ? "*.*" : `${quoteIdent(p, newUser.db.trim())}.*`;
+        await query(p, `GRANT ${newUser.priv} ON ${targetDb} TO '${u}'@'${h}'`, 0, 1, true);
+        await query(p, "FLUSH PRIVILEGES", 0, 1, true);
+      }
+      setStatus(`已创建用户 ${newUser.name.trim()}`);
+      setNewUser({ name: "", host: "%", password: "", db: "*", priv: "ALL PRIVILEGES" });
+      await loadUsers();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`用户与权限管理 · ${p.name || p.host}`} dismiss={() => !busy && dismiss()}>
+      <div className="dialog-content db-proc-modal">
+        <div className="db-fk-add">
+          <input
+            placeholder="新用户名"
+            value={newUser.name}
+            onChange={(e) => setNewUser((o) => ({ ...o, name: e.target.value }))}
+          />
+          {!pg && (
+            <input
+              placeholder="主机 (%)"
+              value={newUser.host}
+              onChange={(e) => setNewUser((o) => ({ ...o, host: e.target.value }))}
+            />
+          )}
+          <input
+            type="password"
+            placeholder="密码"
+            value={newUser.password}
+            onChange={(e) => setNewUser((o) => ({ ...o, password: e.target.value }))}
+          />
+          {!pg && (
+            <input
+              placeholder="授权库 (* 为全部)"
+              value={newUser.db}
+              onChange={(e) => setNewUser((o) => ({ ...o, db: e.target.value }))}
+            />
+          )}
+          <button type="button" className="pill primary" disabled={busy} onClick={() => void createUser()}>
+            <Plus size={13} /> 创建并授权
+          </button>
+        </div>
+        {status && <div className="db-ok-box">{status}</div>}
+        {error && <div className="warning-box">{error}</div>}
+        <div className="db-design-grid-wrap" style={{ maxHeight: "26vh" }}>
+          <table className="db-design-grid db-redis-clickable">
+            <thead>
+              <tr>
+                <th>用户</th>
+                <th>{pg ? "角色" : "允许主机"}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.map((u) => (
+                <tr
+                  key={u.user + "@" + u.host}
+                  data-selected={selected?.user === u.user && selected?.host === u.host || undefined}
+                  onClick={() => void loadGrants(u)}
+                >
+                  <td><code>{u.user}</code></td>
+                  <td>{u.host}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {selected && (
+          <div className="db-designer-sql">
+            <small>权限明细 ({selected.user}{!pg ? "@" + selected.host : ""})：</small>
+            <pre className="command-output db-ddl-preview">
+              {grants.length ? grants.join("\n") : "无显式表级权限记录"}
+            </pre>
+          </div>
+        )}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill primary" onClick={dismiss}>
+          关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function RedisPubSubModal({ p, dismiss }: { p: Target; dismiss: () => void }) {
+  const [channel, setChannel] = useState("");
+  const [message, setMessage] = useState("");
+  const [logs, setLogs] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function publish() {
+    if (!channel.trim() || !message.trim()) return;
+    setBusy(true);
+    setError("");
+    const q = (s: string) => '"' + s.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
+    try {
+      const { request } = await import("./data");
+      const { wire } = await import("./dbClient");
+      const res = await request<{ rows: (string | null)[][] }>("database_document", {
+        profile: wire(p),
+        object: "",
+        action: "command",
+        value: `PUBLISH ${q(channel.trim())} ${q(message)}`,
+      });
+      const receivers = res.rows[0]?.[0] ?? "0";
+      setLogs((old) => [`[${new Date().toLocaleTimeString()}] PUBLISH ${channel.trim()} -> ${receivers} 个订阅者收到`, ...old]);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`Redis Pub/Sub 调试 · ${p.name || p.host}`} dismiss={dismiss}>
+      <div className="dialog-content">
+        <label className="field">
+          <span>频道名 (Channel)</span>
+          <input autoFocus value={channel} onChange={(e) => setChannel(e.target.value)} placeholder="例如：events:order" />
+        </label>
+        <label className="field">
+          <span>发布消息内容 (Payload)</span>
+          <textarea rows={4} className="mono" value={message} onChange={(e) => setMessage(e.target.value)} placeholder='{"event":"created"}' />
+        </label>
+        {error && <div className="warning-box">{error}</div>}
+        {logs.length > 0 && <pre className="command-output db-ddl-preview">{logs.join("\n")}</pre>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" onClick={dismiss}>
+          关闭
+        </button>
+        <button
+          type="button"
+          className="pill primary"
+          disabled={busy || !channel.trim() || !message.trim()}
+          onClick={() => void publish()}
+        >
+          {busy ? "发送中…" : "发布消息 (PUBLISH)"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+type BackupPreset = { id: string; name: string; database: string; withData: boolean };
+const BACKUP_PRESETS_KEY = "kavro-db-backup-presets-v1:";
+
+export function BackupPresetsModal({
+  p,
+  runDump,
+  dismiss,
+}: {
+  p: Target;
+  runDump: (target: Target, withData: boolean) => void;
+  dismiss: () => void;
+}) {
+  const storeKey = BACKUP_PRESETS_KEY + p.id;
+  const [presets, setPresets] = useState<BackupPreset[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(storeKey) ?? "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  });
+  const [name, setName] = useState("");
+  const [db, setDb] = useState(p.database || "");
+  const [withData, setWithData] = useState(true);
+
+  function saveList(next: BackupPreset[]) {
+    setPresets(next);
+    try {
+      localStorage.setItem(storeKey, JSON.stringify(next));
+    } catch {}
+  }
+
+  return (
+    <Modal title={`快捷备份预设 · ${p.name || p.host}`} dismiss={dismiss}>
+      <div className="dialog-content">
+        <div className="db-fk-add">
+          <input placeholder="预设名称" value={name} onChange={(e) => setName(e.target.value)} />
+          <input placeholder="数据库名" value={db} onChange={(e) => setDb(e.target.value)} />
+          <label className="checkbox">
+            <input type="checkbox" checked={withData} onChange={(e) => setWithData(e.target.checked)} />
+            <span>含数据</span>
+          </label>
+          <button
+            type="button"
+            className="pill primary"
+            disabled={!name.trim() || !db.trim()}
+            onClick={() => {
+              saveList([{ id: crypto.randomUUID(), name: name.trim(), database: db.trim(), withData }, ...presets]);
+              setName("");
+            }}
+          >
+            <Plus size={13} /> 保存预设
+          </button>
+        </div>
+        {presets.length ? (
+          presets.map((item) => (
+            <div key={item.id} className="db-saved-row">
+              <button
+                className="db-saved-item"
+                onClick={() => {
+                  runDump({ ...p, database: item.database }, item.withData);
+                  dismiss();
+                }}
+              >
+                <strong>{item.name}</strong>
+                <code>{item.database} · {item.withData ? "结构 + 数据" : "仅结构"} · 点击立即备份</code>
+              </button>
+              <IconButton
+                label="删除预设"
+                onClick={() => saveList(presets.filter((x) => x.id !== item.id))}
+              >
+                <Trash2 size={14} />
+              </IconButton>
+            </div>
+          ))
+        ) : (
+          <p className="muted">暂无备份预设，可在上方添加一个常用库备份方案。</p>
+        )}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill primary" onClick={dismiss}>
+          关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}

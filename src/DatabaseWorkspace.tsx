@@ -48,6 +48,7 @@ import {
   listSavedQueries,
   QUERIES_CHANGED_EVENT,
   renameSavedQuery,
+  saveQuery,
   type SavedQuery,
 } from "./savedQueries";
 const CreateTableModal = lazy(() =>
@@ -106,6 +107,15 @@ const RedisBigKeysModal = lazy(() =>
 );
 const MockDataModal = lazy(() =>
   import("./DbToolsModal").then((m) => ({ default: m.MockDataModal })),
+);
+const UserGrantsModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.UserGrantsModal })),
+);
+const RedisPubSubModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.RedisPubSubModal })),
+);
+const BackupPresetsModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.BackupPresetsModal })),
 );
 const databaseCategories: Record<string, string[]> = {
   常用: ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
@@ -227,9 +237,14 @@ export function DatabaseWorkspace({
     | { kind: "redisInfo"; p: Target }
     | { kind: "redisBigKeys"; p: Target; keys: string[] }
     | { kind: "mockData"; p: Target; table: string }
+    | { kind: "userGrants"; p: Target }
+    | { kind: "redisPubSub"; p: Target }
+    | { kind: "backupPresets"; p: Target }
     | { kind: "shortcuts" }
     | { kind: "renameTable"; p: Target; table: string; draft: string }
   >();
+  const importQueryScopeRef = useRef<string>("");
+  const importQueryRef = useRef<HTMLInputElement>(null);
   const [latencies, setLatencies] = useState<Record<string, number>>({});
   const SESSION_TABS_KEY = "kavro-db-session-tabs-v1";
   const [savedSessionTabs, setSavedSessionTabs] = useState<
@@ -823,6 +838,20 @@ export function DatabaseWorkspace({
                           action: () => void writeText(folder.fullPrefix + ":*").catch((err) => setError(String(err))),
                         },
                         {
+                          label: "导出此目录下键 (JSON)",
+                          action: () => {
+                            const collectKeys = (n: RedisTreeNode): string[] => [
+                              ...n.keys.map((k) => k.name),
+                              ...n.folders.flatMap(collectKeys),
+                            ];
+                            const allKeys = collectKeys(folder);
+                            download(
+                              JSON.stringify({ prefix: folder.fullPrefix, count: allKeys.length, keys: allKeys }, null, 2),
+                              `redis_${folder.segment}_keys.json`,
+                            );
+                          },
+                        },
+                        {
                           label: "删除此目录下所有键",
                           action: () => {
                             const collectKeys = (n: RedisTreeNode): string[] => [
@@ -1068,7 +1097,30 @@ export function DatabaseWorkspace({
           const savedQueries = listSavedQueries(scopeKey).filter((q) => match(q.name));
           return (
             <details key="queries" open={savedQueries.length > 0}>
-              <summary className="db-query-folder" onContextMenu={(e) => context(e, actions)}>
+              <summary
+                className="db-query-folder"
+                onContextMenu={(e) =>
+                  context(e, [
+                    { label: "新建查询", action: () => open(p) },
+                    {
+                      label: "导出已保存查询 (JSON)",
+                      action: () =>
+                        download(
+                          JSON.stringify(listSavedQueries(scopeKey), null, 2),
+                          `${p.database || caption(p)}_queries.json`,
+                        ),
+                    },
+                    {
+                      label: "导入查询 (JSON / SQL)",
+                      action: () => {
+                        importQueryScopeRef.current = scopeKey;
+                        importQueryRef.current?.click();
+                      },
+                    },
+                    ...actions,
+                  ])
+                }
+              >
                 <span>查询 ({savedQueries.length})</span>
                 <button
                   type="button"
@@ -1261,6 +1313,35 @@ export function DatabaseWorkspace({
                 hidden
                 onChange={(e) => void importConnections(e)}
               />
+              <input
+                ref={importQueryRef}
+                type="file"
+                accept=".json,.sql"
+                hidden
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  const sk = importQueryScopeRef.current;
+                  if (!file || !sk) return;
+                  try {
+                    const text = await file.text();
+                    if (file.name.toLowerCase().endsWith(".json")) {
+                      const arr = JSON.parse(text);
+                      if (Array.isArray(arr)) {
+                        for (const item of arr) {
+                          if (item && typeof item.sql === "string") {
+                            saveQuery(sk, { name: typeof item.name === "string" ? item.name : undefined, sql: item.sql });
+                          }
+                        }
+                      }
+                    } else {
+                      saveQuery(sk, { name: file.name.replace(/\.sql$/i, ""), sql: text });
+                    }
+                  } catch (err) {
+                    setError("导入查询失败：" + String(err));
+                  }
+                }}
+              />
               <IconButton label="导入连接 (JSON / Navicat .ncx)" onClick={() => importConnRef.current?.click()}>
                 <Upload size={14} />
               </IconButton>
@@ -1341,13 +1422,18 @@ export function DatabaseWorkspace({
                     if (!previewOnly(p.engine)) {
                       extraTop.push({ label: "新建查询", action: () => open(node.p) });
                       if (p.engine !== "SQLite") {
-                        extraTop.push({ label: "新建数据库", action: () => setToolModal({ kind: "createDatabase", p: node.p }) });
+                        extraTop.push(
+                          { label: "新建数据库", action: () => setToolModal({ kind: "createDatabase", p: node.p }) },
+                          { label: "用户与权限", action: () => setToolModal({ kind: "userGrants", p: node.p }) },
+                          { label: "快捷备份预设", action: () => setToolModal({ kind: "backupPresets", p: node.p }) },
+                        );
                       }
                     }
                     if (driver(p.engine) === "Redis") {
                       extraTop.push(
                         { label: "新增 Redis 键", action: () => setToolModal({ kind: "redisNewKey", p: node.p }) },
                         { label: "Redis 命令", action: () => open(node.p, "view", "Redis 命令") },
+                        { label: "Redis Pub/Sub", action: () => setToolModal({ kind: "redisPubSub", p: node.p }) },
                         { label: "Redis 服务器信息", action: () => setToolModal({ kind: "redisInfo", p: node.p }) },
                         {
                           label: "Redis BigKeys 扫描",
@@ -1870,6 +1956,27 @@ export function DatabaseWorkspace({
               done={async () => {
                 await fetchCatalog(toolModal.p);
               }}
+            />
+          )}
+          {toolModal?.kind === "userGrants" && (
+            <UserGrantsModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
+          )}
+          {toolModal?.kind === "redisPubSub" && (
+            <RedisPubSubModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
+          )}
+          {toolModal?.kind === "backupPresets" && (
+            <BackupPresetsModal
+              p={toolModal.p}
+              runDump={(target, withData) =>
+                void task(async () => {
+                  try {
+                    await dump(target, withData, report);
+                  } finally {
+                    report("");
+                  }
+                })
+              }
+              dismiss={() => setToolModal(undefined)}
             />
           )}
           {toolModal?.kind === "shortcuts" && (

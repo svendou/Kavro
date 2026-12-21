@@ -9,7 +9,9 @@ import {
   decodeBase64Bytes,
   extractReadableStrings,
   formatHexBytes,
+  isPythonPickle,
   magicHeaderHex,
+  tryDecodeMsgPack,
   tryDecompressBytes,
 } from "./dbExtraUtils";
 
@@ -66,7 +68,7 @@ export function DbObjects({
   const [ttlDraft, setTtlDraft] = useState("");
   const [keyDraft, setKeyDraft] = useState("");
   const [rawBytes, setRawBytes] = useState<Uint8Array | null>(null);
-  const [decompressedCodec, setDecompressedCodec] = useState<"gzip" | "deflate" | null>(null);
+  const [decompressedCodec, setDecompressedCodec] = useState<"gzip" | "deflate" | "msgpack" | null>(null);
   const [viewMode, setViewMode] = useState<"text" | "json" | "hex">("text");
   const [newEntryField, setNewEntryField] = useState("");
   const [newEntryVal, setNewEntryVal] = useState("");
@@ -105,14 +107,23 @@ export function DbObjects({
         setKeyDraft("");
         setViewMode("hex");
         void tryDecompressBytes(bytes).then((res) => {
-          if (!alive || !res) return;
-          setDecompressedCodec(res.codec);
-          setKeyDraft(res.text);
-          try {
-            JSON.parse(res.text);
+          if (!alive) return;
+          if (res) {
+            setDecompressedCodec(res.codec);
+            setKeyDraft(res.text);
+            try {
+              JSON.parse(res.text);
+              setViewMode("json");
+            } catch {
+              setViewMode("text");
+            }
+            return;
+          }
+          const mp = tryDecodeMsgPack(bytes);
+          if (mp !== undefined) {
+            setDecompressedCodec("msgpack");
+            setKeyDraft(JSON.stringify(mp, null, 2));
             setViewMode("json");
-          } catch {
-            setViewMode("text");
           }
         });
       } catch {
@@ -630,11 +641,11 @@ export function DbObjects({
             </div>
             {decompressedCodec ? (
               <div className="db-ok-box">
-                已自动识别并解压 {decompressedCodec.toUpperCase()} 压缩缓存（只读预览，可切换 Hex 查看原始压缩字节）
+                已自动识别并解码 {decompressedCodec.toUpperCase()} 数据（只读预览，可切换 Hex 查看原始字节）
               </div>
             ) : hasBinaryChars ? (
               <div className="db-redis-binary-hint">
-                检测到非 UTF-8 二进制/序列化数据{rawBytes ? `（魔数头: ${magicHeaderHex(rawBytes)}）` : ""}；已开启只读保护，可切换「Hex」或「文本」提取可读片段。
+                检测到{rawBytes && isPythonPickle(rawBytes) ? " Python Pickle 序列化" : "非 UTF-8 二进制/序列化"}数据{rawBytes ? `（魔数头: ${magicHeaderHex(rawBytes)}）` : ""}；已开启只读保护，可切换「Hex」或「文本」提取可读片段。
               </div>
             ) : null}
             {viewMode === "hex" ? (

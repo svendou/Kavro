@@ -12,6 +12,7 @@ import {
   singleTableFromSelect,
   substituteSqlParams,
   transformSqlCase,
+  tryDecodeMsgPack,
 } from "./dbExtraUtils.ts";
 
 test("computeNumericStats computes sum, avg, min, max and skips non-numeric values", () => {
@@ -94,4 +95,6 @@ test("resultMarkdown, singleTableFromSelect, formatHexBytes and generateMockValu
   assert.match(formatHexBytes(new Uint8Array([0x1f, 0x8b, 0x41])), /1f 8b 41/);
   assert.equal(generateMockValue("email", "varchar(100)", 0), "user1@example.com");
   assert.equal(generateMockValue("price", "decimal(10,2)", 1), "25.00");
+  // MsgPack: {"a": 1} => 0x81, 0xa1, 'a'(0x61), 0x01
+  assert.deepEqual(tryDecodeMsgPack(new Uint8Array([0x81, 0xa1, 0x61, 0x01])), { a: 1 });
 });

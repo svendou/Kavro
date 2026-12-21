@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import type { CompletionContext } from "@codemirror/autocomplete";
 import { Compartment, EditorState } from "@codemirror/state";
@@ -20,6 +20,7 @@ import {
   Square,
   CaseUpper,
   CaseLower,
+  Bot,
 } from "lucide-react";
 import { driver } from "./dbProfiles";
 import { query, scope, type Target } from "./dbClient";
@@ -31,6 +32,8 @@ import {
   saveQuery,
   type SavedQuery,
 } from "./savedQueries";
+
+const AiModal = lazy(() => import("./DbAiModal").then((m) => ({ default: m.DbAiModal })));
 
 type HistoryEntry = { sql: string; time: string };
 const recent = new Map<string, HistoryEntry[]>();
@@ -128,6 +131,7 @@ export function DbSql({
     [elapsedSec, setElapsedSec] = useState(0),
     [paramPrompt, setParamPrompt] = useState<{ sql: string; names: string[]; values: Record<string, string> }>(),
     [historySearch, setHistorySearch] = useState(""),
+    [aiOpen, setAiOpen] = useState(false),
     [snippetMenu, setSnippetMenu] = useState<{ x: number; y: number }>(),
     [colSchema, setColSchema] = useState<Record<string, string[]> | undefined>(() => schemaCache.get(scope(p)));
   const [savedList, setSavedList] = useState<SavedQuery[]>();
@@ -520,6 +524,10 @@ export function DbSql({
           <Save size={14} />
           {savedHint ? "已保存" : "保存"}
         </button>
+        <button className="pill" title="AI 生成 / 优化 / 修复 SQL" onClick={() => setAiOpen(true)}>
+          <Bot size={14} />
+          AI 助手
+        </button>
         <button
           className="pill"
           onClick={(e) => {
@@ -597,6 +605,17 @@ export function DbSql({
         </button>
       </div>
       <div className="db-code" ref={root} />
+      {aiOpen && (
+        <Suspense>
+          <AiModal
+            engine={p.engine}
+            schema={mergedSchema}
+            currentSql={fullText()}
+            onInsert={(sql) => replace(sql)}
+            dismiss={() => setAiOpen(false)}
+          />
+        </Suspense>
+      )}
       {savingPrompt && (
         <Modal title="保存查询" dismiss={() => setSavingPrompt(false)}>
           <form
