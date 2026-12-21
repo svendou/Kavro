@@ -70,10 +70,15 @@ export async function discover(p: Target): Promise<Catalog> {
       ? { path, objects: [], databases: names }
       : { path, objects: names.map((name) => ({ name, kind: "table" })) };
   }
+  const mysqlLike = ["MySQL", "TiDB", "MariaDB"].includes(engine);
   const sql = root
-    ? "SELECT schema_name FROM information_schema.schemata"
-    : "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = " +
-      (engine === "PostgreSQL" ? "current_schema()" : "DATABASE()");
+    ? mysqlLike
+      ? "SELECT CAST(schema_name AS CHAR) AS schema_name FROM information_schema.schemata ORDER BY schema_name"
+      : "SELECT schema_name FROM information_schema.schemata"
+    : mysqlLike
+      ? "SELECT CAST(table_name AS CHAR) AS table_name, CAST(table_type AS CHAR) AS table_type FROM information_schema.tables WHERE table_schema = DATABASE()"
+      : "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = " +
+        (engine === "PostgreSQL" ? "current_schema()" : "DATABASE()");
   const rows: Page["rows"] = [];
   for (;;) {
     const result = await query(p, sql, rows.length, 500, false, undefined, true);

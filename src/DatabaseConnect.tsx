@@ -240,7 +240,7 @@ export function DatabaseConnect({
     <Modal
       title={profile.engine + (profile.id ? " · 编辑连接" : " · 新建连接")}
       dismiss={() => {
-        if (!busy) cancel?.();
+        if (!busy || testing) cancel?.();
       }}
       movable
     >
@@ -530,7 +530,7 @@ export function DatabaseConnect({
           <button className="pill primary" disabled={busy}>
             确定
           </button>
-          <button type="button" className="pill" disabled={busy} onClick={cancel}>
+          <button type="button" className="pill" disabled={busy && !testing} onClick={cancel}>
             取消
           </button>
         </footer>
