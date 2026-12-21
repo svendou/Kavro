@@ -1404,7 +1404,40 @@ dialog.modal[open]:has(.db-picker) {
   height: 8px;
   border-radius: 999px;
   flex: 0 0 8px;
+}
+.db-color-dot {
   background: var(--muted);
+}
+.db-url-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.db-url-icon {
+  flex: none;
+  color: var(--accent);
+}
+.db-url-bar > input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-code);
+  font-size: 12px;
+}
+.db-url-bar > .pill {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
 }
 .db-brand {
   flex: none;

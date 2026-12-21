@@ -1,4 +1,6 @@
-# Kavro v0.7.33
+# Kavro v0.7.34
 
-- 修复 `DbGrid.tsx` 中 `useEffect` 在 `activeFormRow` 声明前引用导致的 TypeScript 编译错误（TS2448 / TS2454），确保 `v0.7.32` 全部功能正常构建发版。
-- 包含 `v0.7.32` 全部更新：单条记录 JSON 高亮视图、移除查询行尾 `+` 号、刷新 ▾ 拆分菜单、底部 SQL 预览条、右侧表对象信息侧栏、智能单元格编辑器、多列排序角标、SQL 结果钉住/EXPLAIN 风险卡片/Ctrl+点击表名直达、Redis 目录批量设置 TTL 及表名悬停摘要。
+- 修复左侧连接树环境颜色圆点（`.db-color-dot`）全部变灰的 CSS 优先级问题，恢复生产(红)/预发(蓝)/测试(黄)/开发(绿)正常显色。
+- 连接弹窗新增 **URL 连接串粘贴解析**：顶部支持直接粘贴 `mysql+aiomysql://`、`mysql+pymysql://`、`postgresql+asyncpg://`、`redis://`、`rediss://`、`mongodb://`、`mongodb+srv://` 等连接串，自动解析并回填主机、端口、用户名、密码、数据库、charset、authSource 及 SSL 开关；协议与当前所选类型不一致时给出提示。
+- 连接弹窗新增「**复制 URL**」按钮（默认脱敏复制，`Shift+点击` 复制含密码完整 URL）。
+- 精简连接弹窗主表单：仅保留高频连接字段与必填数据库/服务名；将非必填的「初始数据库（可选）」、「认证数据库 (authSource)」及「自定义数据库」列表统一移至「网络与高级」Tab。

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Copy, Database, Eye, EyeOff, FolderOpen, Plug, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Copy, Eye, EyeOff, FolderOpen, Link2, Plug } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
@@ -56,6 +56,155 @@ export const remote = (profile: Credentials, sql: string, offset = 0, mode: "que
     offset,
     catalog: mode === "catalog",
   });
+
+const DEFAULT_PORTS: Record<string, number> = {
+  MySQL: 3306,
+  MariaDB: 3306,
+  TiDB: 4000,
+  PostgreSQL: 5432,
+  CockroachDB: 26257,
+  Redis: 6379,
+  MongoDB: 27017,
+  "SQL Server": 1433,
+  Oracle: 1521,
+  ClickHouse: 8123,
+  Elasticsearch: 9200,
+  OpenSearch: 9200,
+};
+
+function schemeToEngine(scheme: string): string | undefined {
+  const base = scheme.toLowerCase().split("+")[0];
+  if (base === "mysql") return "MySQL";
+  if (base === "mariadb") return "MariaDB";
+  if (base === "tidb") return "TiDB";
+  if (base === "postgres" || base === "postgresql") return "PostgreSQL";
+  if (base === "redis" || base === "rediss") return "Redis";
+  if (base === "mongodb") return "MongoDB";
+  if (base === "mssql" || base === "sqlserver") return "SQL Server";
+  if (base === "oracle") return "Oracle";
+  if (base === "clickhouse") return "ClickHouse";
+  if (base === "elasticsearch") return "Elasticsearch";
+  if (base === "opensearch") return "OpenSearch";
+  if (base === "sqlite") return "SQLite";
+  return undefined;
+}
+
+function parseDatabaseUrl(
+  rawInput: string,
+  currentEngine: string,
+): { values: Partial<Credentials>; detectedEngine?: string; warning?: string } {
+  const raw = rawInput.trim();
+  if (!raw) throw Error("请先粘贴数据库连接 URL");
+  const match = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/);
+  if (!match) throw Error("URL 格式无效，示例：mysql+aiomysql://user:pass@host:3306/db?charset=utf8mb4");
+  const scheme = match[1].toLowerCase();
+  const baseScheme = scheme.split("+")[0];
+  const rest = match[2];
+  const detectedEngine = schemeToEngine(scheme);
+
+  if (baseScheme === "sqlite") {
+    const filePath = decodeURIComponent(rest.replace(/^\/+/, "/").split("?")[0]);
+    if (!filePath) throw Error("SQLite URL 中缺少文件路径");
+    return { values: { path: filePath }, detectedEngine: "SQLite" };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL("http://" + rest);
+  } catch {
+    throw Error("无法解析该连接 URL，请检查主机、端口或特殊字符是否已转义");
+  }
+  if (!parsed.hostname) throw Error("连接 URL 中缺少主机名");
+
+  const values: Partial<Credentials> = {
+    host: parsed.hostname.replace(/^\[|\]$/g, ""),
+  };
+  const portNum = parsed.port ? Number(parsed.port) : DEFAULT_PORTS[detectedEngine || currentEngine];
+  if (portNum && Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535) {
+    values.port = portNum;
+  }
+  if (parsed.username) {
+    try {
+      values.user = decodeURIComponent(parsed.username);
+    } catch {
+      values.user = parsed.username;
+    }
+  }
+  if (parsed.password) {
+    try {
+      values.password = decodeURIComponent(parsed.password);
+    } catch {
+      values.password = parsed.password;
+    }
+  }
+  const dbPath = parsed.pathname.replace(/^\/+/, "");
+  if (dbPath) {
+    try {
+      values.database = decodeURIComponent(dbPath.split("/")[0]);
+    } catch {
+      values.database = dbPath.split("/")[0];
+    }
+  }
+
+  const params = parsed.searchParams;
+  const charset = params.get("charset");
+  if (charset) values.charset = charset;
+  const authSource = params.get("authSource") || params.get("authsource");
+  if (authSource) values.authSource = authSource;
+
+  const sslParam = (params.get("ssl") || params.get("tls") || "").toLowerCase();
+  const sslMode = (params.get("sslmode") || params.get("ssl-mode") || "").toLowerCase();
+  if (
+    baseScheme === "rediss" ||
+    scheme === "mongodb+srv" ||
+    scheme.endsWith("+tls") ||
+    scheme.endsWith("+ssl") ||
+    sslParam === "true" ||
+    sslParam === "1" ||
+    ["require", "verify-ca", "verify-full"].includes(sslMode)
+  ) {
+    values.disableTls = false;
+  } else if (sslParam === "false" || sslParam === "0" || sslMode === "disable") {
+    values.disableTls = true;
+  }
+
+  let warning: string | undefined;
+  const curFamily = driver(currentEngine);
+  if (detectedEngine && driver(detectedEngine) !== curFamily) {
+    warning = `已识别为 ${detectedEngine} 协议，当前选择的是 ${currentEngine}；已自动填充连接参数，请核对类型。`;
+  }
+  return { values, detectedEngine, warning };
+}
+
+function buildDatabaseUrl(form: Credentials, includePassword: boolean): string {
+  const eng = driver(form.engine);
+  if (eng === "SQLite") return `sqlite:///${form.path.replace(/^\/+/, "")}`;
+  const scheme =
+    eng === "PostgreSQL"
+      ? "postgresql"
+      : eng === "Redis"
+        ? form.disableTls
+          ? "redis"
+          : "rediss"
+        : eng === "MongoDB"
+          ? "mongodb"
+          : eng === "SQL Server"
+            ? "mssql"
+            : eng.toLowerCase().replace(/\s+/g, "");
+  const auth = form.user
+    ? encodeURIComponent(form.user) +
+      (includePassword && form.password ? ":" + encodeURIComponent(form.password) : form.password ? ":***" : "") +
+      "@"
+    : "";
+  const host = form.host.includes(":") && !form.host.startsWith("[") ? `[${form.host}]` : form.host;
+  const db = form.database ? "/" + encodeURIComponent(form.database) : "";
+  const qs = new URLSearchParams();
+  if (form.charset && ["MySQL", "MariaDB", "TiDB"].includes(eng)) qs.set("charset", form.charset);
+  if (form.authSource && eng === "MongoDB") qs.set("authSource", form.authSource);
+  if (!form.disableTls && eng !== "Redis") qs.set("ssl", "true");
+  const queryStr = qs.toString();
+  return `${scheme}://${auth}${host}:${form.port}${db}${queryStr ? "?" + queryStr : ""}`;
+}
 
 export function DatabaseConnect({
   profile,
@@ -117,12 +266,35 @@ export function DatabaseConnect({
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [urlDraft, setUrlDraft] = useState("");
   const local = form.engine === "SQLite";
   const engine = driver(form.engine);
   const requiredDb = ["Oracle", "PostgreSQL"].includes(engine);
   const [tab, setTab] = useState("连接");
   const tabs = ["连接", "网络与高级"];
   const tunnel = ["MySQL", "TiDB", "MariaDB", "PostgreSQL", "Redis", "SQL Server"].includes(engine);
+  function applyParsedUrl() {
+    try {
+      const { values, warning } = parseDatabaseUrl(urlDraft, form.engine);
+      if ("password" in values) passwordDirty.current = true;
+      setForm((current) => ({ ...current, ...values }));
+      setFailed(false);
+      setMessage(warning || "已从 URL 解析并填充连接参数");
+      if (!warning) setUrlDraft("");
+    } catch (e) {
+      setFailed(true);
+      setMessage(String(e));
+    }
+  }
+  async function copyUrl(includePassword: boolean) {
+    try {
+      const built = buildDatabaseUrl(form, includePassword);
+      await writeText(built);
+      setCopyStatus(includePassword ? "完整 URL（含密码）已复制" : "URL（已脱敏）已复制 · Shift+点击含密码");
+    } catch {
+      setCopyStatus("复制失败，请检查剪贴板权限");
+    }
+  }
   function change(values: Partial<Credentials>) {
     setCopyStatus("");
     setMessage("");
@@ -298,6 +470,42 @@ export function DatabaseConnect({
         <fieldset className="dialog-content form-grid" disabled={busy}>
           {tab === "连接" && (
             <>
+              {!local && (
+                <div className="db-url-bar">
+                  <Link2 size={14} className="db-url-icon" />
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-label="从连接 URL 解析"
+                    placeholder={
+                      engine === "Redis"
+                        ? "粘贴连接串，如 redis://:password@host:6379/0"
+                        : engine === "MongoDB"
+                          ? "粘贴连接串，如 mongodb://user:pass@host:27017/db?authSource=admin"
+                          : engine === "PostgreSQL"
+                            ? "粘贴连接串，如 postgresql+asyncpg://user:pass@host:5432/db"
+                            : "粘贴连接串，如 mysql+aiomysql://user:pass@host:3306/db?charset=utf8mb4"
+                    }
+                    value={urlDraft}
+                    onChange={(e) => setUrlDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        applyParsedUrl();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="pill"
+                    disabled={!urlDraft.trim()}
+                    onClick={applyParsedUrl}
+                  >
+                    解析填充
+                  </button>
+                </div>
+              )}
               <label>
                 连接名
                 <input
@@ -411,13 +619,18 @@ export function DatabaseConnect({
               </label>
             </>
           )}
-          {tab === "连接" && !local && !["Elasticsearch", "OpenSearch"].includes(engine) && (
+          {tab === "连接" && !local && (requiredDb || engine === "Redis") && (
             <>
               {field(
                 engine === "Oracle" ? "服务名" : engine === "Redis" ? "数据库编号" : "初始数据库",
                 "database",
               )}
-              {engine === "MongoDB" && field("认证数据库", "authSource")}
+            </>
+          )}
+          {tab === "网络与高级" && !local && !["Elasticsearch", "OpenSearch"].includes(engine) && (
+            <>
+              {!requiredDb && engine !== "Redis" && field("初始数据库（可选）", "database")}
+              {engine === "MongoDB" && field("认证数据库 (authSource)", "authSource")}
               {(mysql || engine === "MongoDB") && (
                 <>
                   <div className="db-file">
@@ -558,6 +771,18 @@ export function DatabaseConnect({
             <Plug size={14} />
             {testing && busy ? "测试中…" : "测试连接"}
           </button>
+          {!local && (
+            <button
+              type="button"
+              className="pill"
+              disabled={busy || !form.host.trim()}
+              title="点击复制脱敏 URL，Shift+点击复制含密码 URL"
+              onClick={(e) => void copyUrl(e.shiftKey)}
+            >
+              <Copy size={13} />
+              复制 URL
+            </button>
+          )}
           <button className="pill primary" disabled={busy}>
             确定
           </button>
