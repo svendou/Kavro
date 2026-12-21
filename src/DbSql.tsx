@@ -17,9 +17,13 @@ import {
   Sparkles,
   FileSearch,
   TextSelect,
+  Square,
+  CaseUpper,
+  CaseLower,
 } from "lucide-react";
 import { driver } from "./dbProfiles";
 import { query, scope, type Target } from "./dbClient";
+import { extractSqlParams, substituteSqlParams, transformSqlCase } from "./dbExtraUtils";
 import {
   deleteSavedQuery,
   listSavedQueries,
@@ -28,7 +32,9 @@ import {
   type SavedQuery,
 } from "./savedQueries";
 
-const recent = new Map<string, string[]>();
+type HistoryEntry = { sql: string; time: string };
+const recent = new Map<string, HistoryEntry[]>();
+const DRAFT_PREFIX = "kavro-sql-draft-v1:";
 const schemaCache = new Map<string, Record<string, string[]>>();
 
 const SQL_SNIPPETS: { label: string; sql: string }[] = [
@@ -93,6 +99,7 @@ export function DbSql({
   seed,
   execute,
   onSaved,
+  onCancel,
   busy,
   fail,
 }: {
@@ -103,6 +110,7 @@ export function DbSql({
   seed?: string;
   execute: (sql: string) => void;
   onSaved?: (saved: SavedQuery) => void;
+  onCancel?: () => void;
   busy: boolean;
   fail: (e: string) => void;
 }) {
@@ -117,11 +125,24 @@ export function DbSql({
     [savedHint, setSavedHint] = useState(false),
     [hasSelection, setHasSelection] = useState(false),
     [manualTx, setManualTx] = useState(false),
+    [elapsedSec, setElapsedSec] = useState(0),
+    [paramPrompt, setParamPrompt] = useState<{ sql: string; names: string[]; values: Record<string, string> }>(),
+    [historySearch, setHistorySearch] = useState(""),
     [snippetMenu, setSnippetMenu] = useState<{ x: number; y: number }>(),
     [colSchema, setColSchema] = useState<Record<string, string[]> | undefined>(() => schemaCache.get(scope(p)));
   const [savedList, setSavedList] = useState<SavedQuery[]>();
-  const [historyList, setHistoryList] = useState<string[]>();
+  const [historyList, setHistoryList] = useState<HistoryEntry[]>();
   const identity = scope(p);
+
+  useEffect(() => {
+    if (!busy) {
+      setElapsedSec(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = window.setInterval(() => setElapsedSec((Date.now() - start) / 1000), 100);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   function fullText() {
     return view.current?.state.doc.toString() ?? "";
@@ -169,14 +190,38 @@ export function DbSql({
       fail(String(e));
     }
   }
-  function runSql(sql: string) {
+  function commitRunSql(sql: string) {
     if (!busy && sql) {
+      const entry: HistoryEntry = { sql, time: new Date().toLocaleTimeString() };
       recent.set(
         identity,
-        [sql, ...(recent.get(identity) ?? []).filter((item) => item !== sql)].slice(0, 50),
+        [entry, ...(recent.get(identity) ?? []).filter((item) => item.sql !== sql)].slice(0, 80),
       );
       execute(sql);
     }
+  }
+  function runSql(sql: string) {
+    if (busy || !sql) return;
+    const params = extractSqlParams(sql);
+    if (params.length) {
+      setParamPrompt({
+        sql,
+        names: params,
+        values: Object.fromEntries(params.map((n) => [n, ""])),
+      });
+      return;
+    }
+    commitRunSql(sql);
+  }
+  function applyCase(mode: "upper" | "lower") {
+    const v = view.current;
+    if (!v) return;
+    const { from, to } = v.state.selection.main;
+    const hasSel = from < to;
+    const src = hasSel ? v.state.sliceDoc(from, to) : v.state.doc.toString();
+    const next = transformSqlCase(src, mode);
+    v.dispatch({ changes: { from: hasSel ? from : 0, to: hasSel ? to : v.state.doc.length, insert: next } });
+    v.focus();
   }
   function run() {
     runSql(selectedOrFullText());
@@ -261,7 +306,8 @@ export function DbSql({
 
   useEffect(() => {
     let cancelled = false;
-    const initial = view.current?.state.doc.toString() ?? seed ?? "";
+    const draft = !queryId && !seed ? (localStorage.getItem(DRAFT_PREFIX + identity) ?? "") : "";
+    const initial = view.current?.state.doc.toString() ?? seed ?? draft;
     const snapshot = schemaRef.current;
     const initialSig = schemaSig;
     void loadSqlLanguage(dialect, snapshot).then((language) => {
@@ -294,6 +340,13 @@ export function DbSql({
             if (u.selectionSet) {
               const sel = u.state.selection.main;
               setHasSelection(sel.from < sel.to);
+            }
+            if (u.docChanged && !queryId) {
+              try {
+                const content = u.state.doc.toString();
+                if (content.trim()) localStorage.setItem(DRAFT_PREFIX + identity, content);
+                else localStorage.removeItem(DRAFT_PREFIX + identity);
+              } catch {}
             }
           }),
           basicSetup,
@@ -370,14 +423,20 @@ export function DbSql({
     const v = view.current;
     if (!v) return;
     const doc = v.state.doc;
+    const { from, to } = v.state.selection.main;
+    const hasSel = from < to;
+    const targetText = hasSel ? v.state.sliceDoc(from, to) : doc.toString();
     try {
       const { format } = await import("sql-formatter");
-      if (view.current === v && v.state.doc === doc)
-        replace(
-          format(doc.toString(), {
-            language: engine === "PostgreSQL" ? "postgresql" : engine === "SQLite" ? "sqlite" : "mysql",
-          }),
-        );
+      if (view.current === v && v.state.doc === doc) {
+        const formatted = format(targetText, {
+          language: engine === "PostgreSQL" ? "postgresql" : engine === "SQLite" ? "sqlite" : "mysql",
+        });
+        if (hasSel) {
+          v.dispatch({ changes: { from, to, insert: formatted } });
+          v.focus();
+        } else replace(formatted);
+      }
     } catch (e) {
       fail(String(e));
     }
@@ -387,8 +446,13 @@ export function DbSql({
       <div className="db-tools">
         <button className="pill primary" title="Ctrl+Enter" disabled={busy} onClick={run}>
           <Play size={14} />
-          运行
+          {busy ? `运行中 ${elapsedSec.toFixed(1)}s` : "运行"}
         </button>
+        {busy && onCancel && (
+          <button className="pill danger" title="停止等待当前查询" onClick={onCancel}>
+            <Square size={12} /> 停止
+          </button>
+        )}
         <button
           className="pill"
           title="仅运行当前选中的 SQL 文本"
@@ -446,8 +510,14 @@ export function DbSql({
             action: () => insertSnippet(s.sql),
           }))}
         />
-        <IconButton label="格式化 SQL" onClick={formatSql}>
+        <IconButton label="格式化 SQL (支持选中)" onClick={formatSql}>
           <AlignLeft size={15} />
+        </IconButton>
+        <IconButton label="SQL 关键字转大写" onClick={() => applyCase("upper")}>
+          <CaseUpper size={15} />
+        </IconButton>
+        <IconButton label="SQL 关键字转小写" onClick={() => applyCase("lower")}>
+          <CaseLower size={15} />
         </IconButton>
         <IconButton
           label="执行历史"
@@ -528,27 +598,85 @@ export function DbSql({
           </form>
         </Modal>
       )}
+      {paramPrompt && (
+        <Modal title="输入 SQL 参数值" dismiss={() => setParamPrompt(undefined)}>
+          <form
+            className="dialog-content"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const resolved = substituteSqlParams(paramPrompt.sql, paramPrompt.values);
+              setParamPrompt(undefined);
+              commitRunSql(resolved);
+            }}
+          >
+            {paramPrompt.names.map((paramName, idx) => (
+              <label key={paramName} className="field">
+                <span>{paramName}</span>
+                <input
+                  autoFocus={idx === 0}
+                  value={paramPrompt.values[paramName] ?? ""}
+                  onChange={(e) =>
+                    setParamPrompt((old) =>
+                      old ? { ...old, values: { ...old.values, [paramName]: e.target.value } } : old,
+                    )
+                  }
+                  placeholder={`输入 :${paramName} 的值`}
+                />
+              </label>
+            ))}
+            <footer className="dialog-actions">
+              <button type="button" className="pill" onClick={() => setParamPrompt(undefined)}>
+                取消
+              </button>
+              <button type="submit" className="pill primary">
+                执行
+              </button>
+            </footer>
+          </form>
+        </Modal>
+      )}
       {history && historyList && (
         <Modal title="执行历史" dismiss={() => setHistoryList(undefined)}>
           <div className="dialog-content">
-            {historyList.length
-              ? historyList.map((item) => (
-                  <div className="db-saved-row" key={item}>
-                    <button className="db-saved-item" onClick={() => replace(item)}>
-                      <code>{item}</code>
-                    </button>
-                    <IconButton
-                      label="删除记录"
-                      onClick={() => {
-                        const next = historyList.filter((v) => v !== item);
-                        recent.set(identity, next);
-                        setHistoryList(next);
-                      }}
-                    >
-                      <Trash2 size={14} />
-                    </IconButton>
-                  </div>
-                ))
+            <input
+              type="search"
+              className="db-history-search"
+              placeholder="搜索历史 SQL…"
+              value={historySearch}
+              onChange={(e) => setHistorySearch(e.target.value)}
+            />
+            {historyList.filter((item) =>
+              item.sql.toLowerCase().includes(historySearch.trim().toLowerCase()),
+            ).length
+              ? historyList
+                  .filter((item) => item.sql.toLowerCase().includes(historySearch.trim().toLowerCase()))
+                  .map((item) => (
+                    <div className="db-saved-row" key={item.sql + item.time}>
+                      <button className="db-saved-item" onClick={() => replace(item.sql)}>
+                        <small className="muted">{item.time}</small>
+                        <code>{item.sql}</code>
+                      </button>
+                      <IconButton
+                        label="收藏到已保存查询"
+                        onClick={() => {
+                          const saved = saveQuery(identity, { sql: item.sql });
+                          onSaved?.(saved);
+                        }}
+                      >
+                        <Star size={14} />
+                      </IconButton>
+                      <IconButton
+                        label="删除记录"
+                        onClick={() => {
+                          const next = historyList.filter((v) => v !== item);
+                          recent.set(identity, next);
+                          setHistoryList(next);
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </IconButton>
+                    </div>
+                  ))
               : "暂无记录"}
           </div>
         </Modal>

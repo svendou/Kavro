@@ -134,6 +134,7 @@ export function cleanProfiles(value: unknown) {
       proxyUser: text("proxyUser"),
       proxyPassword: "",
       ...(text("colorTag") ? { colorTag: text("colorTag") } : {}),
+      ...(text("group") ? { group: text("group") } : {}),
     };
   });
 }

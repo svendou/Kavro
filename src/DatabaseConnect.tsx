@@ -24,7 +24,7 @@ export const initial = {
   proxyUser: "",
   proxyPassword: "",
 };
-export type Profile = typeof initial & { colorTag?: string };
+export type Profile = typeof initial & { colorTag?: string; group?: string };
 export type Credentials = Profile & {
   password: string;
   session?: string;
@@ -304,6 +304,14 @@ export function DatabaseConnect({
                   data-modal-focus
                   value={form.name}
                   onChange={(e) => change({ name: e.target.value })}
+                />
+              </label>
+              <label>
+                分组
+                <input
+                  value={form.group || ""}
+                  placeholder="可选，如：生产环境 / 测试环境"
+                  onChange={(e) => change({ group: e.target.value })}
                 />
               </label>
               <label>

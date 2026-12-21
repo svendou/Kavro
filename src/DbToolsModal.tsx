@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { Copy, Minus, Plus, RefreshCw, Search, Trash2, Upload } from "lucide-react";
+import { Copy, Download, Minus, Plus, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
 import { discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, type Target } from "./dbClient";
 import { driver } from "./dbProfiles";
 import { statements } from "./sqlBatch";
+import { download } from "./dbDump";
+import { generateDataDictionary, type DictTable } from "./dbExtraUtils";
 
 type ColDraft = {
   id: string;
@@ -579,20 +581,34 @@ export function FindInDbModal({
 }
 
 export function ProcesslistModal({ p, dismiss }: { p: Target; dismiss: () => void }) {
+  const [tab, setTab] = useState<"proc" | "locks" | "status">("proc");
   const [rows, setRows] = useState<(string | null)[][]>([]);
   const [cols, setCols] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const eng = driver(p.engine);
 
-  async function loadList() {
+  async function loadList(nextTab = tab) {
     setBusy(true);
     setError("");
     try {
-      const sql =
-        eng === "PostgreSQL"
-          ? "SELECT pid, usename, datname, state, left(query, 200) AS query FROM pg_stat_activity ORDER BY pid"
-          : "SHOW FULL PROCESSLIST";
+      let sql = "";
+      if (nextTab === "proc") {
+        sql =
+          eng === "PostgreSQL"
+            ? "SELECT pid, usename, datname, state, left(query, 200) AS query FROM pg_stat_activity ORDER BY pid"
+            : "SHOW FULL PROCESSLIST";
+      } else if (nextTab === "locks") {
+        sql =
+          eng === "PostgreSQL"
+            ? "SELECT pid, mode, granted, relation::regclass AS relation FROM pg_locks WHERE NOT granted LIMIT 100"
+            : "SELECT trx_id, trx_state, trx_started, trx_mysql_thread_id, left(trx_query, 180) AS trx_query FROM information_schema.INNODB_TRX ORDER BY trx_started";
+      } else {
+        sql =
+          eng === "PostgreSQL"
+            ? "SELECT name, setting, unit FROM pg_settings WHERE name IN ('max_connections','shared_buffers','work_mem','server_version')"
+            : "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Threads_running','Questions','Slow_queries','Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads')";
+      }
       const res = await query(p, sql, 0, 200, false);
       setCols(res.columns);
       setRows(res.rows);
@@ -604,27 +620,44 @@ export function ProcesslistModal({ p, dismiss }: { p: Target; dismiss: () => voi
   }
 
   useEffect(() => {
-    void loadList();
-  }, []);
+    void loadList(tab);
+  }, [tab]);
 
   async function killProc(id: string) {
     if (!/^\d+$/.test(id)) return;
     try {
       const sql = eng === "PostgreSQL" ? `SELECT pg_terminate_backend(${id})` : `KILL ${id}`;
       await query(p, sql, 0, 1, true);
-      await loadList();
+      await loadList("proc");
     } catch (e) {
       setError("终止失败：" + String(e));
     }
   }
 
   return (
-    <Modal title="会话进程监控 (Processlist)" dismiss={dismiss}>
+    <Modal title="会话与服务器监控" dismiss={dismiss}>
       <div className="dialog-content db-proc-modal">
         <div className="db-proc-bar">
-          <span className="muted">共 {rows.length} 个活动会话</span>
-          <button type="button" className="pill" disabled={busy} onClick={() => void loadList()}>
-            <RefreshCw size={13} /> 刷新
+          <div className="db-proc-tabs">
+            {(
+              [
+                ["proc", "活动会话"],
+                ["locks", "事务与锁"],
+                ["status", "核心状态"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                className={"pill" + (tab === k ? " primary" : "")}
+                onClick={() => setTab(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="pill" disabled={busy} onClick={() => void loadList(tab)}>
+            <RefreshCw size={13} /> 刷新 ({rows.length})
           </button>
         </div>
         {error && <div className="warning-box">{error}</div>}
@@ -635,7 +668,7 @@ export function ProcesslistModal({ p, dismiss }: { p: Target; dismiss: () => voi
                 {cols.map((c) => (
                   <th key={c}>{c}</th>
                 ))}
-                <th>操作</th>
+                {tab === "proc" && <th>操作</th>}
               </tr>
             </thead>
             <tbody>
@@ -646,11 +679,13 @@ export function ProcesslistModal({ p, dismiss }: { p: Target; dismiss: () => voi
                       {v ?? ""}
                     </td>
                   ))}
-                  <td>
-                    <IconButton label="终止会话" onClick={() => r[0] && void killProc(r[0])}>
-                      <Trash2 size={13} />
-                    </IconButton>
-                  </td>
+                  {tab === "proc" && (
+                    <td>
+                      <IconButton label="终止会话" onClick={() => r[0] && void killProc(r[0])}>
+                        <Trash2 size={13} />
+                      </IconButton>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -954,6 +989,506 @@ export function ObjectInfoModal({
       <footer className="dialog-actions">
         <button type="button" className="pill primary" onClick={dismiss}>
           关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function CopyTableModal({
+  p,
+  table,
+  dismiss,
+  done,
+}: {
+  p: Target;
+  table: string;
+  dismiss: () => void;
+  done: (newTable: string) => Promise<void>;
+}) {
+  const [newName, setNewName] = useState(table + "_copy");
+  const [withData, setWithData] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const eng = driver(p.engine);
+
+  async function submit() {
+    const target = newName.trim();
+    if (!target) return setError("请输入新表名");
+    setBusy(true);
+    setError("");
+    try {
+      const src = ident(p, table);
+      const dst = ident(p, target);
+      if (p.engine === "SQLite") {
+        await query(p, `CREATE TABLE ${dst} AS SELECT * FROM ${src}${withData ? "" : " WHERE 1=0"}`, 0, 1, true);
+      } else if (eng === "PostgreSQL") {
+        await query(p, `CREATE TABLE ${dst} (LIKE ${src} INCLUDING ALL)`, 0, 1, true);
+        if (withData) await query(p, `INSERT INTO ${dst} SELECT * FROM ${src}`, 0, 1, true);
+      } else {
+        await query(p, `CREATE TABLE ${dst} LIKE ${src}`, 0, 1, true);
+        if (withData) await query(p, `INSERT INTO ${dst} SELECT * FROM ${src}`, 0, 1, true);
+      }
+      await done(target);
+      dismiss();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`复制表 · ${table}`} dismiss={() => !busy && dismiss()}>
+      <div className="dialog-content">
+        <label className="field">
+          <span>新表名</span>
+          <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} />
+        </label>
+        <label className="checkbox">
+          <input type="checkbox" checked={withData} onChange={(e) => setWithData(e.target.checked)} />
+          <span>同时复制表数据</span>
+        </label>
+        {error && <div className="warning-box">{error}</div>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" disabled={busy} onClick={dismiss}>
+          取消
+        </button>
+        <button type="button" className="pill primary" disabled={busy} onClick={() => void submit()}>
+          {busy ? "复制中…" : "确认复制"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function DataTransferModal({
+  source,
+  table,
+  targets,
+  dismiss,
+  done,
+}: {
+  source: Target;
+  table: string;
+  targets: Target[];
+  dismiss: () => void;
+  done: (dst: Target) => Promise<void>;
+}) {
+  const candidates = targets.filter((t) => scope(t) !== scope(source));
+  const [dstKey, setDstKey] = useState(() => (candidates[0] ? scope(candidates[0]) : ""));
+  const [targetTable, setTargetTable] = useState(table);
+  const [createIfMissing, setCreateIfMissing] = useState(true);
+  const [copyData, setCopyData] = useState(true);
+  const [truncateFirst, setTruncateFirst] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [error, setError] = useState("");
+
+  async function runTransfer() {
+    const dst = candidates.find((t) => scope(t) === dstKey);
+    if (!dst || !targetTable.trim()) return setError("请选择目标数据库和表名");
+    setBusy(true);
+    setError("");
+    setProgress("读取源表结构…");
+    try {
+      if (createIfMissing) {
+        const meta = await structure(source, table, false, true);
+        let ddl = meta.ddl;
+        if (targetTable.trim() !== table) {
+          ddl = ddl.replace(new RegExp(`([\`"\\[]?)${table.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([\`"\\]]?)`), `$1${targetTable.trim()}$2`);
+        }
+        ddl = ddl.replace(/^CREATE TABLE\s+/i, "CREATE TABLE IF NOT EXISTS ");
+        await query(dst, ddl, 0, 1, true);
+      }
+      if (truncateFirst) {
+        setProgress("清空目标表…");
+        await query(
+          dst,
+          (dst.engine === "SQLite" ? "DELETE FROM " : "TRUNCATE TABLE ") + ident(dst, targetTable.trim()),
+          0,
+          1,
+          true,
+        );
+      }
+      if (copyData) {
+        const mysqlDst = driver(dst.engine) !== "PostgreSQL" && dst.engine !== "SQLite";
+        let offset = 0;
+        let total = 0;
+        const pageSize = 200;
+        for (;;) {
+          const batch = await query(source, `SELECT * FROM ${ident(source, table)}`, offset, pageSize, false);
+          if (!batch.rows.length) break;
+          const colList = batch.columns.map((c) => quoteIdent(dst, c)).join(", ");
+          for (let i = 0; i < batch.rows.length; i += 50) {
+            const slice = batch.rows.slice(i, i + 50);
+            const vals = slice
+              .map(
+                (r) =>
+                  "(" +
+                  r
+                    .map((v) => (v == null ? "NULL" : sqlLit(v, mysqlDst)))
+                    .join(", ") +
+                  ")",
+              )
+              .join(", ");
+            await query(dst, `INSERT INTO ${ident(dst, targetTable.trim())} (${colList}) VALUES ${vals}`, 0, 1, true);
+          }
+          total += batch.rows.length;
+          setProgress(`已传输 ${total} 行…`);
+          if (!batch.hasMore) break;
+          offset += batch.rows.length;
+        }
+        setProgress(`传输完成，共 ${total} 行`);
+      } else {
+        setProgress("表结构传输完成");
+      }
+      await done(dst);
+    } catch (e) {
+      setError("传输失败：" + String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`数据传输 · ${table}`} dismiss={() => !busy && dismiss()}>
+      <div className="dialog-content">
+        <p className="muted">源表：{shortTargetLabel(source)} / {table}</p>
+        {candidates.length ? (
+          <>
+            <SelectField
+              label="目标数据库"
+              value={dstKey}
+              change={setDstKey}
+              options={candidates.map((t) => ({ value: scope(t), label: shortTargetLabel(t) }))}
+            />
+            <label className="field">
+              <span>目标表名</span>
+              <input value={targetTable} onChange={(e) => setTargetTable(e.target.value)} />
+            </label>
+            <label className="checkbox">
+              <input type="checkbox" checked={createIfMissing} onChange={(e) => setCreateIfMissing(e.target.checked)} />
+              <span>目标表不存在时自动创建</span>
+            </label>
+            <label className="checkbox">
+              <input type="checkbox" checked={copyData} onChange={(e) => setCopyData(e.target.checked)} />
+              <span>复制表数据</span>
+            </label>
+            <label className="checkbox">
+              <input type="checkbox" checked={truncateFirst} onChange={(e) => setTruncateFirst(e.target.checked)} />
+              <span>写入前清空目标表</span>
+            </label>
+          </>
+        ) : (
+          <div className="warning-box">请先连接至少两个数据库后再使用跨库数据传输</div>
+        )}
+        {progress && <div className="db-ok-box">{progress}</div>}
+        {error && <div className="warning-box">{error}</div>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" disabled={busy} onClick={dismiss}>
+          关闭
+        </button>
+        <button
+          type="button"
+          className="pill primary"
+          disabled={busy || !candidates.length}
+          onClick={() => void runTransfer()}
+        >
+          {busy ? "传输中…" : "开始传输"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function CreateDatabaseModal({
+  p,
+  dismiss,
+  created,
+}: {
+  p: Target;
+  dismiss: () => void;
+  created: () => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [charset, setCharset] = useState("utf8mb4");
+  const [collation, setCollation] = useState("utf8mb4_unicode_ci");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pg = driver(p.engine) === "PostgreSQL";
+
+  async function submit() {
+    if (!name.trim()) return setError("请输入数据库名称");
+    setBusy(true);
+    setError("");
+    try {
+      const sql = pg
+        ? `CREATE DATABASE ${quoteIdent(p, name.trim())}`
+        : `CREATE DATABASE ${quoteIdent(p, name.trim())} CHARACTER SET ${charset || "utf8mb4"} COLLATE ${collation || "utf8mb4_unicode_ci"}`;
+      await query(p, sql, 0, 1, true);
+      await created();
+      dismiss();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="新建数据库" dismiss={() => !busy && dismiss()}>
+      <div className="dialog-content">
+        <label className="field">
+          <span>数据库名</span>
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：app_dev" />
+        </label>
+        {!pg && (
+          <>
+            <label className="field">
+              <span>字符集</span>
+              <input value={charset} onChange={(e) => setCharset(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>排序规则</span>
+              <input value={collation} onChange={(e) => setCollation(e.target.value)} />
+            </label>
+          </>
+        )}
+        {error && <div className="warning-box">{error}</div>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" disabled={busy} onClick={dismiss}>
+          取消
+        </button>
+        <button type="button" className="pill primary" disabled={busy} onClick={() => void submit()}>
+          {busy ? "创建中…" : "创建"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function DataDictionaryModal({
+  p,
+  tables,
+  dismiss,
+}: {
+  p: Target;
+  tables: string[];
+  dismiss: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [format, setFormat] = useState<"md" | "html">("md");
+  const [error, setError] = useState("");
+
+  async function generate() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setProgress(0);
+    const sqlite = p.engine === "SQLite";
+    const pg = driver(p.engine) === "PostgreSQL";
+    const collected: DictTable[] = [];
+    try {
+      for (let i = 0; i < tables.length; i++) {
+        const tbl = tables[i];
+        setProgress(i + 1);
+        try {
+          const meta = await structure(p, tbl, false, false);
+          collected.push({
+            name: tbl,
+            columns: meta.fields.rows.map((r) => ({
+              name: String(r[sqlite ? 1 : 0] ?? ""),
+              type: String(r[sqlite ? 2 : 1] ?? ""),
+              nullable: sqlite ? r[3] !== "1" : pg ? r[2] !== "t" : r[3] === "YES",
+              pk: sqlite ? r[5] === "1" : pg ? meta.keys.includes(String(r[0] ?? "")) : r[4] === "PRI",
+              def: String(r[sqlite ? 4 : pg ? 3 : 5] ?? ""),
+              comment: sqlite ? "" : String(r[pg ? 4 : 8] ?? ""),
+            })),
+          });
+        } catch {
+          // skip
+        }
+      }
+      const dbName = p.database || p.name || "database";
+      const content = generateDataDictionary(dbName, collected, format);
+      download(content, `${dbName}_dictionary.${format}`);
+      dismiss();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`导出数据字典 · ${p.database || p.name}`} dismiss={() => !busy && dismiss()}>
+      <div className="dialog-content">
+        <p className="muted">将扫描当前库全部 {tables.length} 张表结构并生成完整数据字典文档。</p>
+        <SelectField
+          label="导出格式"
+          value={format}
+          change={(v) => setFormat(v as "md" | "html")}
+          options={[
+            { value: "md", label: "Markdown (.md)" },
+            { value: "html", label: "HTML 网页 (.html)" },
+          ]}
+        />
+        {busy && <p className="muted">正在扫描表结构：{progress} / {tables.length}…</p>}
+        {error && <div className="warning-box">{error}</div>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" disabled={busy} onClick={dismiss}>
+          取消
+        </button>
+        <button type="button" className="pill primary" disabled={busy} onClick={() => void generate()}>
+          <Download size={13} /> {busy ? "生成中…" : "生成并下载"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function TableSpaceModal({ p, dismiss }: { p: Target; dismiss: () => void }) {
+  const [rows, setRows] = useState<{ name: string; rows: number; dataKb: number; indexKb: number; totalKb: number }[]>([]);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const eng = driver(p.engine);
+
+  useEffect(() => {
+    let alive = true;
+    async function load() {
+      setBusy(true);
+      setError("");
+      try {
+        if (eng === "PostgreSQL") {
+          const sc = (p.schema || "public").replaceAll("'", "''");
+          const res = await query(
+            p,
+            `SELECT relname, n_live_tup, pg_relation_size(relid)/1024, pg_indexes_size(relid)/1024 FROM pg_stat_user_tables WHERE schemaname='${sc}' ORDER BY pg_total_relation_size(relid) DESC LIMIT 100`,
+            0,
+            100,
+            false,
+          );
+          if (alive) {
+            setRows(
+              res.rows.map((r) => {
+                const d = Number(r[2] ?? 0);
+                const ix = Number(r[3] ?? 0);
+                return { name: r[0] ?? "", rows: Number(r[1] ?? 0), dataKb: d, indexKb: ix, totalKb: d + ix };
+              }),
+            );
+          }
+        } else if (p.database) {
+          const dbEsc = p.database.replaceAll("'", "''");
+          const res = await query(
+            p,
+            `SELECT TABLE_NAME, IFNULL(TABLE_ROWS,0), ROUND(IFNULL(DATA_LENGTH,0)/1024,1), ROUND(IFNULL(INDEX_LENGTH,0)/1024,1) FROM information_schema.TABLES WHERE TABLE_SCHEMA='${dbEsc}' ORDER BY (IFNULL(DATA_LENGTH,0)+IFNULL(INDEX_LENGTH,0)) DESC LIMIT 100`,
+            0,
+            100,
+            false,
+          );
+          if (alive) {
+            setRows(
+              res.rows.map((r) => {
+                const d = Number(r[2] ?? 0);
+                const ix = Number(r[3] ?? 0);
+                return { name: r[0] ?? "", rows: Number(r[1] ?? 0), dataKb: d, indexKb: ix, totalKb: d + ix };
+              }),
+            );
+          }
+        }
+      } catch (e) {
+        if (alive) setError(String(e));
+      } finally {
+        if (alive) setBusy(false);
+      }
+    }
+    void load();
+    return () => {
+      alive = false;
+    };
+  }, [p.id, p.database, p.schema]);
+
+  const maxKb = Math.max(...rows.map((r) => r.totalKb), 1);
+
+  return (
+    <Modal title={`库表空间排行 · ${p.database || p.name}`} dismiss={dismiss}>
+      <div className="dialog-content db-proc-modal">
+        {busy && <p className="muted">正在统计表空间…</p>}
+        {error && <div className="warning-box">{error}</div>}
+        {!busy && (
+          <div className="db-design-grid-wrap">
+            <table className="db-design-grid">
+              <thead>
+                <tr>
+                  <th>表名</th>
+                  <th>估算行数</th>
+                  <th>数据 (KB)</th>
+                  <th>索引 (KB)</th>
+                  <th>占比</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.name}>
+                    <td>{r.name}</td>
+                    <td>{r.rows}</td>
+                    <td>{r.dataKb}</td>
+                    <td>{r.indexKb}</td>
+                    <td style={{ minWidth: 120 }}>
+                      <div className="db-space-bar">
+                        <span style={{ width: `${Math.max(2, (r.totalKb / maxKb) * 100)}%` }} />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill primary" onClick={dismiss}>
+          关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function ShortcutsModal({ dismiss }: { dismiss: () => void }) {
+  const items: [string, string][] = [
+    ["Ctrl + Q", "在当前数据库新建查询"],
+    ["Ctrl + Enter", "运行当前或选中的 SQL"],
+    ["Ctrl + S", "保存查询 / 提交表格行修改"],
+    ["Ctrl + /", "SQL 编辑器批量注释 / 取消注释"],
+    ["Ctrl + F", "在当前表格页内高亮查找"],
+    ["Ctrl + W", "关闭当前数据库标签页"],
+    ["Shift + 点击表头", "多列组合排序 (ORDER BY)"],
+    ["Ctrl / Shift + 点击行", "多选行进行批量复制或删除"],
+    ["双击表头列分隔线", "自动适配该列最佳宽度"],
+    ["F2 / Enter", "进入或提交单元格编辑"],
+  ];
+  return (
+    <Modal title="数据库工作区快捷键" dismiss={dismiss}>
+      <div className="dialog-content">
+        <dl className="db-info-grid">
+          {items.map(([k, desc]) => (
+            <div key={k} className="db-info-row">
+              <dt><code>{k}</code></dt>
+              <dd>{desc}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill primary" onClick={dismiss}>
+          知道了
         </button>
       </footer>
     </Modal>

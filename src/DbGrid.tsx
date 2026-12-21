@@ -1,15 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BarChart3,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clock,
   Columns3,
   Copy,
   FileCode2,
   LayoutList,
   Minus,
   PanelRight,
+  Pin,
   Plus,
   Save,
   Search,
@@ -19,9 +22,12 @@ import {
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { inserts } from "./dbDump";
 import { resultCsv } from "./resultCsv";
+import { computeNumericStats } from "./dbExtraUtils";
 import { ActionMenu, type MenuItem, IconButton, Modal } from "./ui";
 import { request } from "./data";
 import { ident, quoteIdent, targetLabel, wire, type Page, type Target } from "./dbClient";
+
+const ChartView = lazy(() => import("./DbChart").then((m) => ({ default: m.DbChart })));
 
 type Values = Record<string, string | null>;
 type Edit = { kind: "insert" | "update" | "delete"; values: Values; keys: Values };
@@ -42,6 +48,7 @@ export function DbGrid({
   footer,
   sort,
   onQuickFilter,
+  columnTypes,
   page,
   offset,
   p,
@@ -60,6 +67,7 @@ export function DbGrid({
     toggle: (name: string, multi?: boolean) => void;
   };
   onQuickFilter?: (column: string, operator: "equals" | "not_equals" | "is_null", value: string) => void;
+  columnTypes?: Record<string, string>;
   page: Page;
   offset?: number;
   p: Target;
@@ -82,6 +90,9 @@ export function DbGrid({
   const [dialog, setDialog] = useState<{ name: string; text: string; apply: (v: string) => void }>();
   const [formatError, showError] = useState("");
   const [selected, select] = useState<number>();
+  const [selectedRows, setSelectedRows] = useState<Set<number>>(() => new Set());
+  const [frozenCount, setFrozenCount] = useState(0);
+  const [chartView, setChartView] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorDraft, setInspectorDraft] = useState("");
   const [inspectorError, setInspectorError] = useState("");
@@ -114,6 +125,100 @@ export function DbGrid({
 
   const width = (j: number) => widths?.[j] ?? 160;
   const ids = Object.keys(rows).map(Number).concat(extra);
+
+  function autoFitColumn(j: number) {
+    const colName = columns[j] ?? "";
+    let maxLen = colName.length;
+    for (const i of ids.slice(0, 200)) {
+      const v = getCellValue(i, j);
+      if (v != null) {
+        const firstLine = v.split(/[\r\n]/)[0].length;
+        if (firstLine > maxLen) maxLen = firstLine;
+      }
+    }
+    const fitted = Math.max(80, Math.min(560, maxLen * 8 + 36));
+    setWidths((old) => {
+      const next = (old ?? columns.map((_, idx) => width(idx))).slice();
+      next[j] = fitted;
+      return next;
+    });
+  }
+
+  const colStats = useMemo(() => {
+    if (!focusedCell) return null;
+    const colIdx = focusedCell[1];
+    const targetIds = selectedRows.size > 1 ? Array.from(selectedRows) : ids;
+    const vals = targetIds.map((r) => getCellValue(r, colIdx));
+    const s = computeNumericStats(vals);
+    return s.numCount > 0 ? { col: columns[colIdx], ...s } : null;
+  }, [focusedCell?.[1], selectedRows.size, ids.length, edits, rows]);
+
+  function stickyOffset(visIdx: number): number | undefined {
+    if (visIdx >= frozenCount) return undefined;
+    let left = 48;
+    for (let k = 0; k < visIdx; k++) left += width(visibleIndices[k]);
+    return left;
+  }
+
+  function handleRowClick(i: number, e: React.MouseEvent) {
+    if (e.ctrlKey || e.metaKey) {
+      setSelectedRows((old) => {
+        const next = new Set(old);
+        if (next.has(i)) next.delete(i);
+        else next.add(i);
+        return next;
+      });
+    } else if (e.shiftKey && selected !== undefined) {
+      const a = ids.indexOf(selected);
+      const b = ids.indexOf(i);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        setSelectedRows(new Set(ids.slice(lo, hi + 1)));
+      }
+    } else {
+      setSelectedRows(new Set([i]));
+    }
+    select(i);
+  }
+
+  function batchDeleteSelected() {
+    if (!selectedRows.size) return;
+    const next = { ...edits };
+    const dropExtra = new Set<number>();
+    for (const i of selectedRows) {
+      if (edits[i]?.kind === "insert") {
+        dropExtra.add(i);
+        delete next[i];
+      } else if (editable) {
+        next[i] = { ...original(i), kind: "delete" };
+      }
+    }
+    if (dropExtra.size) setExtra((old) => old.filter((n) => !dropExtra.has(n)));
+    setSelectedRows(new Set());
+    select(undefined);
+    update(next);
+  }
+
+  function copySelectedRows(fmt: "csv" | "json" | "sql") {
+    const picked = ids
+      .filter((i) => selectedRows.has(i))
+      .map((i) => columns.map((_, j) => getCellValue(i, j)));
+    if (!picked.length) return;
+    const subPage = { ...page, rows: picked };
+    const text =
+      fmt === "csv"
+        ? resultCsv(subPage)
+        : fmt === "json"
+          ? JSON.stringify(
+              picked.map((r) => Object.fromEntries(columns.map((c, idx) => [c, r[idx]]))),
+              null,
+              2,
+            )
+          : table
+            ? inserts(p, table, subPage)
+            : "";
+    if (text) void writeText(text).catch((e) => fail(String(e)));
+  }
 
   function getCellValue(i: number, j: number): string | null {
     const edit = edits[i];
@@ -264,6 +369,30 @@ export function DbGrid({
     >
       {tools && <div className="db-tools db-row-tools">{tools}</div>}
       {belowTools}
+      {selectedRows.size > 1 && (
+        <div className="db-batch-bar">
+          <span>已多选 {selectedRows.size} 行</span>
+          <button type="button" className="pill" onClick={() => copySelectedRows("csv")}>
+            复制 CSV
+          </button>
+          <button type="button" className="pill" onClick={() => copySelectedRows("json")}>
+            复制 JSON
+          </button>
+          {table && (
+            <>
+              <button type="button" className="pill" onClick={() => copySelectedRows("sql")}>
+                复制 INSERT
+              </button>
+              <button type="button" className="pill danger" disabled={saving} onClick={batchDeleteSelected}>
+                批量删除
+              </button>
+            </>
+          )}
+          <button type="button" className="pill" onClick={() => setSelectedRows(new Set())}>
+            取消多选
+          </button>
+        </div>
+      )}
       {findOpen && (
         <div className="db-find-bar" role="search" aria-label="表内查找">
           <Search size={14} />
@@ -323,7 +452,11 @@ export function DbGrid({
         </div>
       )}
       <div className="db-grid-body">
-        {formView && activeFormRow !== undefined ? (
+        {chartView ? (
+          <Suspense fallback={<p className="db-inspector-empty">正在加载图表…</p>}>
+            <ChartView columns={columns} rows={ids.map((i) => columns.map((_, j) => getCellValue(i, j)))} />
+          </Suspense>
+        ) : formView && activeFormRow !== undefined ? (
           <div className="db-form-view">
             <div className="db-form-nav">
               <span>
@@ -396,16 +529,39 @@ export function DbGrid({
                   <th>#</th>
                   {visibleIndices.map((j, visIdx) => {
                     const name = columns[j];
+                    const colType = columnTypes?.[name];
+                    const stickyLeft = stickyOffset(visIdx);
                     return (
-                      <th key={j} aria-sort={sort?.direction(name)}>
+                      <th
+                        key={j}
+                        aria-sort={sort?.direction(name)}
+                        data-frozen={stickyLeft !== undefined || undefined}
+                        style={stickyLeft !== undefined ? { position: "sticky", left: stickyLeft, zIndex: 3 } : undefined}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            items: [
+                              {
+                                label: frozenCount > visIdx ? "取消冻结列" : `冻结至此列 (前 ${visIdx + 1} 列)`,
+                                action: () => setFrozenCount(frozenCount > visIdx ? 0 : visIdx + 1),
+                              },
+                              { label: "自适应此列宽", action: () => autoFitColumn(j) },
+                            ],
+                          });
+                        }}
+                      >
                         <div className="db-width">
                           {sort ? (
                             <button
                               disabled={sort.disabled}
-                              title={name + "（按住 Shift 点击可多列排序）"}
+                              title={name + (colType ? ` (${colType})` : "") + " · Shift+点击可多列排序"}
                               onClick={(e) => sort.toggle(name, e.shiftKey)}
                             >
                               {name}
+                              {colType && <small className="db-col-type">{colType.replace(/\(.+\)/, "")}</small>}
                               {sort.direction(name) === "ascending"
                                 ? " ▲"
                                 : sort.direction(name) === "descending"
@@ -413,10 +569,15 @@ export function DbGrid({
                                   : ""}
                             </button>
                           ) : (
-                            name
+                            <span title={colType || name}>
+                              {name}
+                              {colType && <small className="db-col-type">{colType.replace(/\(.+\)/, "")}</small>}
+                            </span>
                           )}
                           <span
                             className="db-col-grip"
+                            title="拖动调整列宽，双击自适应"
+                            onDoubleClick={() => autoFitColumn(j)}
                             onPointerDown={(e) => {
                               const grip = e.currentTarget;
                               const start = e.clientX;
@@ -447,9 +608,17 @@ export function DbGrid({
                 {ids.map((i) => {
                   const edit = edits[i];
                   return (
-                    <tr key={i} aria-selected={selected === i} data-edit={edit?.kind} onClick={() => select(i)}>
-                      <td>{edit?.kind === "insert" ? "+" : (offset ?? 0) + i + 1}</td>
+                    <tr
+                      key={i}
+                      aria-selected={selected === i || selectedRows.has(i)}
+                      data-edit={edit?.kind}
+                      onClick={(e) => handleRowClick(i, e)}
+                    >
+                      <td style={frozenCount > 0 ? { position: "sticky", left: 0, zIndex: 2 } : undefined}>
+                        {edit?.kind === "insert" ? "+" : (offset ?? 0) + i + 1}
+                      </td>
                       {visibleIndices.map((j, visIdx) => {
+                        const stickyLeft = stickyOffset(visIdx);
                         const name = columns[j];
                         const dirty = edit && Object.hasOwn(edit.values, name);
                         const value = dirty ? edit.values[name] : (rows[i]?.[j] ?? null);
@@ -605,6 +774,8 @@ export function DbGrid({
                             tabIndex={visIdx === 0 && i === (selected ?? ids[0]) ? 0 : -1}
                             title={value ?? "NULL"}
                             data-dirty={dirty}
+                            data-frozen={stickyLeft !== undefined || undefined}
+                            style={stickyLeft !== undefined ? { position: "sticky", left: stickyLeft, zIndex: 1 } : undefined}
                             data-match={isMatch || undefined}
                             data-match-current={isCurrentMatch || undefined}
                             onContextMenu={context}
@@ -756,17 +927,29 @@ export function DbGrid({
                     压缩
                   </button>
                   {isCellEditable(focusedCell[0], focusedCell[1]) && (
-                    <button
-                      type="button"
-                      className="pill primary"
-                      onClick={() => {
-                        setCellValue(focusedCell[0], focusedCell[1], inspectorDraft);
-                        setInspectorError("");
-                      }}
-                    >
-                      写回单元格
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="pill"
+                        onClick={() => setInspectorDraft(nowTimestamp())}
+                      >
+                        <Clock size={12} /> 当前时间
+                      </button>
+                      <button
+                        type="button"
+                        className="pill primary"
+                        onClick={() => {
+                          setCellValue(focusedCell[0], focusedCell[1], inspectorDraft);
+                          setInspectorError("");
+                        }}
+                      >
+                        写回单元格
+                      </button>
+                    </>
                   )}
+                </div>
+                <div className="db-inspector-meta">
+                  {inspectorDraft.length} 字符 · {new TextEncoder().encode(inspectorDraft).length} 字节
                 </div>
                 {inspectorError && <div className="db-inspector-err">{inspectorError}</div>}
                 <textarea
@@ -828,10 +1011,28 @@ export function DbGrid({
                 <Columns3 size={14} />
               </IconButton>
               <IconButton
+                label={frozenCount > 0 ? "取消冻结列" : "冻结首列"}
+                onClick={() => setFrozenCount((n) => (n > 0 ? 0 : 1))}
+              >
+                <Pin size={14} />
+              </IconButton>
+              <IconButton
                 label={formView ? "切换网格视图" : "切换表单视图"}
-                onClick={() => setFormView((v) => !v)}
+                onClick={() => {
+                  setChartView(false);
+                  setFormView((v) => !v);
+                }}
               >
                 <LayoutList size={14} />
+              </IconButton>
+              <IconButton
+                label={chartView ? "返回表格" : "图表预览"}
+                onClick={() => {
+                  setFormView(false);
+                  setChartView((v) => !v);
+                }}
+              >
+                <BarChart3 size={14} />
               </IconButton>
               <IconButton
                 label="值查看器"
@@ -840,6 +1041,12 @@ export function DbGrid({
                 <PanelRight size={14} />
               </IconButton>
             </div>
+          )}
+          {colStats && (
+            <span className="db-stats-pill" title={`${colStats.col} 数值统计`}>
+              {colStats.col}: 计数 {colStats.numCount} · 和 {Number(colStats.sum.toFixed(2))} · 均{" "}
+              {Number(colStats.avg.toFixed(2))} · [{colStats.min} ~ {colStats.max}]
+            </span>
           )}
           {footer}
         </footer>

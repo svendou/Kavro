@@ -17,6 +17,9 @@ import {
   HardDrive,
   Globe2,
   Layers3,
+  Folder,
+  HelpCircle,
+  Upload,
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import {
@@ -36,8 +39,9 @@ import { query, discover, ident, scope, structure, type Catalog, type Target } f
 import { DbDocument } from "./DbDocument";
 import { cleanProfiles, savedKey, ports, driver, recoverProfiles, type SshSessionOption } from "./dbProfiles";
 import { updateConfig } from "./settings";
-import { dump } from "./dbDump";
+import { dump, download } from "./dbDump";
 import { targetLabel } from "./dbClient";
+import { parseNavicatNcx } from "./dbExtraUtils";
 import {
   deleteSavedQuery,
   listSavedQueries,
@@ -65,6 +69,24 @@ const SchemaDiffModal = lazy(() =>
 );
 const ObjectInfoModal = lazy(() =>
   import("./DbToolsModal").then((m) => ({ default: m.ObjectInfoModal })),
+);
+const CopyTableModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.CopyTableModal })),
+);
+const DataTransferModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.DataTransferModal })),
+);
+const CreateDatabaseModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.CreateDatabaseModal })),
+);
+const DataDictionaryModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.DataDictionaryModal })),
+);
+const TableSpaceModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.TableSpaceModal })),
+);
+const ShortcutsModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.ShortcutsModal })),
 );
 const databaseCategories: Record<string, string[]> = {
   常用: ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
@@ -143,6 +165,7 @@ export function DatabaseWorkspace({
     });
   }
   const [filter, setFilter] = useState("");
+  const [treeKindFilter, setTreeKindFilter] = useState<"all" | "table" | "view" | "query">("all");
   const [error, setError] = useState("");
   const [progress, report] = useState("");
   const [formBusy, setFormBusy] = useState(false);
@@ -163,9 +186,42 @@ export function DatabaseWorkspace({
     | { kind: "processlist"; p: Target }
     | { kind: "schemaDiff"; p: Target }
     | { kind: "objectInfo"; p: Target; table?: string }
+    | { kind: "copyTable"; p: Target; table: string }
+    | { kind: "dataTransfer"; p: Target; table: string }
+    | { kind: "createDatabase"; p: Target }
+    | { kind: "dataDictionary"; p: Target; tables: string[] }
+    | { kind: "tableSpace"; p: Target }
+    | { kind: "shortcuts" }
     | { kind: "renameTable"; p: Target; table: string; draft: string }
   >();
   const [routines, setRoutines] = useState<Record<string, { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[]>>({});
+  const importConnRef = useRef<HTMLInputElement>(null);
+
+  function exportConnections() {
+    download(JSON.stringify(profiles, null, 2), "kavro-db-connections.json");
+  }
+  async function importConnections(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      let imported: Profile[] = [];
+      if (file.name.toLowerCase().endsWith(".ncx") || text.trim().startsWith("<")) {
+        const parsed = parseNavicatNcx(text);
+        imported = parsed.map((c) => ({ ...initial, ...c, id: crypto.randomUUID() }));
+      } else {
+        const json = JSON.parse(text);
+        const arr = Array.isArray(json) ? json : [];
+        imported = cleanProfiles(arr).map((c) => ({ ...c, id: crypto.randomUUID() }));
+      }
+      if (!imported.length) return setError("未在文件中检测到有效连接配置");
+      save([...profiles, ...imported]);
+      setError("");
+    } catch (err) {
+      setError("导入连接失败：" + String(err));
+    }
+  }
   const [, setQueryTick] = useState(0);
   useEffect(() => {
     const bump = () => setQueryTick((n) => n + 1);
@@ -522,6 +578,16 @@ export function DatabaseWorkspace({
       if (p.engine !== "SQLite") {
         actions.push(
           { label: "结构对比 (Schema Diff)", action: () => setToolModal({ kind: "schemaDiff", p }) },
+          {
+            label: "导出数据字典",
+            action: () =>
+              setToolModal({
+                kind: "dataDictionary",
+                p,
+                tables: catalog.objects.filter((o) => o.kind === "table").map((o) => o.name),
+              }),
+          },
+          { label: "库表空间排行", action: () => setToolModal({ kind: "tableSpace", p }) },
           { label: "对象信息", action: () => setToolModal({ kind: "objectInfo", p }) },
           { label: "会话监控", action: () => setToolModal({ kind: "processlist", p }) },
         );
@@ -610,8 +676,26 @@ export function DatabaseWorkspace({
                           ...(db.engine !== "SQLite"
                             ? [
                                 { label: "结构对比 (Schema Diff)", action: () => setToolModal({ kind: "schemaDiff", p: db }) },
+                                {
+                                  label: "导出数据字典",
+                                  action: () =>
+                                    void task(async () => {
+                                      const cat = nodes[scope(db)]?.catalog ?? (await fetchCatalog(db));
+                                      setToolModal({
+                                        kind: "dataDictionary",
+                                        p: db,
+                                        tables: cat.objects.filter((o) => o.kind === "table").map((o) => o.name),
+                                      });
+                                    }),
+                                },
+                                { label: "库表空间排行", action: () => setToolModal({ kind: "tableSpace", p: db }) },
                                 { label: "对象信息", action: () => setToolModal({ kind: "objectInfo", p: db }) },
                                 { label: "会话监控", action: () => setToolModal({ kind: "processlist", p: db }) },
+                                {
+                                  label: "删除数据库",
+                                  action: () =>
+                                    open(db, "query", "删除数据库 · " + name, "DROP DATABASE " + ident({ ...db, schema: undefined }, name)),
+                                },
                               ]
                             : []),
                           ...dumpMenu(db),
@@ -628,6 +712,7 @@ export function DatabaseWorkspace({
           );
         })}
         {["table", "view"].map((kind) => {
+          if (treeKindFilter !== "all" && treeKindFilter !== kind) return null;
           const items = catalog.objects.filter((o) => o.kind === kind && match(o.name));
           if (!items.length) return null;
           return (
@@ -677,6 +762,14 @@ export function DatabaseWorkspace({
                                   action: () => setToolModal({ kind: "importData", p, table: name }),
                                 },
                                 {
+                                  label: "复制表",
+                                  action: () => setToolModal({ kind: "copyTable", p, table: name }),
+                                },
+                                {
+                                  label: "数据传输 (跨库)",
+                                  action: () => setToolModal({ kind: "dataTransfer", p, table: name }),
+                                },
+                                {
                                   label: "重命名表",
                                   action: () =>
                                     setToolModal({ kind: "renameTable", p, table: name, draft: name }),
@@ -723,7 +816,10 @@ export function DatabaseWorkspace({
             </details>
           );
         })}
-        {!previewOnly(p.engine) && !catalog.databases?.length && !catalog.schemas?.length && (() => {
+        {!previewOnly(p.engine) &&
+          (treeKindFilter === "all" || treeKindFilter === "query") &&
+          !catalog.databases?.length &&
+          !catalog.schemas?.length && (() => {
           const scopeKey = scope(p);
           const savedQueries = listSavedQueries(scopeKey).filter((q) => match(q.name));
           return (
@@ -911,6 +1007,22 @@ export function DatabaseWorkspace({
             <header>
               <Database size={16} />
               <strong>数据库</strong>
+              <input
+                ref={importConnRef}
+                type="file"
+                accept=".json,.ncx,.xml"
+                hidden
+                onChange={(e) => void importConnections(e)}
+              />
+              <IconButton label="导入连接 (JSON / Navicat .ncx)" onClick={() => importConnRef.current?.click()}>
+                <Upload size={14} />
+              </IconButton>
+              <IconButton label="导出连接配置" disabled={!profiles.length} onClick={exportConnections}>
+                <Download size={14} />
+              </IconButton>
+              <IconButton label="快捷键速查" onClick={() => setToolModal({ kind: "shortcuts" })}>
+                <HelpCircle size={14} />
+              </IconButton>
               <IconButton label="新建连接" onClick={openPicker}>
                 <Plus size={16} />
               </IconButton>
@@ -925,6 +1037,25 @@ export function DatabaseWorkspace({
                 onChange={(e) => setFilter(e.target.value)}
               />
             </label>
+            <div className="db-filter-pills" role="group" aria-label="对象类型筛选">
+              {(
+                [
+                  ["all", "全部"],
+                  ["table", "表"],
+                  ["view", "视图"],
+                  ["query", "查询"],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={treeKindFilter === k ? "active" : ""}
+                  onClick={() => setTreeKindFilter(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {filter.trim() && (hits.length > 0 || !!searchStatus) && (
               <div className="db-tree db-hits" style={{flex:hits.length?"1":"0 0 auto"}}>
                 {searchStatus && <small role="status">{searchStatus}</small>}
@@ -952,65 +1083,91 @@ export function DatabaseWorkspace({
               </div>
             )}
             <div className="db-tree" hidden={!!filter.trim() && hits.length > 0}>
-              {profiles.map((p) => {
-                const node = nodes[scope({ ...p, database: "" })] ?? nodes[scope(p)];
-                const items = profileMenu(p, !!node);
-                const expanded = !!node && !collapsed.has(p.id);
-                const toggle = () => {
-                  selectKey(p.id);
-                  if (node) expand(p.id, !expanded);
-                  else if (!pending.has(p.id)) void task(() => connect({ ...p, password: "" }, "quick"));
-                };
-                if (node && p.engine === "SQLite") items.push(...dumpMenu(node.p));
-                if (node && !previewOnly(p.engine))
-                  items.unshift({ label: "新建查询", action: () => open(node.p) });
-                return (
-                  <details key={p.id} open={expanded} className="db-instance">
-                    <summary
-                      data-selected={selectedKey === p.id}
-                      aria-expanded={expanded}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        selectKey(p.id);
-                        if (e.detail === 0) toggle();
-                      }}
-                      onDoubleClick={(e) => {
-                        e.preventDefault();
-                        toggle();
-                      }}
-                      onKeyDown={(e) => {
-                        if ((e.key === "ArrowRight" && !expanded) || (e.key === "ArrowLeft" && expanded)) {
-                          e.preventDefault();
-                          toggle();
-                        }
-                      }}
-                      onContextMenu={(e) => context(e, items)}
-                      title={caption(p)}
-                    >
-                      <button
-                        className="db-disclosure"
-                        aria-label={expanded ? "折叠连接" : "展开连接"}
-                        disabled={pending.has(p.id)}
-                        onDoubleClick={(e) => e.stopPropagation()}
+              {(() => {
+                const renderProfile = (p: Profile) => {
+                  const node = nodes[scope({ ...p, database: "" })] ?? nodes[scope(p)];
+                  const items = profileMenu(p, !!node);
+                  const expanded = !!node && !collapsed.has(p.id);
+                  const toggle = () => {
+                    selectKey(p.id);
+                    if (node) expand(p.id, !expanded);
+                    else if (!pending.has(p.id)) void task(() => connect({ ...p, password: "" }, "quick"));
+                  };
+                  if (node && p.engine === "SQLite") items.push(...dumpMenu(node.p));
+                  if (node && !previewOnly(p.engine)) {
+                    items.unshift({ label: "新建查询", action: () => open(node.p) });
+                    if (p.engine !== "SQLite") {
+                      items.push({ label: "新建数据库", action: () => setToolModal({ kind: "createDatabase", p: node.p }) });
+                    }
+                  }
+                  return (
+                    <details key={p.id} open={expanded} className="db-instance">
+                      <summary
+                        data-selected={selectedKey === p.id}
+                        aria-expanded={expanded}
                         onClick={(e) => {
                           e.preventDefault();
-                          e.stopPropagation();
+                          selectKey(p.id);
+                          if (e.detail === 0) toggle();
+                        }}
+                        onDoubleClick={(e) => {
+                          e.preventDefault();
                           toggle();
                         }}
+                        onKeyDown={(e) => {
+                          if ((e.key === "ArrowRight" && !expanded) || (e.key === "ArrowLeft" && expanded)) {
+                            e.preventDefault();
+                            toggle();
+                          }
+                        }}
+                        onContextMenu={(e) => context(e, items)}
+                        title={caption(p)}
                       >
-                        <ChevronRight size={14} />
-                      </button>
-                      <span data-online={!!node}>
-                        <DbIcon engine={p.engine} size={18} />
-                      </span>
-                      <span className="db-instance-name">{caption(p)}</span>
-                      {p.colorTag && <span className="db-color-dot" data-tag={p.colorTag} title={p.colorTag} />}
-                      {pending.has(p.id) && <small role="status">连接中…</small>}
-                    </summary>
-                    {node && branch(node.p, node.catalog)}
-                  </details>
+                        <button
+                          className="db-disclosure"
+                          aria-label={expanded ? "折叠连接" : "展开连接"}
+                          disabled={pending.has(p.id)}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            toggle();
+                          }}
+                        >
+                          <ChevronRight size={14} />
+                        </button>
+                        <span data-online={!!node}>
+                          <DbIcon engine={p.engine} size={18} />
+                        </span>
+                        <span className="db-instance-name">{caption(p)}</span>
+                        {p.colorTag && <span className="db-color-dot" data-tag={p.colorTag} title={p.colorTag} />}
+                        {pending.has(p.id) && <small role="status">连接中…</small>}
+                      </summary>
+                      {node && branch(node.p, node.catalog)}
+                    </details>
+                  );
+                };
+                const ungrouped = profiles.filter((p) => !p.group?.trim());
+                const groupMap = new Map<string, Profile[]>();
+                profiles.forEach((p) => {
+                  const g = p.group?.trim();
+                  if (g) (groupMap.get(g) ?? (groupMap.set(g, []), groupMap.get(g)!)).push(p);
+                });
+                return (
+                  <>
+                    {Array.from(groupMap.entries()).map(([groupName, list]) => (
+                      <details key={"grp:" + groupName} open className="db-group-folder">
+                        <summary>
+                          <Folder size={13} />
+                          <span>{groupName} ({list.length})</span>
+                        </summary>
+                        {list.map(renderProfile)}
+                      </details>
+                    ))}
+                    {ungrouped.map(renderProfile)}
+                  </>
                 );
-              })}
+              })()}
             </div>
           </aside>,
           sidebar,
@@ -1341,6 +1498,50 @@ export function DatabaseWorkspace({
               table={toolModal.table}
               dismiss={() => setToolModal(undefined)}
             />
+          )}
+          {toolModal?.kind === "copyTable" && (
+            <CopyTableModal
+              p={toolModal.p}
+              table={toolModal.table}
+              dismiss={() => setToolModal(undefined)}
+              done={async (newTable) => {
+                await fetchCatalog(toolModal.p);
+                open(toolModal.p, "table", newTable);
+              }}
+            />
+          )}
+          {toolModal?.kind === "dataTransfer" && (
+            <DataTransferModal
+              source={toolModal.p}
+              table={toolModal.table}
+              targets={targets.filter((t) => !previewOnly(t.engine) && (t.database || t.schema || t.engine === "SQLite"))}
+              dismiss={() => setToolModal(undefined)}
+              done={async (dst) => {
+                await fetchCatalog(dst);
+              }}
+            />
+          )}
+          {toolModal?.kind === "createDatabase" && (
+            <CreateDatabaseModal
+              p={toolModal.p}
+              dismiss={() => setToolModal(undefined)}
+              created={async () => {
+                await fetchCatalog(toolModal.p);
+              }}
+            />
+          )}
+          {toolModal?.kind === "dataDictionary" && (
+            <DataDictionaryModal
+              p={toolModal.p}
+              tables={toolModal.tables}
+              dismiss={() => setToolModal(undefined)}
+            />
+          )}
+          {toolModal?.kind === "tableSpace" && (
+            <TableSpaceModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
+          )}
+          {toolModal?.kind === "shortcuts" && (
+            <ShortcutsModal dismiss={() => setToolModal(undefined)} />
           )}
         </Suspense>
         {toolModal?.kind === "renameTable" && (

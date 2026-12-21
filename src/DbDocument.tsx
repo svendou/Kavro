@@ -28,6 +28,9 @@ import { resultCsv } from "./resultCsv";
 import type { SavedQuery } from "./savedQueries";
 const Sql = lazy(() => import("./DbSql").then((m) => ({ default: m.DbSql })));
 const DesignGrid = lazy(() => import("./DbDesignGrid").then((m) => ({ default: m.DbDesignGrid })));
+const IndexDesigner = lazy(() => import("./DbDesignGrid").then((m) => ({ default: m.DbIndexDesigner })));
+const TableOptions = lazy(() => import("./DbDesignGrid").then((m) => ({ default: m.DbTableOptions })));
+const ForeignKeys = lazy(() => import("./DbDesignGrid").then((m) => ({ default: m.DbForeignKeys })));
 type Kind = "query" | "design" | "table" | "view";
 type Result = { page: Page; offset: number; sql: string; write: boolean };
 type ExecLog = {
@@ -473,6 +476,13 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       setExporting("");
     }
   }
+  const columnTypes = schema
+    ? Object.fromEntries(
+        schema.fields.rows
+          .map((r) => [String(r[p.engine === "SQLite" ? 1 : 0] ?? ""), String(r[p.engine === "SQLite" ? 2 : 1] ?? "")])
+          .filter(([k]) => Boolean(k)),
+      )
+    : undefined;
   const shown = page;
   return (
     <>
@@ -537,6 +547,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             seed={tab.seed}
             execute={run}
             onSaved={onQuerySaved}
+            onCancel={() => wait(false)}
             busy={busy}
             fail={fail}
           />
@@ -559,79 +570,48 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           {error}
         </output>
       )}
-      {design && schema && (
-        <>
-          <div className="db-tools">
-            {["字段", "索引", "DDL"].map((label, i) => (
-              <button key={label} className="pill" onClick={() => choose(i)}>
-                {label}
-              </button>
-            ))}
-            <DbDesign
-              schema={schema}
-              p={p}
-              name={name}
-              execute={async (ddl) => {
-                const batch = statements(ddl, driver(p.engine));
-                let done = 0;
-                try {
-                  for (const statement of batch) {
-                    await query(p, statement, 0, 100, true);
-                    done++;
-                  }
-                } catch (e) {
-                  throw Error((done ? "已执行 " + done + " 条，部分变更已生效。" : "") + String(e));
-                }
-                try {
-                  setSchema(await structure(p, name));
-                  await refresh();
-                } catch (e) {
-                  fail("结构已变更，刷新失败 · " + String(e));
-                }
-              }}
-            />
-          </div>
-          {index === 2 ? (
-            <pre className="command-output">{schema.ddl}</pre>
-          ) : index === 0 ? (
-            <Suspense fallback={<p className="db-inspector-empty">正在加载设计器…</p>}>
-              <DesignGrid
-                schema={schema}
-                p={p}
-                name={name}
-                execute={async (ddl) => {
-                  const batch = statements(ddl, driver(p.engine));
-                  let done = 0;
-                  try {
-                    for (const statement of batch) {
-                      await query(p, statement, 0, 100, true);
-                      done++;
-                    }
-                  } catch (e) {
-                    throw Error((done ? "已执行 " + done + " 条，部分变更已生效。" : "") + String(e));
-                  }
-                  try {
-                    setSchema(await structure(p, name));
-                    await refresh();
-                  } catch (e) {
-                    fail("结构已变更，刷新失败 · " + String(e));
-                  }
-                }}
-              />
-            </Suspense>
-          ) : (
-            <DbGrid
-              key={index}
-              page={schema.indexes}
-              p={p}
-              keys={[]}
-              changed={() => {}}
-              reload={() => {}}
-              fail={fail}
-            />
-          )}
-        </>
-      )}
+      {design && schema && (() => {
+        const execDdl = async (ddl: string) => {
+          const batch = statements(ddl, driver(p.engine));
+          let done = 0;
+          try {
+            for (const statement of batch) {
+              await query(p, statement, 0, 100, true);
+              done++;
+            }
+          } catch (e) {
+            throw Error((done ? "已执行 " + done + " 条，部分变更已生效。" : "") + String(e));
+          }
+          try {
+            setSchema(await structure(p, name));
+            await refresh();
+          } catch (e) {
+            fail("结构已变更，刷新失败 · " + String(e));
+          }
+        };
+        return (
+          <>
+            <div className="db-tools">
+              {["字段", "索引", "外键", "选项", "DDL"].map((label, i) => (
+                <button key={label} className={"pill" + (index === i ? " primary" : "")} onClick={() => choose(i)}>
+                  {label}
+                </button>
+              ))}
+              <DbDesign schema={schema} p={p} name={name} execute={execDdl} />
+            </div>
+            {index === 4 ? (
+              <pre className="command-output">{schema.ddl}</pre>
+            ) : (
+              <Suspense fallback={<p className="db-inspector-empty">正在加载设计器…</p>}>
+                {index === 0 && <DesignGrid schema={schema} p={p} name={name} execute={execDdl} />}
+                {index === 1 && <IndexDesigner schema={schema} p={p} name={name} execute={execDdl} />}
+                {index === 2 && <ForeignKeys p={p} name={name} execute={execDdl} />}
+                {index === 3 && <TableOptions p={p} name={name} execute={execDdl} />}
+              </Suspense>
+            )}
+          </>
+        );
+      })()}
       {editor && (results.length > 0 || execLogs.length > 0) && (
         <div className="db-result-tabs" role="tablist" aria-label="查询输出">
           <button
@@ -1004,6 +984,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               </>
             }
             onQuickFilter={kind === "table" && !preview ? applyQuickFilter : undefined}
+            columnTypes={columnTypes}
             sort={
               editor || preview
                 ? undefined
