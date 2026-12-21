@@ -168,18 +168,6 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
     if (!editor && !(kind === "view" && driver(p.engine) === "Redis")) void load([sql]);
   }, []);
   useEffect(() => {
-    if (kind !== "table" || preview || schema) return;
-    let alive = true;
-    void structure(p, name, false, false)
-      .then((metadata) => {
-        if (alive) setSchema(metadata);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [kind, preview, p.id, p.database, p.schema, name, schema]);
-  useEffect(() => {
     if (!design) return;
     let alive = true;
     function reload(e: Event) {
