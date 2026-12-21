@@ -1102,7 +1102,7 @@ export function DatabaseWorkspace({
           return (
             <details key="queries" open={savedQueries.length > 0}>
               <summary
-                className="db-query-folder"
+                className="db-query-folder-row"
                 onContextMenu={(e) =>
                   context(e, [
                     { label: "新建查询", action: () => open(p) },

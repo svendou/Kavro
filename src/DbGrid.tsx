@@ -1327,7 +1327,7 @@ export function DbGrid({
                 <LayoutList size={14} />
               </IconButton>
               <IconButton
-                label={inspectorOpen ? "隐藏值查看器" : "显示值查看器"}
+                label="值查看器"
                 onClick={() => setInspectorOpen((v) => !v)}
               >
                 <PanelRight size={14} />

@@ -947,6 +947,32 @@ dialog.modal[open]:has(.db-picker) {
   justify-content: space-between;
   gap: 6px;
 }
+.db-tree summary.db-query-folder-row {
+  display: list-item;
+  position: relative;
+  padding-right: 28px;
+}
+.db-tree summary.db-query-folder-row .db-folder-add {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: 0;
+  border-radius: 5px;
+  color: var(--muted);
+  opacity: 0.72;
+}
+.db-tree summary.db-query-folder-row .db-folder-add:hover {
+  opacity: 1;
+  color: var(--text);
+  background: var(--surface-hover);
+}
 .db-folder-add {
   margin-left: auto;
   width: 22px;
@@ -1815,6 +1841,94 @@ dialog.modal[open]:has(.db-picker) {
   gap: 2px;
   padding-left: 6px;
   border-left: 1px solid var(--edge);
+}
+.db-workspace .cm-panels {
+  background: var(--surface-toolbar);
+  color: var(--text);
+  border-color: var(--edge);
+}
+.db-workspace .cm-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 7px 32px 7px 10px;
+  font-size: 12px;
+  position: relative;
+}
+.db-workspace .cm-search br {
+  display: none;
+}
+.db-workspace .cm-search input.cm-textfield {
+  flex: 0 1 200px;
+  min-width: 130px;
+  height: 26px;
+  margin: 0;
+  padding: 0 8px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--control-radius);
+  background: var(--recess);
+  color: var(--text);
+  font: inherit;
+  outline: 0;
+}
+.db-workspace .cm-search input.cm-textfield:focus {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.12);
+}
+.db-workspace .cm-search button.cm-button {
+  flex: none;
+  height: 26px;
+  margin: 0;
+  padding: 0 9px;
+  border: 1px solid var(--edge);
+  border-radius: var(--control-radius);
+  background: var(--surface-subtle);
+  background-image: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.db-workspace .cm-search button.cm-button:hover {
+  border-color: var(--accent-border);
+  background: var(--surface-hover);
+}
+.db-workspace .cm-search label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  width: auto;
+  flex: none;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.db-workspace .cm-search label input[type="checkbox"] {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.db-workspace .cm-search button[name="close"] {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--muted);
+}
+.db-workspace .cm-search button[name="close"]:hover {
+  color: var(--text);
+  background: var(--surface-hover);
 }
 .db-fk-add {
   display: flex;
