@@ -1750,6 +1750,30 @@ dialog.modal[open]:has(.db-picker) {
   color: var(--muted);
   cursor: pointer;
 }
+.db-redis-folder > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+.db-redis-folder-icon {
+  color: #eab308;
+  flex: none;
+}
+.db-redis-folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.db-redis-count {
+  color: var(--muted);
+  font-size: 11px;
+  flex: none;
+}
+.db-redis-key-icon {
+  color: var(--accent);
+  flex: none;
+}
 .db-grid-wrap .db-row-tools {
   min-height: 36px;
   height: auto;

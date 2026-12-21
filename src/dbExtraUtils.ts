@@ -230,3 +230,63 @@ export function parseNavicatNcx(xml: string): ImportedProfile[] {
   }
   return results;
 }
+
+export type RedisTreeNode = {
+  segment: string;
+  fullPrefix: string;
+  folders: RedisTreeNode[];
+  keys: { name: string; label: string }[];
+  totalCount: number;
+};
+
+export function buildRedisKeyTree(keys: string[], separator = ":"): RedisTreeNode {
+  type Internal = {
+    segment: string;
+    fullPrefix: string;
+    folderMap: Map<string, Internal>;
+    keys: { name: string; label: string }[];
+  };
+  const root: Internal = { segment: "", fullPrefix: "", folderMap: new Map(), keys: [] };
+
+  for (const full of keys) {
+    const parts = full.split(separator);
+    if (parts.length <= 1) {
+      root.keys.push({ name: full, label: full });
+      continue;
+    }
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i] || "(empty)";
+      let next = cur.folderMap.get(seg);
+      if (!next) {
+        next = {
+          segment: seg,
+          fullPrefix: cur.fullPrefix ? cur.fullPrefix + separator + seg : seg,
+          folderMap: new Map(),
+          keys: [],
+        };
+        cur.folderMap.set(seg, next);
+      }
+      cur = next;
+    }
+    cur.keys.push({ name: full, label: parts[parts.length - 1] || full });
+  }
+
+  function finalize(node: Internal): RedisTreeNode {
+    const folders = Array.from(node.folderMap.values())
+      .map(finalize)
+      .sort((a, b) => a.segment.localeCompare(b.segment));
+    const sortedKeys = node.keys.slice().sort((a, b) => a.label.localeCompare(b.label));
+    const totalCount =
+      sortedKeys.length + folders.reduce((sum, f) => sum + f.totalCount, 0);
+    return {
+      segment: node.segment,
+      fullPrefix: node.fullPrefix,
+      folders,
+      keys: sortedKeys,
+      totalCount,
+    };
+  }
+
+  return finalize(root);
+}

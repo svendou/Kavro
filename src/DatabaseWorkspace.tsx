@@ -20,6 +20,7 @@ import {
   Folder,
   HelpCircle,
   Upload,
+  KeyRound,
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import {
@@ -41,7 +42,7 @@ import { cleanProfiles, savedKey, ports, driver, recoverProfiles, type SshSessio
 import { updateConfig } from "./settings";
 import { dump, download } from "./dbDump";
 import { targetLabel } from "./dbClient";
-import { parseNavicatNcx } from "./dbExtraUtils";
+import { buildRedisKeyTree, parseNavicatNcx, type RedisTreeNode } from "./dbExtraUtils";
 import {
   deleteSavedQuery,
   listSavedQueries,
@@ -715,6 +716,69 @@ export function DatabaseWorkspace({
           if (treeKindFilter !== "all" && treeKindFilter !== kind) return null;
           const items = catalog.objects.filter((o) => o.kind === kind && match(o.name));
           if (!items.length) return null;
+          const isRedisKeys = driver(p.engine) === "Redis" && kind === "table";
+          const renderRedisBranch = (node: RedisTreeNode) => (
+            <>
+              {node.folders.map((folder) => (
+                <details
+                  key={"rk:" + folder.fullPrefix}
+                  className="db-redis-folder"
+                  open={Boolean(filter.trim())}
+                >
+                  <summary
+                    title={folder.fullPrefix}
+                    onContextMenu={(e) =>
+                      context(e, [
+                        {
+                          label: "复制前缀",
+                          action: () => void writeText(folder.fullPrefix + ":*").catch((err) => setError(String(err))),
+                        },
+                        ...actions,
+                      ])
+                    }
+                  >
+                    <Folder size={14} className="db-redis-folder-icon" />
+                    <span className="db-redis-folder-name">{folder.segment}</span>
+                    <small className="db-redis-count">({folder.totalCount})</small>
+                  </summary>
+                  {renderRedisBranch(folder)}
+                </details>
+              ))}
+              {node.keys.map(({ name, label }) => {
+                const show = () => open(p, "table", name);
+                return (
+                  <div
+                    key={name}
+                    data-selected={selectedKey === JSON.stringify([scope(p), kind, name])}
+                    data-active={activeTab && scope(activeTab.p) === scope(p) && activeTab.name === name}
+                  >
+                    <button
+                      title={name}
+                      onClick={() => selectKey(JSON.stringify([scope(p), kind, name]))}
+                      onFocus={() => selectKey(JSON.stringify([scope(p), kind, name]))}
+                      onDoubleClick={show}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") show();
+                      }}
+                      onContextMenu={(e) =>
+                        context(e, [
+                          { label: "打开数据", action: show },
+                          {
+                            label: "复制名称",
+                            action: () => void writeText(name).catch((e) => setError(String(e))),
+                          },
+                          ...actions,
+                        ])
+                      }
+                    >
+                      <KeyRound size={13} className="db-redis-key-icon" />
+                      <span>{label}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </>
+          );
           return (
             <details key={kind} open>
               <summary onContextMenu={(e) => context(e, actions)}>
@@ -727,7 +791,9 @@ export function DatabaseWorkspace({
                       : "表"}{" "}
                 ({items.length})
               </summary>
-              {items.map(({ name }) => {
+              {isRedisKeys
+                ? renderRedisBranch(buildRedisKeyTree(items.map((o) => o.name)))
+                : items.map(({ name }) => {
                 const show = () => open(p, kind === "view" ? "view" : "table", name);
                 return (
                   <div

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildRedisKeyTree,
   computeNumericStats,
   extractSqlParams,
   generateDataDictionary,
@@ -58,4 +59,24 @@ test("parseNavicatNcx extracts connections from Navicat XML", () => {
   assert.equal(list[0].host, "10.0.0.1");
   assert.equal(list[1].engine, "PostgreSQL");
   assert.equal(list[1].port, 5432);
+});
+
+test("buildRedisKeyTree groups colon-delimited keys into nested namespace folders with counts", () => {
+  const tree = buildRedisKeyTree([
+    "spider-swarm:shulex:production:a",
+    "spider-swarm:shulex:production:b",
+    "spider-swarm:shulex:web-session:s1",
+    "pluse-hub:ehunt:1",
+    "plain_key",
+  ]);
+  assert.equal(tree.totalCount, 5);
+  assert.equal(tree.keys.length, 1);
+  assert.equal(tree.keys[0].name, "plain_key");
+  assert.equal(tree.folders.length, 2);
+  const swarm = tree.folders.find((f) => f.segment === "spider-swarm");
+  assert.equal(swarm?.totalCount, 3);
+  assert.equal(swarm?.folders[0].segment, "shulex");
+  assert.equal(swarm?.folders[0].folders.length, 2);
+  assert.equal(swarm?.folders[0].folders[0].segment, "production");
+  assert.equal(swarm?.folders[0].folders[0].totalCount, 2);
 });
