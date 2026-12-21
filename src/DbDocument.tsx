@@ -236,7 +236,13 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
       fail(String(e));
     }
   }
-  const shown = page;
+  const shown =
+    page && filter
+      ? {
+          ...page,
+          rows: page.rows.filter((row) => row.some((v) => v?.toLowerCase().includes(filter.toLowerCase()))),
+        }
+      : page;
   return (
     <>
       {(editor || design || !page || preview) && (
@@ -360,43 +366,6 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
       )}
       {page && (
         <>
-          {kind === "table" && !preview && filterOpen && (
-            <div className="db-filter-bar" role="search" aria-label="表格筛选">
-              <div className="db-filter-panel" role="search" aria-label="筛选条件">
-                <label className="db-filter-check">
-                  <input type="checkbox" checked={Boolean(filterField)} onChange={(e) => setFilterField(e.target.checked ? filterFields[0] ?? "" : "")} />
-                </label>
-                {!filterAdvanced ? (
-                  <>
-                    <select aria-label="筛选字段" value={filterField} onChange={(e) => setFilterField(e.target.value)}>
-                      <option value="">字段名</option>
-                      {filterFields.map((field) => <option key={field} value={field}>{field}</option>)}
-                    </select>
-                    <select aria-label="筛选运算符" value={filterOperator} onChange={(e) => setFilterOperator(e.target.value)}>
-                      <option value="contains">包含</option>
-                      <option value="equals">等于</option>
-                      <option value="not_equals">不等于</option>
-                      <option value="greater">大于</option>
-                      <option value="less">小于</option>
-                      <option value="empty">为空</option>
-                    </select>
-                    <input type="search" aria-label="筛选值" value={filterValue} disabled={filterOperator === "empty"}
-                      placeholder={filterOperator === "empty" ? "无需输入" : "输入值"} onChange={(e) => setFilterValue(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyFilter(); } }} />
-                  </>
-                ) : (
-                  <input className="db-filter-advanced" type="search" aria-label="手写 WHERE" value={whereDraft}
-                    placeholder="输入 WHERE 条件，不含 WHERE 关键字" onChange={(e) => setWhereDraft(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyFilter(); } }} />
-                )}
-                <button type="button" className="pill primary" disabled={busy || changed} onClick={applyFilter}>应用</button>
-                <button type="button" className="pill" disabled={busy || changed || !where} onClick={clearFilter}>清除</button>
-                <button type="button" className="pill db-filter-mode" onClick={() => setFilterAdvanced((advanced) => !advanced)}>
-                  {filterAdvanced ? "可视化筛选" : "手写 WHERE"}
-                </button>
-              </div>
-            </div>
-          )}
           <DbGrid
             tools={
               <>
@@ -458,6 +427,14 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                     }}
                   />
                 )}
+                <input
+                  type="search"
+                  value={filter}
+                  disabled={changed}
+                  aria-label="筛选当前页"
+                  placeholder="筛选当前页"
+                  onChange={(e) => search(e.target.value)}
+                />
                 <button
                   className="pill db-export"
                   onClick={(e) => {
@@ -491,7 +468,72 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                       : []),
                   ]}
                 />
-                              sort={
+                {!preview && !result.write && (
+                  <>
+                    <SelectField
+                      label="每页行数"
+                      disabled={busy || changed}
+                      value={String(size)}
+                      change={(v) => {
+                        limit(+v);
+                        void load([result.sql], 0, +v);
+                      }}
+                      options={["100", "500", "1000"].map((value) => ({ value, label: value }))}
+                    />
+                    <IconButton
+                      label="上一页"
+                      disabled={busy || changed || !result.offset}
+                      onClick={() => void load([result.sql], Math.max(0, result.offset - page.pageSize))}
+                    >
+                      <ChevronLeft size={15} />
+                    </IconButton>
+                    <IconButton
+                      label="下一页"
+                      disabled={busy || changed || !page.hasMore}
+                      onClick={() => void load([result.sql], result.offset + page.rows.length)}
+                    >
+                      <ChevronRight size={15} />
+                    </IconButton>
+                  </>
+                )}
+                            {kind === "table" && !preview && filterOpen && (
+              <div className="db-filter-panel" role="search" aria-label="表格筛选">
+                <label className="db-filter-check">
+                  <input type="checkbox" checked={Boolean(filterField)} onChange={(e) => setFilterField(e.target.checked ? filterFields[0] ?? "" : "")} />
+                </label>
+                {!filterAdvanced ? (
+                  <>
+                    <select aria-label="筛选字段" value={filterField} onChange={(e) => setFilterField(e.target.value)}>
+                      <option value="">字段名</option>
+                      {filterFields.map((field) => <option key={field} value={field}>{field}</option>)}
+                    </select>
+                    <select aria-label="筛选运算符" value={filterOperator} onChange={(e) => setFilterOperator(e.target.value)}>
+                      <option value="contains">包含</option>
+                      <option value="equals">等于</option>
+                      <option value="not_equals">不等于</option>
+                      <option value="greater">大于</option>
+                      <option value="less">小于</option>
+                      <option value="empty">为空</option>
+                    </select>
+                    <input type="search" aria-label="筛选值" value={filterValue} disabled={filterOperator === "empty"}
+                      placeholder={filterOperator === "empty" ? "无需输入" : "输入值"} onChange={(e) => setFilterValue(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyFilter(); } }} />
+                  </>
+                ) : (
+                  <input className="db-filter-advanced" type="search" aria-label="手写 WHERE" value={whereDraft}
+                    placeholder="输入 WHERE 条件，不含 WHERE 关键字" onChange={(e) => setWhereDraft(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyFilter(); } }} />
+                )}
+                <button type="button" className="pill primary" disabled={busy || changed} onClick={applyFilter}>应用</button>
+                <button type="button" className="pill" disabled={busy || changed || !where} onClick={clearFilter}>清除</button>
+                <button type="button" className="pill db-filter-mode" onClick={() => setFilterAdvanced((advanced) => !advanced)}>
+                  {filterAdvanced ? "可视化筛选" : "手写 WHERE"}
+                </button>
+              </div>
+            )}
+              </>
+            }
+            sort={
               editor || preview
                 ? undefined
                 : {
@@ -543,17 +585,6 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                 page.elapsedMs +
                 " ms" +
                 (page.hasMore ? " · 还有更多" : "")}
-            {!preview && !result.write && (
-              <span className="db-page-controls">
-                <SelectField label="每页行数" disabled={busy || changed} value={String(size)}
-                  change={(v) => { limit(+v); void load([result.sql], 0, +v); }}
-                  options={["100", "500", "1000"].map((value) => ({ value, label: value }))} />
-                <IconButton label="上一页" disabled={busy || changed || !result.offset}
-                  onClick={() => void load([result.sql], Math.max(0, result.offset - page.pageSize))}><ChevronLeft size={15} /></IconButton>
-                <IconButton label="下一页" disabled={busy || changed || !page.hasMore}
-                  onClick={() => void load([result.sql], result.offset + page.rows.length)}><ChevronRight size={15} /></IconButton>
-              </span>
-            )}
           </footer>
         </>
       )}
