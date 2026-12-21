@@ -84,10 +84,16 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
     if (filterOperator === "greater") return field + " > '" + value + "'";
     return field + " < '" + value + "'";
   }
+  function applyWhereDraft() {
+    const condition = whereDraft.trim().replace(/^where\s+/i, "");
+    if (!condition) throw Error("请输入 WHERE 条件");
+    setWhere(condition);
+    void load([tableSql(condition)], 0);
+  }
   function applyFilter() {
     try {
-      const condition = filterAdvanced ? whereDraft.trim().replace(/^where\s+/i, "") : filterCondition();
-      if (!condition) throw Error("请输入筛选条件");
+      if (filterAdvanced) return void applyWhereDraft();
+      const condition = filterCondition();
       setWhere(condition);
       void load([tableSql(condition)], 0);
     } catch (e) {
@@ -400,6 +406,26 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                   >
                     <Filter size={14} /> 筛选{where ? " (1)" : ""}
                   </button>
+                )}
+                {kind === "table" && !preview && (
+                  <input
+                    className="db-where-compat"
+                    type="search"
+                    value={whereDraft}
+                    disabled={busy || changed}
+                    aria-label="服务端 WHERE"
+                    placeholder="高级 WHERE"
+                    onChange={(e) => setWhereDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return;
+                      e.preventDefault();
+                      try {
+                        applyWhereDraft();
+                      } catch (e) {
+                        fail(String(e));
+                      }
+                    }}
+                  />
                 )}
                 <input
                   type="search"
