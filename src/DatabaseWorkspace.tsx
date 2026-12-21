@@ -34,7 +34,7 @@ import {
 import { request } from "./data";
 import "./styles/database.css";
 
-import { ActionMenu, IconButton, Modal } from "./ui";
+import { ActionMenu, IconButton, Modal, SelectField } from "./ui";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { query, discover, ident, scope, structure, type Catalog, type Target } from "./dbClient";
 import { DbDocument } from "./DbDocument";
@@ -910,30 +910,28 @@ export function DatabaseWorkspace({
                 </span>
                 {isRedisKeys && (
                   <span className="db-redis-tree-tools" onClick={(e) => e.stopPropagation()}>
-                    <select
-                      className="db-redis-db-select"
-                      aria-label="切换 Redis DB"
-                      value={p.database || "0"}
-                      onChange={(e) => {
-                        const nextDb = e.target.value;
-                        const nextTarget = { ...p, database: nextDb };
-                        void task(async () => {
-                          const cat = await discover(nextTarget);
-                          setNodes((old) => {
-                            const copy = { ...old };
-                            delete copy[scope(p)];
-                            copy[scope(nextTarget)] = { p: nextTarget, catalog: cat };
-                            return copy;
+                    <div className="db-redis-db-picker">
+                      <SelectField
+                        label="切换 Redis DB"
+                        value={p.database || "0"}
+                        change={(nextDb) => {
+                          const nextTarget = { ...p, database: nextDb };
+                          void task(async () => {
+                            const cat = await discover(nextTarget);
+                            setNodes((old) => {
+                              const copy = { ...old };
+                              delete copy[scope(p)];
+                              copy[scope(nextTarget)] = { p: nextTarget, catalog: cat };
+                              return copy;
+                            });
                           });
-                        });
-                      }}
-                    >
-                      {Array.from({ length: 16 }, (_, i) => String(i)).map((dbIdx) => (
-                        <option key={dbIdx} value={dbIdx}>
-                          db{dbIdx}
-                        </option>
-                      ))}
-                    </select>
+                        }}
+                        options={Array.from({ length: 16 }, (_, i) => ({
+                          value: String(i),
+                          label: "db" + i,
+                        }))}
+                      />
+                    </div>
                     <button
                       type="button"
                       className="icon db-folder-add"

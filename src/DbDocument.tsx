@@ -122,6 +122,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
   const [results, setResults] = useState<Result[]>([]),
     [index, choose] = useState(0),
     [showMessages, setShowMessages] = useState(false),
+    [showResultDiff, setShowResultDiff] = useState(false),
     [execLogs, setExecLogs] = useState<ExecLog[]>([]),
     [sorts, setSorts] = useState<SortSpec[]>([]),
     [totalCount, setTotalCount] = useState<number | null>(null),
@@ -697,7 +698,10 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             role="tab"
             aria-selected={showMessages}
             className={"db-result-tab" + (showMessages ? " active" : "")}
-            onClick={() => setShowMessages(true)}
+            onClick={() => {
+              setShowResultDiff(false);
+              setShowMessages(true);
+            }}
           >
             消息 ({execLogs.length})
           </button>
@@ -706,10 +710,11 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               type="button"
               key={i}
               role="tab"
-              aria-selected={!showMessages && index === i}
-              className={"db-result-tab" + (!showMessages && index === i ? " active" : "")}
+              aria-selected={!showMessages && !showResultDiff && index === i}
+              className={"db-result-tab" + (!showMessages && !showResultDiff && index === i ? " active" : "")}
               onClick={() => {
                 setShowMessages(false);
+                setShowResultDiff(false);
                 choose(i);
               }}
             >
@@ -717,8 +722,49 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               {r.write ? ` (${r.page.affected ?? 0})` : ` (${r.page.rows.length})`}
             </button>
           ))}
+          {results.length >= 2 && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={showResultDiff}
+              className={"db-result-tab" + (showResultDiff ? " active" : "")}
+              onClick={() => {
+                setShowMessages(false);
+                setShowResultDiff(true);
+              }}
+            >
+              结果 1 vs 2 对比
+            </button>
+          )}
         </div>
       )}
+      {editor && showResultDiff && results.length >= 2 && (() => {
+        const a = results[0].page;
+        const b = results[1].page;
+        const setA = new Set(a.rows.map((r) => JSON.stringify(r)));
+        const setB = new Set(b.rows.map((r) => JSON.stringify(r)));
+        const onlyA = a.rows.filter((r) => !setB.has(JSON.stringify(r)));
+        const onlyB = b.rows.filter((r) => !setA.has(JSON.stringify(r)));
+        return (
+          <div className="db-exec-log">
+            <div className="db-ok-box">
+              结果 1 共 {a.rows.length} 行，结果 2 共 {b.rows.length} 行 · 仅结果 1 有 {onlyA.length} 行 · 仅结果 2 有 {onlyB.length} 行
+            </div>
+            {onlyA.slice(0, 50).map((r, i) => (
+              <div key={"a" + i} className="db-exec-log-item" data-ok="false">
+                <strong>- 仅结果 1</strong>
+                <code>{r.map((v) => v ?? "NULL").join(" | ")}</code>
+              </div>
+            ))}
+            {onlyB.slice(0, 50).map((r, i) => (
+              <div key={"b" + i} className="db-exec-log-item" data-ok="true">
+                <strong>+ 仅结果 2</strong>
+                <code>{r.map((v) => v ?? "NULL").join(" | ")}</code>
+              </div>
+            ))}
+          </div>
+        );
+      })()}
       {editor && showMessages && (
         <div className="db-exec-log">
           {execLogs.length ? (
@@ -740,7 +786,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           )}
         </div>
       )}
-      {page && !isRedisKeyView && !(editor && showMessages) && (
+      {page && !isRedisKeyView && !(editor && (showMessages || showResultDiff)) && (
         <>
           <DbGrid
             tools={

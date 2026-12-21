@@ -2057,6 +2057,49 @@ dialog.modal[open]:has(.db-picker) {
 .db-redis-editor:focus-visible {
   border-color: var(--accent-border);
 }
+.db-redis-db-picker .select-field {
+  min-width: 62px;
+  max-width: 72px;
+}
+.db-redis-db-picker .select-field > button {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+.db-batch-col-picker .select-field {
+  min-width: 110px;
+  max-width: 160px;
+}
+.db-batch-col-picker .select-field > button {
+  height: 26px;
+  font-size: 12px;
+}
+.db-density-btn {
+  padding: 2px 6px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.db-density-btn:hover {
+  color: var(--text);
+  border-color: var(--accent-border);
+}
+.db-grid-wrap[data-density="compact"] .db-grid table :is(td, th) {
+  padding: 2px 7px;
+  font-size: 12px;
+}
+.db-grid-wrap[data-density="comfortable"] .db-grid table :is(td, th) {
+  padding: 8px 11px;
+}
+.db-mongo-editor {
+  height: 150px;
+  margin: 6px 10px;
+  display: flex;
+  flex-direction: column;
+}
 .db-grid-wrap .db-row-tools {
   min-height: 36px;
   height: auto;

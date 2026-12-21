@@ -310,22 +310,39 @@ export function formatHexBytes(bytes: Uint8Array, limit = 4096): string {
   return lines.join("\n");
 }
 
+export function magicHeaderHex(bytes: Uint8Array): string {
+  return Array.from(bytes.slice(0, 12), (b) => b.toString(16).padStart(2, "0")).join(" ");
+}
+
+export function extractReadableStrings(bytes: Uint8Array, minLen = 4): string {
+  const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  const chunks = decoded.match(/[\u4e00-\u9fff\x20-\x7e]{4,}/g) ?? [];
+  const filtered = chunks.filter((c) => c.trim().length >= minLen);
+  if (!filtered.length) return "未检测到可打印文本片段，请切换 Hex 视图查看原始字节。";
+  return filtered.slice(0, 600).join("\n");
+}
+
 export async function tryDecompressBytes(
   bytes: Uint8Array,
 ): Promise<{ codec: "gzip" | "deflate"; text: string } | null> {
   if (bytes.length < 2 || typeof DecompressionStream === "undefined") return null;
   const attempts: { codec: "gzip" | "deflate" | "deflate-raw"; offset: number }[] = [];
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) attempts.push({ codec: "gzip", offset: 0 });
-  else if (bytes[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(bytes[1])) {
+  if (bytes[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(bytes[1])) {
     attempts.push({ codec: "deflate", offset: 0 }, { codec: "deflate-raw", offset: 2 });
-  } else {
-    for (let i = 1; i < Math.min(16, bytes.length - 2); i++) {
-      if (bytes[i] === 0x1f && bytes[i + 1] === 0x8b && bytes[i + 2] === 0x08) {
-        attempts.push({ codec: "gzip", offset: i });
-        break;
-      }
+  }
+  const scanLimit = Math.min(64, bytes.length - 2);
+  for (let i = 1; i < scanLimit; i++) {
+    if (bytes[i] === 0x1f && bytes[i + 1] === 0x8b && bytes[i + 2] === 0x08) {
+      attempts.push({ codec: "gzip", offset: i });
+      break;
+    }
+    if (bytes[i] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(bytes[i + 1])) {
+      attempts.push({ codec: "deflate", offset: i }, { codec: "deflate-raw", offset: i + 2 });
+      break;
     }
   }
+  attempts.push({ codec: "deflate-raw", offset: 0 });
   for (const { codec, offset } of attempts) {
     try {
       const ds = new DecompressionStream(codec);

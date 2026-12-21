@@ -24,11 +24,12 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { inserts } from "./dbDump";
 import { resultCsv } from "./resultCsv";
 import { computeNumericStats } from "./dbExtraUtils";
-import { ActionMenu, type MenuItem, IconButton, Modal } from "./ui";
+import { ActionMenu, type MenuItem, IconButton, Modal, SelectField } from "./ui";
 import { request } from "./data";
 import { ident, quoteIdent, targetLabel, wire, type Page, type Target } from "./dbClient";
 
 const ChartView = lazy(() => import("./DbChart").then((m) => ({ default: m.DbChart })));
+const JsonEditor = lazy(() => import("./JsonEditor").then((m) => ({ default: m.JsonEditor })));
 
 type Values = Record<string, string | null>;
 type Edit = { kind: "insert" | "update" | "delete"; values: Values; keys: Values };
@@ -120,7 +121,10 @@ export function DbGrid({
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorDraft, setInspectorDraft] = useState("");
   const [inspectorHex, setInspectorHex] = useState(false);
+  const [inspectorJsonMode, setInspectorJsonMode] = useState(false);
   const [inspectorError, setInspectorError] = useState("");
+  const [density, setDensity] = useState<"compact" | "normal" | "comfortable">("normal");
+  const [replaceText, setReplaceText] = useState("");
   const [batchCol, setBatchCol] = useState("");
   const [batchVal, setBatchVal] = useState("");
   const [formView, setFormView] = useState(false);
@@ -409,9 +413,38 @@ export function DbGrid({
     if (!inspectorOpen || !focusedCell) return;
     const [r, c] = focusedCell;
     const val = getCellValue(r, c);
-    setInspectorDraft(val ?? "");
+    const text = val ?? "";
+    setInspectorDraft(text);
     setInspectorError("");
+    try {
+      if (text.trim().startsWith("{") || text.trim().startsWith("[")) {
+        JSON.parse(text);
+        setInspectorJsonMode(true);
+      } else setInspectorJsonMode(false);
+    } catch {
+      setInspectorJsonMode(false);
+    }
   }, [inspectorOpen, focusedCell?.[0], focusedCell?.[1], edits, rows]);
+
+  function replaceAllInPage() {
+    const q = findText;
+    if (!q || !table) return;
+    const next = { ...edits };
+    let changedCount = 0;
+    for (const [r, c] of matches) {
+      if (!isCellEditable(r, c)) continue;
+      const cur = getCellValue(r, c);
+      if (cur == null) continue;
+      const updated = cur.replaceAll(q, replaceText);
+      if (updated === cur) continue;
+      const col = columns[c];
+      const base = next[r] ?? original(r);
+      const values = { ...base.values, [col]: updated };
+      next[r] = { ...base, values };
+      changedCount++;
+    }
+    if (changedCount) update(next);
+  }
 
   const activeFormRow = selected !== undefined && ids.includes(selected) ? selected : ids[0];
   const activeFormPos = activeFormRow !== undefined ? ids.indexOf(activeFormRow) : -1;
@@ -419,6 +452,7 @@ export function DbGrid({
   return (
     <section
       className="db-grid-wrap"
+      data-density={density}
       tabIndex={0}
       onKeyDown={(e) => {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && table) {
@@ -426,7 +460,7 @@ export function DbGrid({
           e.stopPropagation();
           if (!dialog && !preview) void save();
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        if ((e.ctrlKey || e.metaKey) && ["f", "h"].includes(e.key.toLowerCase())) {
           e.preventDefault();
           e.stopPropagation();
           setFindOpen((v) => !v);
@@ -460,16 +494,14 @@ export function DbGrid({
               <button type="button" className="pill" onClick={() => copySelectedRows("sql")}>
                 复制 INSERT
               </button>
-              <select
-                className="db-batch-select"
-                aria-label="批量赋值列"
-                value={batchCol || columns[0] || ""}
-                onChange={(e) => setBatchCol(e.target.value)}
-              >
-                {columns.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
+              <div className="db-batch-col-picker">
+                <SelectField
+                  label="批量赋值列"
+                  value={batchCol || columns[0] || ""}
+                  change={setBatchCol}
+                  options={columns.map((c) => ({ value: c, label: c }))}
+                />
+              </div>
               <input
                 className="db-batch-input"
                 placeholder="批量赋值内容"
@@ -545,6 +577,25 @@ export function DbGrid({
           >
             <ChevronDown size={14} />
           </IconButton>
+          {table && (
+            <>
+              <input
+                type="text"
+                aria-label="替换为"
+                placeholder="替换为…"
+                value={replaceText}
+                onChange={(e) => setReplaceText(e.target.value)}
+              />
+              <button
+                type="button"
+                className="pill"
+                disabled={!matches.length || saving}
+                onClick={replaceAllInPage}
+              >
+                全部替换
+              </button>
+            </>
+          )}
           <IconButton label="关闭查找" onClick={() => setFindOpen(false)}>
             <X size={14} />
           </IconButton>
@@ -1082,6 +1133,14 @@ export function DbGrid({
                 )}
                 {inspectorHex ? (
                   <pre className="db-redis-hex">{toHex(inspectorDraft)}</pre>
+                ) : inspectorJsonMode ? (
+                  <Suspense fallback={<textarea className="db-inspector-text" value={inspectorDraft} readOnly />}>
+                    <JsonEditor
+                      value={inspectorDraft}
+                      readOnly={!isCellEditable(focusedCell[0], focusedCell[1])}
+                      onChange={setInspectorDraft}
+                    />
+                  </Suspense>
                 ) : (
                   <textarea
                     className="db-inspector-text"
@@ -1178,6 +1237,16 @@ export function DbGrid({
               >
                 <PanelRight size={14} />
               </IconButton>
+              <button
+                type="button"
+                className="db-density-btn"
+                title="切换行高密度（紧凑 / 标准 / 舒适）"
+                onClick={() =>
+                  setDensity((d) => (d === "normal" ? "compact" : d === "compact" ? "comfortable" : "normal"))
+                }
+              >
+                {density === "compact" ? "紧凑" : density === "comfortable" ? "舒适" : "标准"}
+              </button>
             </div>
           )}
           {colStats && (

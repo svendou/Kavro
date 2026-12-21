@@ -1,11 +1,17 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { Copy, Eye, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
+import { Copy, Eye, Pencil, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
 import { request } from "./data";
 import { wire, type Target, type Page } from "./dbClient";
 import { driver } from "./dbProfiles";
-import { decodeBase64Bytes, formatHexBytes, tryDecompressBytes } from "./dbExtraUtils";
+import {
+  decodeBase64Bytes,
+  extractReadableStrings,
+  formatHexBytes,
+  magicHeaderHex,
+  tryDecompressBytes,
+} from "./dbExtraUtils";
 
 const JsonEditor = lazy(() => import("./JsonEditor").then((m) => ({ default: m.JsonEditor })));
 
@@ -64,6 +70,9 @@ export function DbObjects({
   const [viewMode, setViewMode] = useState<"text" | "json" | "hex">("text");
   const [newEntryField, setNewEntryField] = useState("");
   const [newEntryVal, setNewEntryVal] = useState("");
+  const [collectionFilter, setCollectionFilter] = useState("");
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
   const [selectedItem, setSelectedItem] = useState<{
     kind: "hash" | "list" | "set" | "zset";
     keyLabel: string;
@@ -298,6 +307,16 @@ export function DbObjects({
           <IconButton label="复制键名" onClick={() => void writeText(name).catch((e) => fail(String(e)))}>
             <Copy size={13} />
           </IconButton>
+          <IconButton
+            label="重命名键"
+            disabled={isBusy}
+            onClick={() => {
+              setRenameDraft(name);
+              setRenameOpen(true);
+            }}
+          >
+            <Pencil size={13} />
+          </IconButton>
           <div className="db-redis-ttl">
             <span>TTL</span>
             <input
@@ -339,12 +358,18 @@ export function DbObjects({
             <div className="db-redis-collection">
               <div className="db-redis-add-row">
                 <input
-                  placeholder="Field"
+                  type="search"
+                  placeholder="搜索 Field / Value…"
+                  value={collectionFilter}
+                  onChange={(e) => setCollectionFilter(e.target.value)}
+                />
+                <input
+                  placeholder="新增 Field"
                   value={newEntryField}
                   onChange={(e) => setNewEntryField(e.target.value)}
                 />
                 <input
-                  placeholder="Value"
+                  placeholder="新增 Value"
                   value={newEntryVal}
                   onChange={(e) => setNewEntryVal(e.target.value)}
                 />
@@ -376,7 +401,12 @@ export function DbObjects({
                     </tr>
                   </thead>
                   <tbody>
-                    {parsedCollection.pairs.map(([f, v], idx) => (
+                    {parsedCollection.pairs
+                      .filter(([f, v]) => {
+                        const q = collectionFilter.trim().toLowerCase();
+                        return !q || f.toLowerCase().includes(q) || v.toLowerCase().includes(q);
+                      })
+                      .map(([f, v], idx) => (
                       <tr
                         key={f + idx}
                         data-selected={selectedItem?.keyLabel === f || undefined}
@@ -604,7 +634,7 @@ export function DbObjects({
               </div>
             ) : hasBinaryChars ? (
               <div className="db-redis-binary-hint">
-                检测到该 Key 为非 UTF-8 二进制/序列化数据（支持自动解压 Gzip / Zlib），当前只读保护已开启，建议使用 Hex 视图查看。
+                检测到非 UTF-8 二进制/序列化数据{rawBytes ? `（魔数头: ${magicHeaderHex(rawBytes)}）` : ""}；已开启只读保护，可切换「Hex」或「文本」提取可读片段。
               </div>
             ) : null}
             {viewMode === "hex" ? (
@@ -612,9 +642,9 @@ export function DbObjects({
                 {rawBytes ? formatHexBytes(rawBytes) : toHexDump(keyDraft)}
               </pre>
             ) : hasBinaryChars && !decompressedCodec ? (
-              <div className="db-inspector-empty">
-                当前内容为非 UTF-8 二进制数据，无法以文本或 JSON 正确渲染，请切换至「Hex (十六进制)」视图查看原始字节。
-              </div>
+              <pre className="db-redis-hex">
+                {rawBytes ? extractReadableStrings(rawBytes) : "请切换 Hex 视图查看原始字节"}
+              </pre>
             ) : viewMode === "json" ? (
               <Suspense fallback={<pre className="db-redis-hex">{formattedJson}</pre>}>
                 <JsonEditor
@@ -638,6 +668,33 @@ export function DbObjects({
               />
             )}
           </div>
+        )}
+        {renameOpen && (
+          <Modal title="重命名 Redis 键" dismiss={() => setRenameOpen(false)}>
+            <form
+              className="dialog-content"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const nextName = renameDraft.trim();
+                if (!nextName || nextName === name) return setRenameOpen(false);
+                setRenameOpen(false);
+                await runDirect("command", `RENAME ${quoteRedisArg(name)} ${quoteRedisArg(nextName)}`, false);
+              }}
+            >
+              <label className="field">
+                <span>新键名</span>
+                <input autoFocus value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} />
+              </label>
+              <footer className="dialog-actions">
+                <button type="button" className="pill" onClick={() => setRenameOpen(false)}>
+                  取消
+                </button>
+                <button type="submit" className="pill primary">
+                  确定
+                </button>
+              </footer>
+            </form>
+          </Modal>
         )}
       </div>
     );
@@ -741,13 +798,11 @@ export function DbObjects({
         </button>
       </div>
       {!redis && (
-        <textarea
-          aria-label="JSON"
-          rows={6}
-          className="mono"
-          value={value}
-          onChange={(e) => edit(e.target.value)}
-        />
+        <div className="db-mongo-editor">
+          <Suspense fallback={<textarea aria-label="JSON" rows={6} className="mono" value={value} onChange={(e) => edit(e.target.value)} />}>
+            <JsonEditor value={value} onChange={edit} />
+          </Suspense>
+        </div>
       )}
       {pending && (
         <Modal

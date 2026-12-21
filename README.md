@@ -125,3 +125,12 @@ npm run tauri dev
 - **问题反馈。** 提供 Kavro 版本、系统版本和具体复现步骤。可以附上处理过的截图或日志片段。 [GitHub Issues](https://github.com/svendou/Kavro/issues)
 - **改动贡献。** 在 Pull Request 中说明要解决的问题、涉及的平台和验证结果。 [Pull Requests](https://github.com/svendou/Kavro/pulls)
 - **每版改动。** 查看当前开发版本的更新说明或已发布的版本记录。 [更新说明](RELEASE_NOTES.md) · [历史版本](https://github.com/svendou/Kavro/releases)
+
+<!-- KAVRO_DB_FEATURES_START -->
+### 数据库与 Redis 工作台（v0.7.25）
+
+- **仿 Navicat 数据浏览与编辑**：多条件可视化 `WHERE` 筛选、页码与末页跳转、多选行批量填充/删除、`Ctrl+F`/`Ctrl+H` 表内查找替换、列冻结、双击自适应列宽、行高密度切换、值查看器 JSON 语法高亮/图片/Hex 预览、纯 SVG 图表预览与外键跳转。
+- **SQL 编辑器与查询管理**：左侧 `查询 (N)` 持久化分组、表/字段/表别名自动补全、运行选中/运行光标当前语句、`EXPLAIN` 慢查询高亮、手动事务控制、参数化执行、消息/结果多标签与结果集 Diff 对比。
+- **表设计与运维工具**：行内可视化字段/索引/外键/表选项设计器、可视化新建表、ER 关系图（可导出 SVG）、结构对比（Schema Diff）、表数据对比（Data Diff）、跨库数据传输、数据字典（Markdown/HTML）、Mock 测试数据、全库查找、会话与锁监控、连接分组与 Navicat `.ncx` 导入。
+- **Redis & MongoDB 专属体验**：Redis 冒号多级命名空间树、`db0`–`db15` 切换、Hash/List/Set/ZSet 键内搜索与右侧 JSON 高亮抽屉编辑、Gzip/Zlib 自动解压与二进制可读文本/Hex 查看、`INFO` 与 BigKeys 扫描；MongoDB JSON 语法高亮查询与编辑。
+<!-- KAVRO_DB_FEATURES_END -->
