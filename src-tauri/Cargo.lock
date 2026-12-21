@@ -2997,7 +2997,7 @@ dependencies = [
 
 [[package]]
 name = "kavro"
-version = "0.7.32"
+version = "0.7.33"
 dependencies = [
  "arboard",
  "chrono",

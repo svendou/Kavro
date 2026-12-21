@@ -233,20 +233,6 @@ export function DbGrid({
     });
   }
 
-  useEffect(() => {
-    setJsonDraft(null);
-    setJsonErr("");
-  }, [activeFormRow, rows, formView]);
-
-  const colStats = useMemo(() => {
-    if (!focusedCell) return null;
-    const colIdx = focusedCell[1];
-    const targetIds = selectedRows.size > 1 ? Array.from(selectedRows) : ids;
-    const vals = targetIds.map((r) => getCellValue(r, colIdx));
-    const s = computeNumericStats(vals);
-    return s.numCount > 0 ? { col: columns[colIdx], ...s } : null;
-  }, [focusedCell?.[1], selectedRows.size, ids.length, edits, rows]);
-
   function stickyOffset(visIdx: number): number | undefined {
     if (visIdx >= frozenCount) return undefined;
     let left = 48;
@@ -511,6 +497,20 @@ export function DbGrid({
 
   const activeFormRow = selected !== undefined && ids.includes(selected) ? selected : ids[0];
   const activeFormPos = activeFormRow !== undefined ? ids.indexOf(activeFormRow) : -1;
+
+  useEffect(() => {
+    setJsonDraft(null);
+    setJsonErr("");
+  }, [activeFormRow, rows, formView]);
+
+  const colStats = useMemo(() => {
+    if (!focusedCell) return null;
+    const colIdx = focusedCell[1];
+    const targetIds = selectedRows.size > 1 ? Array.from(selectedRows) : ids;
+    const vals = targetIds.map((r) => getCellValue(r, colIdx));
+    const s = computeNumericStats(vals);
+    return s.numCount > 0 ? { col: columns[colIdx], ...s } : null;
+  }, [focusedCell?.[1], selectedRows.size, ids.length, edits, rows]);
 
   return (
     <section
