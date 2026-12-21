@@ -78,7 +78,7 @@ export async function discover(p: Target): Promise<Catalog> {
     : mysqlLike
       ? "SELECT CAST(table_name AS CHAR) AS table_name, CAST(table_type AS CHAR) AS table_type FROM information_schema.tables WHERE table_schema = DATABASE()"
       : "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = " +
-        (engine === "PostgreSQL" ? "current_schema()" : "DATABASE()");
+        (engine === "PostgreSQL" ? (p.schema ? "'" + p.schema.replaceAll("'", "''") + "'" : "current_schema()") : "DATABASE()");
   const rows: Page["rows"] = [];
   for (;;) {
     const result = await query(p, sql, rows.length, 500, false, undefined, true);
@@ -113,7 +113,7 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
     local
       ? "PRAGMA index_list(" + table + ")"
       : pg
-        ? "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname=current_schema() AND tablename=" + text
+        ? "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname=" + (p.schema ? "'" + p.schema.replaceAll("'", "''") + "'" : "current_schema()") + " AND tablename=" + text
         : "SHOW INDEX FROM " + table,
     0,
     1000,

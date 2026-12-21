@@ -121,7 +121,7 @@ export function DbDesign({
             nulls +
             (def === (previous ?? "") ? preserved : defaults) +
             (suffix ? " " + suffix : "") +
-            (comment ? " COMMENT " + literal(comment) : "");
+            " COMMENT " + (comment ? literal(comment) : "''");
         } else {
           const changes: string[] = [];
           if (sqlType !== type) changes.push(alter + "TYPE " + sqlType);
