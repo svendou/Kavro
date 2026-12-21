@@ -2,9 +2,12 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
   RefreshCw,
   TableProperties,
   Filter,
+  Plus,
+  Minus,
 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
@@ -21,19 +24,71 @@ import { DbObjects } from "./DbObjects";
 import { driver } from "./dbProfiles";
 import { atomic, statements, sqlAction } from "./sqlBatch";
 import { resultCsv } from "./resultCsv";
+import type { SavedQuery } from "./savedQueries";
 const Sql = lazy(() => import("./DbSql").then((m) => ({ default: m.DbSql })));
 type Kind = "query" | "design" | "table" | "view";
 type Result = { page: Page; offset: number; sql: string; write: boolean };
+type FilterOp =
+  | "contains"
+  | "not_contains"
+  | "equals"
+  | "not_equals"
+  | "greater"
+  | "greater_eq"
+  | "less"
+  | "less_eq"
+  | "starts_with"
+  | "ends_with"
+  | "empty"
+  | "not_empty"
+  | "is_null"
+  | "not_null";
+type FilterRule = {
+  id: string;
+  enabled: boolean;
+  logic: "AND" | "OR";
+  field: string;
+  operator: FilterOp;
+  value: string;
+};
+const NO_VALUE_OPS = new Set<FilterOp>(["empty", "not_empty", "is_null", "not_null"]);
+const FILTER_OP_OPTIONS: { value: FilterOp; label: string }[] = [
+  { value: "contains", label: "包含" },
+  { value: "not_contains", label: "不包含" },
+  { value: "equals", label: "等于" },
+  { value: "not_equals", label: "不等于" },
+  { value: "greater", label: "大于" },
+  { value: "greater_eq", label: "大于等于" },
+  { value: "less", label: "小于" },
+  { value: "less_eq", label: "小于等于" },
+  { value: "starts_with", label: "开头是" },
+  { value: "ends_with", label: "结尾是" },
+  { value: "empty", label: "为空" },
+  { value: "not_empty", label: "非空" },
+  { value: "is_null", label: "IS NULL" },
+  { value: "not_null", label: "IS NOT NULL" },
+];
+function makeRule(field = ""): FilterRule {
+  return {
+    id: crypto.randomUUID(),
+    enabled: true,
+    logic: "AND",
+    field,
+    operator: "contains",
+    value: "",
+  };
+}
 type Props = {
-  tab: { p: Target; kind: Kind; name: string; seed?: string };
+  tab: { p: Target; kind: Kind; name: string; seed?: string; queryId?: string };
   targets: Target[];
   tables?: string[];
   open: (p: Target, kind: Kind, name: string, seed?: string) => void;
   refresh: () => Promise<unknown>;
   dirty: (changed: boolean) => void;
   retarget: (p: Target) => void;
+  onQuerySaved?: (saved: SavedQuery) => void;
 };
-export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarget }: Props) {
+export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarget, onQuerySaved }: Props) {
   const { p, kind, name } = tab;
   const preview = previewOnly(p.engine),
     editor = kind === "query",
@@ -47,16 +102,20 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     [index, choose] = useState(0);
   const [error, fail] = useState(""),
     [where, setWhere] = useState(""),
+    [whereCount, setWhereCount] = useState(0),
     [whereDraft, setWhereDraft] = useState(""),
     [filterOpen, setFilterOpen] = useState(false),
     [filterAdvanced, setFilterAdvanced] = useState(false),
-    [filterField, setFilterField] = useState(""),
-    [filterOperator, setFilterOperator] = useState("contains"),
-    [filterValue, setFilterValue] = useState(""),
-    [size, limit] = useState(100);
+    [filterRules, setFilterRules] = useState<FilterRule[]>([]),
+    [size, limit] = useState(100),
+    [pageInput, setPageInput] = useState("1");
   const [changed, mark] = useState(false);
   const result = results[index],
     page = result?.page;
+  const currentPage = result && page ? Math.floor(result.offset / Math.max(1, page.pageSize)) + 1 : 1;
+  useEffect(() => {
+    setPageInput(String(currentPage));
+  }, [currentPage]);
   const quoted = ident(p, name);
   const sql = "SELECT * FROM " + quoted;
   function tableSql(condition = where) {
@@ -68,29 +127,54 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
   const baseTableSql = tableSql();
   const engines = targets.filter((v) => !previewOnly(v.engine));
   const filterFields = page?.columns ?? schema?.fields.columns ?? [];
-  function filterCondition() {
-    if (!filterField) throw Error("请选择筛选字段");
-    const field = quoteIdent(p, filterField);
-    const value = filterValue.replaceAll("'", "''");
-    if (filterOperator === "empty") return "(" + field + " IS NULL OR " + field + " = '')";
-    if (!value) throw Error("请输入筛选值");
-    if (filterOperator === "contains") return field + " LIKE '%" + value + "%'";
-    if (filterOperator === "equals") return field + " = '" + value + "'";
-    if (filterOperator === "not_equals") return field + " <> '" + value + "'";
-    if (filterOperator === "greater") return field + " > '" + value + "'";
-    return field + " < '" + value + "'";
+  function ruleClause(rule: FilterRule) {
+    if (!rule.field) throw Error("请选择筛选字段");
+    const field = quoteIdent(p, rule.field);
+    if (rule.operator === "empty") return "(" + field + " IS NULL OR " + field + " = '')";
+    if (rule.operator === "not_empty") return "(" + field + " IS NOT NULL AND " + field + " <> '')";
+    if (rule.operator === "is_null") return field + " IS NULL";
+    if (rule.operator === "not_null") return field + " IS NOT NULL";
+    const value = rule.value.replaceAll("'", "''");
+    if (!rule.value) throw Error("请输入筛选值");
+    if (rule.operator === "contains") return field + " LIKE '%" + value + "%'";
+    if (rule.operator === "not_contains") return field + " NOT LIKE '%" + value + "%'";
+    if (rule.operator === "starts_with") return field + " LIKE '" + value + "%'";
+    if (rule.operator === "ends_with") return field + " LIKE '%" + value + "'";
+    if (rule.operator === "equals") return field + " = '" + value + "'";
+    if (rule.operator === "not_equals") return field + " <> '" + value + "'";
+    if (rule.operator === "greater") return field + " > '" + value + "'";
+    if (rule.operator === "greater_eq") return field + " >= '" + value + "'";
+    if (rule.operator === "less") return field + " < '" + value + "'";
+    return field + " <= '" + value + "'";
+  }
+  function buildVisualWhere() {
+    const active = filterRules.filter((r) => r.enabled);
+    if (!active.length) return { condition: "", count: 0 };
+    const parts: string[] = [];
+    active.forEach((rule, idx) => {
+      const clause = ruleClause(rule);
+      parts.push(idx === 0 ? clause : rule.logic + " " + clause);
+    });
+    return { condition: parts.join(" "), count: active.length };
   }
   function applyWhereDraft() {
     const condition = whereDraft.trim().replace(/^where\s+/i, "");
-    if (!condition) throw Error("请输入 WHERE 条件");
+    if (!condition) {
+      setWhere("");
+      setWhereCount(0);
+      void load([sql], 0);
+      return;
+    }
     setWhere(condition);
+    setWhereCount(1);
     void load([tableSql(condition)], 0);
   }
   function applyFilter() {
     try {
       if (filterAdvanced) return void applyWhereDraft();
-      const condition = filterCondition();
+      const { condition, count } = buildVisualWhere();
       setWhere(condition);
+      setWhereCount(count);
       void load([tableSql(condition)], 0);
     } catch (e) {
       fail(String(e));
@@ -98,9 +182,29 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
   }
   function clearFilter() {
     setWhere("");
+    setWhereCount(0);
     setWhereDraft("");
-    setFilterValue("");
+    setFilterRules(filterFields.length ? [makeRule(filterFields[0])] : []);
     void load([sql], 0);
+  }
+  function updateRule(id: string, patch: Partial<FilterRule>) {
+    setFilterRules((old) => old.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  }
+  function removeRule(id: string) {
+    setFilterRules((old) => old.filter((r) => r.id !== id));
+  }
+  function addRule() {
+    setFilterRules((old) => [...old, makeRule(filterFields[0] ?? "")]);
+  }
+  function jumpToPage() {
+    if (!result || !page || busy || changed) return;
+    const parsed = Number.parseInt(pageInput.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setPageInput(String(currentPage));
+      return;
+    }
+    if (parsed === currentPage) return;
+    void load([result.sql], (parsed - 1) * page.pageSize);
   }
   async function load(items: string[], offset = 0, count = size, writing = false) {
     if (busy) return;
@@ -287,7 +391,17 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       )}
       {editor && (
         <Suspense>
-          <Sql p={p} tables={tables} seed={tab.seed} execute={run} busy={busy} fail={fail} />
+          <Sql
+            p={p}
+            tables={tables}
+            queryId={tab.queryId}
+            queryName={tab.name}
+            seed={tab.seed}
+            execute={run}
+            onSaved={onQuerySaved}
+            busy={busy}
+            fail={fail}
+          />
         </Suspense>
       )}
       {["Redis", "MongoDB"].includes(driver(p.engine)) && (
@@ -394,12 +508,14 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                     aria-expanded={filterOpen}
                     onClick={() =>
                       setFilterOpen((open) => {
-                        if (!open && !filterField && filterFields.length) setFilterField(filterFields[0]);
+                        if (!open && !filterRules.length && filterFields.length) {
+                          setFilterRules([makeRule(filterFields[0])]);
+                        }
                         return !open;
                       })
                     }
                   >
-                    <Filter size={14} /> 筛选{where ? " (1)" : ""}
+                    <Filter size={14} /> 筛选{whereCount ? " (" + whereCount + ")" : ""}
                   </button>
                 )}
                 <button
@@ -442,44 +558,84 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               !preview &&
               filterOpen && (
                 <div className="db-filter-panel" role="search" aria-label="表格筛选">
-                  <label className="db-filter-check">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(filterField)}
-                      onChange={(e) => setFilterField(e.target.checked ? (filterFields[0] ?? "") : "")}
-                    />
-                  </label>
                   {!filterAdvanced ? (
-                    <>
-                      <SelectField
-                        label="筛选字段"
-                        value={filterField}
-                        change={setFilterField}
-                        options={[
-                          { value: "", label: "选择字段" },
-                          ...filterFields.map((field) => ({ value: field, label: field })),
-                        ]}
-                      />
-                      <SelectField
-                        label="筛选运算符"
-                        value={filterOperator}
-                        change={setFilterOperator}
-                        options={[
-                          { value: "contains", label: "包含" },
-                          { value: "equals", label: "等于" },
-                          { value: "not_equals", label: "不等于" },
-                          { value: "greater", label: "大于" },
-                          { value: "less", label: "小于" },
-                          { value: "empty", label: "为空" },
-                        ]}
-                      />
+                    <div className="db-filter-rows">
+                      {filterRules.map((rule, idx) => {
+                        const noVal = NO_VALUE_OPS.has(rule.operator);
+                        return (
+                          <div className="db-filter-row" key={rule.id}>
+                            <label className="db-filter-check">
+                              <input
+                                type="checkbox"
+                                checked={rule.enabled}
+                                aria-label={"启用条件 " + (idx + 1)}
+                                onChange={(e) => updateRule(rule.id, { enabled: e.target.checked })}
+                              />
+                            </label>
+                            {idx === 0 ? (
+                              <span className="db-filter-logic-tag">WHERE</span>
+                            ) : (
+                              <div className="db-filter-logic">
+                                <SelectField
+                                  label="逻辑关系"
+                                  value={rule.logic}
+                                  change={(v) => updateRule(rule.id, { logic: v as "AND" | "OR" })}
+                                  options={[
+                                    { value: "AND", label: "AND" },
+                                    { value: "OR", label: "OR" },
+                                  ]}
+                                />
+                              </div>
+                            )}
+                            <SelectField
+                              label="筛选字段"
+                              value={rule.field}
+                              change={(v) => updateRule(rule.id, { field: v })}
+                              options={[
+                                { value: "", label: "选择字段" },
+                                ...filterFields.map((field) => ({ value: field, label: field })),
+                              ]}
+                            />
+                            <SelectField
+                              label="筛选运算符"
+                              value={rule.operator}
+                              change={(v) => updateRule(rule.id, { operator: v as FilterOp })}
+                              options={FILTER_OP_OPTIONS}
+                            />
+                            <input
+                              type="search"
+                              aria-label="筛选值"
+                              value={rule.value}
+                              disabled={noVal}
+                              placeholder={noVal ? "无需输入" : "输入值，回车筛选"}
+                              onChange={(e) => updateRule(rule.id, { value: e.target.value })}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  applyFilter();
+                                }
+                              }}
+                            />
+                            <IconButton
+                              label="删除条件"
+                              onClick={() => removeRule(rule.id)}
+                            >
+                              <Minus size={14} />
+                            </IconButton>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="db-filter-row">
+                      <span className="db-filter-logic-tag">WHERE</span>
                       <input
+                        className="db-filter-advanced"
                         type="search"
-                        aria-label="筛选值"
-                        value={filterValue}
-                        disabled={filterOperator === "empty"}
-                        placeholder={filterOperator === "empty" ? "无需输入" : "输入值，回车筛选"}
-                        onChange={(e) => setFilterValue(e.target.value)}
+                        aria-label="服务端 WHERE"
+                        value={whereDraft}
+                        placeholder="输入 WHERE 条件，例如 id > 10 AND enabled = 1"
+                        onChange={(e) => setWhereDraft(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
                             e.preventDefault();
@@ -487,41 +643,33 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                           }
                         }}
                       />
-                    </>
-                  ) : (
-                    <input
-                      className="db-filter-advanced"
-                      type="search"
-                      aria-label="服务端 WHERE"
-                      value={whereDraft}
-                      placeholder="输入 WHERE 条件，例如 id > 10 AND enabled = 1"
-                      onChange={(e) => setWhereDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          applyFilter();
-                        }
-                      }}
-                    />
+                    </div>
                   )}
-                  <button type="button" className="pill primary" disabled={busy || changed} onClick={applyFilter}>
-                    应用
-                  </button>
-                  <button
-                    type="button"
-                    className="pill"
-                    disabled={busy || changed || !where}
-                    onClick={clearFilter}
-                  >
-                    清除
-                  </button>
-                  <button
-                    type="button"
-                    className="pill db-filter-mode"
-                    onClick={() => setFilterAdvanced((advanced) => !advanced)}
-                  >
-                    {filterAdvanced ? "可视化筛选" : "手写 WHERE"}
-                  </button>
+                  <div className="db-filter-actions">
+                    {!filterAdvanced && (
+                      <button type="button" className="pill" onClick={addRule}>
+                        <Plus size={13} /> 添加条件
+                      </button>
+                    )}
+                    <button type="button" className="pill primary" disabled={busy || changed} onClick={applyFilter}>
+                      应用
+                    </button>
+                    <button
+                      type="button"
+                      className="pill"
+                      disabled={busy || changed || !where}
+                      onClick={clearFilter}
+                    >
+                      清除
+                    </button>
+                    <button
+                      type="button"
+                      className="pill db-filter-mode"
+                      onClick={() => setFilterAdvanced((advanced) => !advanced)}
+                    >
+                      {filterAdvanced ? "可视化筛选" : "手写 WHERE"}
+                    </button>
+                  </div>
                 </div>
               )
             }
@@ -558,12 +706,38 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                       options={["100", "500", "1000"].map((value) => ({ value, label: value }))}
                     />
                     <IconButton
+                      label="首页"
+                      disabled={busy || changed || !result.offset}
+                      onClick={() => void load([result.sql], 0)}
+                    >
+                      <ChevronsLeft size={15} />
+                    </IconButton>
+                    <IconButton
                       label="上一页"
                       disabled={busy || changed || !result.offset}
                       onClick={() => void load([result.sql], Math.max(0, result.offset - page.pageSize))}
                     >
                       <ChevronLeft size={15} />
                     </IconButton>
+                    <label className="db-page-indicator" title="输入页码后回车跳转">
+                      <span>第</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        aria-label="当前页码"
+                        disabled={busy || changed}
+                        value={pageInput}
+                        onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ""))}
+                        onBlur={jumpToPage}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            jumpToPage();
+                          }
+                        }}
+                      />
+                      <span>页</span>
+                    </label>
                     <IconButton
                       label="下一页"
                       disabled={busy || changed || !page.hasMore}

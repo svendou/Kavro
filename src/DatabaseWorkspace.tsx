@@ -38,6 +38,13 @@ import { cleanProfiles, savedKey, ports, driver, recoverProfiles, type SshSessio
 import { updateConfig } from "./settings";
 import { dump } from "./dbDump";
 import { targetLabel } from "./dbClient";
+import {
+  deleteSavedQuery,
+  listSavedQueries,
+  QUERIES_CHANGED_EVENT,
+  renameSavedQuery,
+  type SavedQuery,
+} from "./savedQueries";
 const databaseCategories: Record<string, string[]> = {
   常用: ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
   兼容数据库: [
@@ -81,6 +88,7 @@ type Tab = {
   kind: "query" | "table" | "view" | "design";
   name: string;
   seed?: string;
+  queryId?: string;
 };
 type Menu = { x: number; y: number; items: { label: string; action: () => void }[] };
 export function DatabaseWorkspace({
@@ -125,6 +133,13 @@ export function DatabaseWorkspace({
   }
   const [menu, setMenu] = useState<Menu>();
   const [confirm, setConfirm] = useState<{ message: string; run: () => void }>();
+  const [renamingQuery, setRenamingQuery] = useState<{ scopeKey: string; item: SavedQuery; draft: string }>();
+  const [, setQueryTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setQueryTick((n) => n + 1);
+    window.addEventListener(QUERIES_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(QUERIES_CHANGED_EVENT, bump);
+  }, []);
   const [nodes, setNodes] = useState<Record<string, { p: Target; catalog: Catalog }>>({});
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, focus] = useState("");
@@ -164,9 +179,14 @@ export function DatabaseWorkspace({
     setNodes((old) => Object.fromEntries(Object.entries(old).filter(([, n]) => n.p.id !== id)));
     void request("remote_disconnect", { id }).catch((e) => setError(String(e)));
   }
-  function open(p: Target, kind: Tab["kind"] = "query", name = "查询", seed?: string) {
-    const id = kind === "query" ? crypto.randomUUID() : JSON.stringify([scope(p), kind, name]);
-    setTabs((old) => (old.some((t) => t.id === id) ? old : [...old, { id, p, kind, name, seed }]));
+  function open(p: Target, kind: Tab["kind"] = "query", name = "查询", seed?: string, queryId?: string) {
+    const id =
+      kind === "query"
+        ? queryId
+          ? JSON.stringify([scope(p), "query", queryId])
+          : crypto.randomUUID()
+        : JSON.stringify([scope(p), kind, name]);
+    setTabs((old) => (old.some((t) => t.id === id) ? old : [...old, { id, p, kind, name, seed, queryId }]));
     focus(id);
     setError("");
   }
@@ -455,14 +475,6 @@ export function DatabaseWorkspace({
     if (!previewOnly(p.engine)) actions.unshift({ label: "新建查询", action: () => open(p) });
     return (
       <>
-        {!previewOnly(p.engine) && (
-          <div className="db-query-entry">
-            <button onClick={() => open(p)}>
-              <FileCode2 size={14} />
-              新建查询
-            </button>
-          </div>
-        )}
         {catalog.schemas?.map((schema) => {
           const target = { ...p, schema },
             loaded = nodes[scope(target)];
@@ -610,6 +622,71 @@ export function DatabaseWorkspace({
             </details>
           );
         })}
+        {!previewOnly(p.engine) && !catalog.databases?.length && !catalog.schemas?.length && (() => {
+          const scopeKey = scope(p);
+          const savedQueries = listSavedQueries(scopeKey).filter((q) => match(q.name));
+          return (
+            <details key="queries" open={savedQueries.length > 0}>
+              <summary className="db-query-folder" onContextMenu={(e) => context(e, actions)}>
+                <span>查询 ({savedQueries.length})</span>
+                <button
+                  type="button"
+                  className="icon db-folder-add"
+                  aria-label="新建查询"
+                  title="新建查询"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    open(p);
+                  }}
+                >
+                  <Plus size={13} />
+                </button>
+              </summary>
+              {savedQueries.map((q) => {
+                const openSaved = () => open(p, "query", q.name, q.sql, q.id);
+                return (
+                  <div
+                    key={q.id}
+                    data-selected={selectedKey === JSON.stringify([scopeKey, "query", q.id])}
+                    data-active={activeTab && activeTab.queryId === q.id}
+                  >
+                    <button
+                      title={q.name}
+                      onClick={() => selectKey(JSON.stringify([scopeKey, "query", q.id]))}
+                      onFocus={() => selectKey(JSON.stringify([scopeKey, "query", q.id]))}
+                      onDoubleClick={openSaved}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") openSaved();
+                      }}
+                      onContextMenu={(e) =>
+                        context(e, [
+                          { label: "打开查询", action: openSaved },
+                          {
+                            label: "重命名",
+                            action: () => setRenamingQuery({ scopeKey, item: q, draft: q.name }),
+                          },
+                          {
+                            label: "删除查询",
+                            action: () => {
+                              deleteSavedQuery(scopeKey, q.id);
+                              setTabs((old) =>
+                                old.map((t) => (t.queryId === q.id ? { ...t, queryId: undefined } : t)),
+                              );
+                            },
+                          },
+                        ])
+                      }
+                    >
+                      <FileCode2 size={14} />
+                      <span>{q.name}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </details>
+          );
+        })()}
         {driver(p.engine) === "Redis" && (
           <div>
             <button onClick={() => open(p, "view", "Redis 命令")}>
@@ -933,9 +1010,56 @@ export function DatabaseWorkspace({
               }}
               refresh={() => fetchCatalog(t.p)}
               retarget={(p) => setTabs((old) => old.map((v) => (v.id === t.id ? { ...v, p } : v)))}
+              onQuerySaved={(saved) =>
+                setTabs((old) =>
+                  old.map((v) => (v.id === t.id ? { ...v, name: saved.name, queryId: saved.id } : v)),
+                )
+              }
             />
           </div>
         ))}
+        {renamingQuery && (
+          <Modal title="重命名查询" dismiss={() => setRenamingQuery(undefined)}>
+            <form
+              className="dialog-content"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const updated = renameSavedQuery(
+                  renamingQuery.scopeKey,
+                  renamingQuery.item.id,
+                  renamingQuery.draft,
+                );
+                if (updated) {
+                  setTabs((old) =>
+                    old.map((t) => (t.queryId === updated.id ? { ...t, name: updated.name } : t)),
+                  );
+                }
+                setRenamingQuery(undefined);
+              }}
+            >
+              <label className="field">
+                <span>查询名称</span>
+                <input
+                  autoFocus
+                  maxLength={80}
+                  aria-label="查询名称"
+                  value={renamingQuery.draft}
+                  onChange={(e) =>
+                    setRenamingQuery((old) => (old ? { ...old, draft: e.target.value } : old))
+                  }
+                />
+              </label>
+              <footer className="dialog-actions">
+                <button type="button" className="pill" onClick={() => setRenamingQuery(undefined)}>
+                  取消
+                </button>
+                <button type="submit" className="pill primary">
+                  确定
+                </button>
+              </footer>
+            </form>
+          </Modal>
+        )}
         {!tabs.length && (
           <div className="db-idle">
             <Database size={24} />
