@@ -607,14 +607,9 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                   <RefreshCw size={15} />
                 </IconButton>
               )}
-              {!preview && kind === "table" && (
-                  <IconButton label="设计表" onClick={() => open(p, "design", name)}>
-                    <TableProperties size={15} />
-                </IconButton>
-              )}
-              {design && (
-                <button className="pill" onClick={() => open(p, "table", name)}>
-                  数据
+              {!preview && !design && kind === "table" && (
+                <button className="pill" onClick={() => open(p, "design", name)}>
+                  <TableProperties size={14} /> 设计表
                 </button>
               )}
             </>
@@ -678,13 +673,20 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
         };
         return (
           <>
-            <div className="db-tools">
-              {["字段", "索引", "外键", "选项", "DDL"].map((label, i) => (
-                <button key={label} className={"pill" + (index === i ? " primary" : "")} onClick={() => choose(i)}>
-                  {label}
+            <div className="db-tools db-design-tools">
+              <div className="db-design-tabs">
+                {["字段", "索引", "外键", "选项", "DDL"].map((label, i) => (
+                  <button key={label} className={"pill" + (index === i ? " primary" : "")} onClick={() => choose(i)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="db-design-tools-right">
+                <DbDesign schema={schema} p={p} name={name} execute={execDdl} />
+                <button className="pill" onClick={() => open(p, "table", name)}>
+                  打开数据
                 </button>
-              ))}
-              <DbDesign schema={schema} p={p} name={name} execute={execDdl} />
+              </div>
             </div>
             {index === 4 ? (
               <pre className="command-output">{schema.ddl}</pre>
@@ -801,33 +803,15 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               <>
                 {!editor && !preview && (
                   <>
-                    <IconButton
-                      label="刷新"
+                    <button
+                      type="button"
+                      className="pill"
                       disabled={busy || changed}
                       onClick={() => void load([result.sql], result.offset)}
                     >
-                      <RefreshCw size={15} className={busy ? "db-spin" : undefined} />
-                    </IconButton>
-                    <div className="db-autorefresh-picker">
-                      <SelectField
-                        label="自动刷新间隔"
-                        disabled={changed}
-                        value={String(autoRefreshSec)}
-                        change={(v) => setAutoRefreshSec(Number(v))}
-                        options={[
-                          { value: "0", label: "手动刷新" },
-                          { value: "3", label: "每 3s" },
-                          { value: "5", label: "每 5s" },
-                          { value: "10", label: "每 10s" },
-                          { value: "30", label: "每 30s" },
-                        ]}
-                      />
-                    </div>
-                    {kind === "table" && (
-                      <IconButton label="设计表" onClick={() => open(p, "design", name)}>
-                        <TableProperties size={15} />
-                      </IconButton>
-                    )}
+                      <RefreshCw size={13} className={busy ? "db-spin" : undefined} /> 刷新
+                      {autoRefreshSec > 0 ? ` (${autoRefreshSec}s)` : ""}
+                    </button>
                   </>
                 )}
                 {results.length > 1 &&
@@ -858,6 +842,36 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                   >
                     <Filter size={14} /> 筛选{whereCount ? " (" + whereCount + ")" : ""}
                   </button>
+                )}
+                {!editor && !preview && kind === "table" && (
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={() => open(p, "design", name)}
+                  >
+                    <TableProperties size={14} /> 设计表
+                  </button>
+                )}
+              </>
+            }
+            toolsRight={
+              <>
+                {!editor && !preview && (
+                  <div className="db-autorefresh-picker">
+                    <SelectField
+                      label="自动刷新间隔"
+                      disabled={changed}
+                      value={String(autoRefreshSec)}
+                      change={(v) => setAutoRefreshSec(Number(v))}
+                      options={[
+                        { value: "0", label: "手动刷新" },
+                        { value: "3", label: "每 3s" },
+                        { value: "5", label: "每 5s" },
+                        { value: "10", label: "每 10s" },
+                        { value: "30", label: "每 30s" },
+                      ]}
+                    />
+                  </div>
                 )}
                 <button
                   className="pill db-export"

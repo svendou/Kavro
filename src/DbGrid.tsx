@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
-  BarChart3,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -12,7 +11,6 @@ import {
   LayoutList,
   Minus,
   PanelRight,
-  Pin,
   Plus,
   Redo2,
   Save,
@@ -68,6 +66,7 @@ function isImagePreviewable(text: string): boolean {
 
 export function DbGrid({
   tools,
+  toolsRight,
   belowTools,
   footer,
   sort,
@@ -85,6 +84,7 @@ export function DbGrid({
   fail,
 }: {
   tools?: React.ReactNode;
+  toolsRight?: React.ReactNode;
   belowTools?: React.ReactNode;
   footer?: React.ReactNode;
   sort?: {
@@ -137,6 +137,7 @@ export function DbGrid({
   const [findText, setFindText] = useState("");
   const [findIdx, setFindIdx] = useState(0);
   const [hiddenCols, setHiddenCols] = useState<Set<string>>(() => new Set());
+  const [viewMenu, setViewMenu] = useState<{ x: number; y: number }>();
   const [colsModal, setColsModal] = useState(false);
   const { columns, rows } = page;
   const [widths, setWidths] = useState<number[]>();
@@ -483,7 +484,83 @@ export function DbGrid({
         }
       }}
     >
-      {tools && <div className="db-tools db-row-tools">{tools}</div>}
+      {(tools || toolsRight || columns.length > 0) && (
+        <div className="db-tools db-row-tools">
+          {tools}
+          {columns.length > 0 && (
+            <>
+              <button
+                type="button"
+                className={"pill" + (findOpen ? " primary" : "")}
+                title="表内查找 (Ctrl+F)"
+                onClick={() => setFindOpen((v) => !v)}
+              >
+                <Search size={14} /> 查找
+              </button>
+              <button
+                type="button"
+                className={"pill" + (chartView || frozenCount > 0 || hiddenCols.size > 0 ? " primary" : "")}
+                title="列显示、冻结、图表、行密度与值查看器"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setViewMenu({ x: r.left, y: r.bottom });
+                }}
+              >
+                <Columns3 size={14} /> 视图 ▾
+              </button>
+              <ActionMenu
+                label="视图选项"
+                contextOnly
+                context={viewMenu}
+                onDismiss={() => setViewMenu(undefined)}
+                items={[
+                  {
+                    label: hiddenCols.size ? `列显示设置（已隐藏 ${hiddenCols.size} 列）` : "列显示设置",
+                    action: () => setColsModal(true),
+                  },
+                  {
+                    label: frozenCount > 0 ? "取消冻结首列" : "冻结首列",
+                    action: () => setFrozenCount((n) => (n > 0 ? 0 : 1)),
+                  },
+                  {
+                    label: formView ? "切换为网格视图" : "切换为表单视图",
+                    separated: true,
+                    action: () => {
+                      setChartView(false);
+                      setFormView((v) => !v);
+                    },
+                  },
+                  {
+                    label: chartView ? "返回数据表格" : "图表预览",
+                    action: () => {
+                      setFormView(false);
+                      setChartView((v) => !v);
+                    },
+                  },
+                  {
+                    label: inspectorOpen ? "隐藏右侧值查看器" : "打开右侧值查看器",
+                    action: () => setInspectorOpen((v) => !v),
+                  },
+                  {
+                    label: `行高密度：紧凑${density === "compact" ? " ✓" : ""}`,
+                    separated: true,
+                    action: () => setDensity("compact"),
+                  },
+                  {
+                    label: `行高密度：标准${density === "normal" ? " ✓" : ""}`,
+                    action: () => setDensity("normal"),
+                  },
+                  {
+                    label: `行高密度：舒适${density === "comfortable" ? " ✓" : ""}`,
+                    action: () => setDensity("comfortable"),
+                  },
+                ]}
+              />
+            </>
+          )}
+          {toolsRight && <div className="db-row-tools-right">{toolsRight}</div>}
+        </div>
+      )}
       {belowTools}
       {selectedRows.size > 1 && (
         <div className="db-batch-bar">
@@ -1231,20 +1308,15 @@ export function DbGrid({
               {!!Object.keys(edits).length && <span>{Object.keys(edits).length} 行待提交</span>}
             </div>
           )}
+          {colStats && (
+            <span className="db-stats-pill" title={`${colStats.col} 数值统计`}>
+              {colStats.col}: 计数 {colStats.numCount} · 和 {Number(colStats.sum.toFixed(2))} · 均{" "}
+              {Number(colStats.avg.toFixed(2))} · [{colStats.min} ~ {colStats.max}]
+            </span>
+          )}
+          {footer}
           {columns.length > 0 && (
-            <div className="db-view-group">
-              <IconButton label="表内查找 (Ctrl+F)" onClick={() => setFindOpen((v) => !v)}>
-                <Search size={14} />
-              </IconButton>
-              <IconButton label="列显示设置" onClick={() => setColsModal(true)}>
-                <Columns3 size={14} />
-              </IconButton>
-              <IconButton
-                label={frozenCount > 0 ? "取消冻结列" : "冻结首列"}
-                onClick={() => setFrozenCount((n) => (n > 0 ? 0 : 1))}
-              >
-                <Pin size={14} />
-              </IconButton>
+            <div className="db-footer-views">
               <IconButton
                 label={formView ? "切换网格视图" : "切换表单视图"}
                 onClick={() => {
@@ -1255,39 +1327,13 @@ export function DbGrid({
                 <LayoutList size={14} />
               </IconButton>
               <IconButton
-                label={chartView ? "返回表格" : "图表预览"}
-                onClick={() => {
-                  setFormView(false);
-                  setChartView((v) => !v);
-                }}
-              >
-                <BarChart3 size={14} />
-              </IconButton>
-              <IconButton
-                label="值查看器"
+                label={inspectorOpen ? "隐藏值查看器" : "显示值查看器"}
                 onClick={() => setInspectorOpen((v) => !v)}
               >
                 <PanelRight size={14} />
               </IconButton>
-              <button
-                type="button"
-                className="db-density-btn"
-                title="切换行高密度（紧凑 / 标准 / 舒适）"
-                onClick={() =>
-                  setDensity((d) => (d === "normal" ? "compact" : d === "compact" ? "comfortable" : "normal"))
-                }
-              >
-                {density === "compact" ? "紧凑" : density === "comfortable" ? "舒适" : "标准"}
-              </button>
             </div>
           )}
-          {colStats && (
-            <span className="db-stats-pill" title={`${colStats.col} 数值统计`}>
-              {colStats.col}: 计数 {colStats.numCount} · 和 {Number(colStats.sum.toFixed(2))} · 均{" "}
-              {Number(colStats.avg.toFixed(2))} · [{colStats.min} ~ {colStats.max}]
-            </span>
-          )}
-          {footer}
         </footer>
       )}
       <ActionMenu

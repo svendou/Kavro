@@ -1669,10 +1669,152 @@ dialog.modal[open]:has(.db-picker) {
   gap: 6px 10px;
   max-width: 320px;
 }
+.db-options-card {
+  max-width: 720px;
+  margin: 14px 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .db-options-form {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+.db-options-form .field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.db-options-form .field > span {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.db-options-form .field > input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--control-radius);
+  background: var(--recess);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: 0;
+  box-sizing: border-box;
+}
+.db-options-form .field > input:focus {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.12);
+}
+.db-options-full {
+  grid-column: 1 / -1;
+}
+.db-options-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--edge);
+}
+.db-alter-dialog {
+  min-width: min(500px, 84vw);
+}
+.db-alter-top {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px 14px;
+}
+.db-alter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+  padding-top: 4px;
+}
+.db-alter-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.db-alter-field > span {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.db-alter-field > input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--control-radius);
+  background: var(--recess);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: 0;
+  box-sizing: border-box;
+  flex: none;
+}
+.db-alter-field > input:focus {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.12);
+}
+.db-alter-full {
+  grid-column: 1 / -1;
+}
+.db-alter-checks {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  padding-top: 4px;
+}
+.db-alter-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.db-alter-check > input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.db-design-tools {
+  justify-content: space-between;
   gap: 10px;
+}
+.db-design-tabs,
+.db-design-tools-right,
+.db-row-tools-right,
+.db-footer-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.db-row-tools-right {
+  margin-left: auto;
+}
+.db-footer-views {
+  gap: 2px;
+  padding-left: 6px;
+  border-left: 1px solid var(--edge);
 }
 .db-fk-add {
   display: flex;
@@ -2145,7 +2287,7 @@ dialog.modal[open]:has(.db-picker) {
   flex: 0 0 auto;
 }
 .db-grid-wrap .db-row-tools .db-export {
-  margin-left: auto;
+  margin-left: 0;
 }
 @media (prefers-reduced-motion: reduce) {
   .db-workspace *, .db-workspace *::before, .db-workspace *::after {

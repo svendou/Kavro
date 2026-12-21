@@ -660,55 +660,54 @@ export function DbTableOptions({
 
   return (
     <div className="db-inline-designer">
-      <div className="db-options-form">
-        {mysql && (
-          <>
-            <label className="field">
-              <span>存储引擎</span>
-              <input value={engine} onChange={(e) => setEngine(e.target.value)} placeholder="InnoDB" />
-            </label>
-            <label className="field">
-              <span>排序规则</span>
-              <input value={collation} onChange={(e) => setCollation(e.target.value)} placeholder="utf8mb4_unicode_ci" />
-            </label>
-            <label className="field">
-              <span>自增起始值 (AUTO_INCREMENT)</span>
-              <input value={autoInc} onChange={(e) => setAutoInc(e.target.value)} placeholder="可选" />
-            </label>
-          </>
-        )}
-        <label className="field">
-          <span>表注释</span>
-          <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="表说明" />
-        </label>
-      </div>
-      {error && <div className="warning-box">{error}</div>}
-      {ddl && (
-        <div className="db-designer-sql">
-          <pre className="command-output">{ddl}</pre>
-          <div>
-            <button
-              type="button"
-              className="pill primary"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                setError("");
-                try {
-                  await execute(ddl);
-                  setOrig({ engine, collation, autoInc, comment });
-                } catch (e) {
-                  setError(String(e));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              <Save size={13} /> {busy ? "保存中…" : "保存表选项"}
-            </button>
-          </div>
+      <div className="db-options-card">
+        <div className="db-options-form">
+          {mysql && (
+            <>
+              <label className="field">
+                <span>存储引擎</span>
+                <input value={engine} onChange={(e) => setEngine(e.target.value)} placeholder="InnoDB" />
+              </label>
+              <label className="field">
+                <span>排序规则</span>
+                <input value={collation} onChange={(e) => setCollation(e.target.value)} placeholder="utf8mb4_unicode_ci" />
+              </label>
+              <label className="field">
+                <span>自增起始值 (AUTO_INCREMENT)</span>
+                <input value={autoInc} onChange={(e) => setAutoInc(e.target.value)} placeholder="可选" />
+              </label>
+            </>
+          )}
+          <label className="field db-options-full">
+            <span>表注释</span>
+            <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="表说明" />
+          </label>
         </div>
-      )}
+        {error && <div className="warning-box">{error}</div>}
+        {ddl && <pre className="command-output">{ddl}</pre>}
+        <div className="db-options-actions">
+          <button
+            type="button"
+            className={"pill" + (ddl ? " primary" : "")}
+            disabled={busy || !ddl}
+            onClick={async () => {
+              if (!ddl) return;
+              setBusy(true);
+              setError("");
+              try {
+                await execute(ddl);
+                setOrig({ engine, collation, autoInc, comment });
+              } catch (e) {
+                setError(String(e));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <Save size={13} /> {busy ? "保存中…" : ddl ? "保存表选项" : "暂无变更"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

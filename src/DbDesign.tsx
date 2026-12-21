@@ -176,6 +176,7 @@ export function DbDesign({
           }}
         >
           <form
+            className="db-alter-dialog"
             onChange={() => display("")}
             onSubmit={(e) => {
               e.preventDefault();
@@ -187,91 +188,103 @@ export function DbDesign({
             }}
           >
             <div className="dialog-content">
-              <SelectField
-                label="操作"
-                value={mode}
-                options={actions.map(([value, label]) => ({ value, label }))}
-                change={(v) => {
-                  fail("");
-                  select(v);
-                }}
-              />
-              {["modify", "drop", "rename"].includes(mode) && (
+              <div className="db-alter-top">
                 <SelectField
-                  label="字段"
-                  value={index}
-                  options={fields.map((label, i) => ({ label, value: String(i) }))}
-                  change={setIndex}
+                  label="操作"
+                  value={mode}
+                  options={actions.map(([value, label]) => ({ value, label }))}
+                  change={(v) => {
+                    fail("");
+                    select(v);
+                  }}
                 />
-              )}
-              <fieldset key={mode + index} className="form-grid">
+                {["modify", "drop", "rename"].includes(mode) && (
+                  <SelectField
+                    label="字段"
+                    value={index}
+                    options={fields.map((label, i) => ({ label, value: String(i) }))}
+                    change={setIndex}
+                  />
+                )}
+              </div>
+              <div key={mode + index} className="db-alter-grid">
                 {["add", "rename", "index", "remove"].includes(mode) && (
-                  <label>
-                    {["index", "remove"].includes(mode) ? "索引名" : "字段名"}
-                    <input required name="name" />
+                  <label className="db-alter-field">
+                    <span>{["index", "remove"].includes(mode) ? "索引名" : "字段名"}</span>
+                    <input required name="name" placeholder={["index", "remove"].includes(mode) ? "例如 idx_created_at" : "例如 status"} />
                   </label>
                 )}
                 {["add", "modify"].includes(mode) && (
                   <>
-                    <label>
-                      类型
+                    <label className="db-alter-field">
+                      <span>类型</span>
                       <input
                         required
                         pattern="[a-zA-Z0-9_ ]+"
                         name="type"
-                        defaultValue={mode === "add" ? "TEXT" : type.replace(/\(.+\)/, "")}
+                        defaultValue={mode === "add" ? "VARCHAR" : type.replace(/\(.+\)/, "")}
                       />
                     </label>
-                    <label>
-                      长度
+                    <label className="db-alter-field">
+                      <span>长度</span>
                       <input
                         name="length"
                         pattern="[0-9]+(,[0-9]+)?"
+                        placeholder="如 255 或 10,2"
                         defaultValue={mode === "modify" ? type.match(/\(([^)]+)\)/)?.[1] : ""}
                       />
                     </label>
-                    <label>
-                      默认值
+                    <label className="db-alter-field">
+                      <span>默认值</span>
                       <input
                         name="default"
+                        placeholder="可选"
                         defaultValue={mode === "modify" ? (row?.[pg ? 3 : 5] ?? "") : ""}
                       />
                     </label>
                     {!sqlite && (
-                      <label>
-                        注释
+                      <label className="db-alter-field db-alter-full">
+                        <span>注释</span>
                         <input
                           name="comment"
+                          placeholder="字段说明（可选）"
                           defaultValue={mode === "modify" ? (row?.[pg ? 4 : 8] ?? "") : ""}
                         />
                       </label>
                     )}
-                    <label className="checkbox">
-                      <input type="checkbox" name="nullable" defaultChecked={mode === "add" || nullable} />
-                      允许 NULL
-                    </label>
-                    {!sqlite && mode === "add" && (
-                      <label className="checkbox">
-                        <input type="checkbox" name="primary" />
-                        主键
+                    <div className="db-alter-checks">
+                      <label className="db-alter-check">
+                        <input type="checkbox" name="nullable" defaultChecked={mode === "add" || nullable} />
+                        <span>允许 NULL</span>
                       </label>
-                    )}
+                      {!sqlite && mode === "add" && (
+                        <label className="db-alter-check">
+                          <input type="checkbox" name="primary" />
+                          <span>主键</span>
+                        </label>
+                      )}
+                    </div>
                   </>
                 )}
                 {mode === "index" && (
-                  <label className="checkbox">
-                    <input type="checkbox" name="unique" />
-                    唯一索引
-                  </label>
-                )}
-                {["pk", "index"].includes(mode) &&
-                  fields.map((f) => (
-                    <label className="checkbox" key={f}>
-                      <input type="checkbox" name="column" value={f} />
-                      {f}
+                  <div className="db-alter-checks">
+                    <label className="db-alter-check">
+                      <input type="checkbox" name="unique" />
+                      <span>唯一索引</span>
                     </label>
-                  ))}
-              </fieldset>
+                  </div>
+                )}
+                {["pk", "index"].includes(mode) && (
+                  <div className="db-alter-checks">
+                    {fields.map((f) => (
+                      <label className="db-alter-check" key={f}>
+                        <input type="checkbox" name="column" value={f} />
+                        <span>{f}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
               {error && <span role="alert">{error}</span>}
             </div>
             {ddl && <pre className="command-output db-ddl-preview">{ddl}</pre>}
