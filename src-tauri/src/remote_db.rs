@@ -304,13 +304,8 @@ async fn begin_pg(db: &mut sqlx::PgConnection) -> Result<(), String> {
 }
 
 struct Lease<D: sqlx::Database>(Option<sqlx::pool::PoolConnection<D>>);
-impl<D: sqlx::Database> Drop for Lease<D> {
-    fn drop(&mut self) {
-        if let Some(db) = self.0.as_mut() {
-            db.close_on_drop()
-        }
-    }
-}
+// Pool connections must be returned to the pool when the lease is dropped.
+// Closing each leased connection defeats pooling and forces a new handshake per page.
 macro_rules! read_page {
     ($pool:expr,$sql:expr,$cell:ident,$begin:ident,$size:expr,$skip:expr) => {{
         let mut lease = Lease(Some($pool.acquire().await.map_err(|e| e.to_string())?));
@@ -559,6 +554,8 @@ async fn write(pool: Pools, sql: String) -> Result<Page, String> {
                         }
                         if !page.has_more {
                             page.rows.push(cells)
+                        } else {
+                            break;
                         }
                     }
                 }
