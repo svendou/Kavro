@@ -23,7 +23,12 @@ import {
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { inserts } from "./dbDump";
 import { resultCsv } from "./resultCsv";
-import { computeNumericStats } from "./dbExtraUtils";
+import {
+  computeNumericStats,
+  formatUnixTimestamp,
+  tryDecodeBase64Text,
+  tryDecodeUrlText,
+} from "./dbExtraUtils";
 import { ActionMenu, type MenuItem, IconButton, Modal, SelectField } from "./ui";
 import { request } from "./data";
 import { ident, quoteIdent, targetLabel, wire, type Page, type Target } from "./dbClient";
@@ -1100,6 +1105,32 @@ export function DbGrid({
                   >
                     Hex
                   </button>
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={() => {
+                      const decoded = tryDecodeBase64Text(inspectorDraft);
+                      if (decoded != null) {
+                        setInspectorDraft(decoded);
+                        setInspectorError("");
+                      } else setInspectorError("非有效 UTF-8 Base64");
+                    }}
+                  >
+                    Base64 解码
+                  </button>
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={() => {
+                      const decoded = tryDecodeUrlText(inspectorDraft);
+                      if (decoded != null) {
+                        setInspectorDraft(decoded);
+                        setInspectorError("");
+                      } else setInspectorError("未检测到 URL 编码");
+                    }}
+                  >
+                    URL 解码
+                  </button>
                   {isCellEditable(focusedCell[0], focusedCell[1]) && (
                     <>
                       <button
@@ -1124,6 +1155,7 @@ export function DbGrid({
                 </div>
                 <div className="db-inspector-meta">
                   {inspectorDraft.length} 字符 · {new TextEncoder().encode(inspectorDraft).length} 字节
+                  {formatUnixTimestamp(inspectorDraft) ? ` · 时间戳: ${formatUnixTimestamp(inspectorDraft)}` : ""}
                 </div>
                 {inspectorError && <div className="db-inspector-err">{inspectorError}</div>}
                 {isImagePreviewable(inspectorDraft) && !inspectorHex && (

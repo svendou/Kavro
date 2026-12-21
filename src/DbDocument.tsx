@@ -25,7 +25,7 @@ import { DbObjects } from "./DbObjects";
 import { driver } from "./dbProfiles";
 import { atomic, statements, sqlAction } from "./sqlBatch";
 import { resultCsv } from "./resultCsv";
-import { resultMarkdown, singleTableFromSelect } from "./dbExtraUtils";
+import { resultMarkdown, resultTsv, singleTableFromSelect } from "./dbExtraUtils";
 import type { SavedQuery } from "./savedQueries";
 const Sql = lazy(() => import("./DbSql").then((m) => ({ default: m.DbSql })));
 const DesignGrid = lazy(() => import("./DbDesignGrid").then((m) => ({ default: m.DbDesignGrid })));
@@ -126,7 +126,8 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     [execLogs, setExecLogs] = useState<ExecLog[]>([]),
     [sorts, setSorts] = useState<SortSpec[]>([]),
     [totalCount, setTotalCount] = useState<number | null>(null),
-    [counting, setCounting] = useState(false);
+    [counting, setCounting] = useState(false),
+    [autoRefreshSec, setAutoRefreshSec] = useState(0);
   const [error, fail] = useState(""),
     [where, setWhere] = useState(""),
     [whereCount, setWhereCount] = useState(0),
@@ -383,6 +384,13 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       wait(false);
     }
   }
+  useEffect(() => {
+    if (!autoRefreshSec || editor || design || preview || changed) return;
+    const id = window.setInterval(() => {
+      if (!busy && result) void load([result.sql], result.offset);
+    }, autoRefreshSec * 1000);
+    return () => window.clearInterval(id);
+  }, [autoRefreshSec, editor, design, preview, changed, busy, result?.sql, result?.offset]);
   useEffect(() => {
     if (!editor && !(kind === "view" && driver(p.engine) === "Redis")) void load([sql]);
   }, []);
@@ -798,8 +806,23 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                       disabled={busy || changed}
                       onClick={() => void load([result.sql], result.offset)}
                     >
-                      <RefreshCw size={15} />
+                      <RefreshCw size={15} className={busy ? "db-spin" : undefined} />
                     </IconButton>
+                    <div className="db-autorefresh-picker">
+                      <SelectField
+                        label="自动刷新间隔"
+                        disabled={changed}
+                        value={String(autoRefreshSec)}
+                        change={(v) => setAutoRefreshSec(Number(v))}
+                        options={[
+                          { value: "0", label: "手动刷新" },
+                          { value: "3", label: "每 3s" },
+                          { value: "5", label: "每 5s" },
+                          { value: "10", label: "每 10s" },
+                          { value: "30", label: "每 30s" },
+                        ]}
+                      />
+                    </div>
                     {kind === "table" && (
                       <IconButton label="设计表" onClick={() => open(p, "design", name)}>
                         <TableProperties size={15} />
@@ -862,6 +885,10 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                     {
                       label: "复制 CSV",
                       action: () => void writeText(resultCsv(shown)).catch((e) => fail(String(e))),
+                    },
+                    {
+                      label: "复制为 Excel / 飞书表格",
+                      action: () => void writeText(resultTsv(shown)).catch((e) => fail(String(e))),
                     },
                     {
                       label: "复制为 Markdown 表格",

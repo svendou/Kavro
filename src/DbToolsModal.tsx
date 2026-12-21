@@ -1463,6 +1463,7 @@ export function TableSpaceModal({ p, dismiss }: { p: Target; dismiss: () => void
 
 export function ShortcutsModal({ dismiss }: { dismiss: () => void }) {
   const items: [string, string][] = [
+    ["Ctrl + P", "快速跳转到任意表、视图、Redis 键或已保存查询"],
     ["Ctrl + Q", "在当前数据库新建查询"],
     ["Ctrl + Enter", "运行当前或选中的 SQL"],
     ["Ctrl + S", "保存查询 / 提交表格行修改"],
@@ -1681,17 +1682,17 @@ export function ErDiagramModal({
                 const pos = positions.get(n.name)!;
                 return (
                   <g key={n.name} transform={`translate(${pos.x},${pos.y})`}>
-                    <rect width={cardW} height={pos.h} rx="6" fill="#131922" stroke="#2c3747" />
-                    <rect width={cardW} height="28" rx="6" fill="#1b2636" />
-                    <text x="10" y="18" fill="#e5eef7" fontSize="12" fontWeight="600">
+                    <rect width={cardW} height={pos.h} rx="6" fill="var(--surface-toolbar)" stroke="var(--edge)" />
+                    <rect width={cardW} height="28" rx="6" fill="var(--surface-subtle)" />
+                    <text x="10" y="18" fill="var(--text)" fontSize="12" fontWeight="600">
                       {n.name.slice(0, 24)}
                     </text>
                     {n.cols.map((c, idx) => (
                       <g key={c.name + idx} transform={`translate(0,${34 + idx * 20})`}>
-                        <text x="10" y="13" fill={c.pk ? "#fbbf24" : "#c7d3e3"} fontSize="11">
+                        <text x="10" y="13" fill={c.pk ? "var(--accent)" : "var(--text)"} fontSize="11">
                           {(c.pk ? "🔑 " : "") + c.name.slice(0, 16)}
                         </text>
-                        <text x={cardW - 8} y="13" textAnchor="end" fill="#7c8da5" fontSize="10">
+                        <text x={cardW - 8} y="13" textAnchor="end" fill="var(--muted)" fontSize="10">
                           {c.type.slice(0, 10)}
                         </text>
                       </g>

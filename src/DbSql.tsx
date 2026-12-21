@@ -38,7 +38,18 @@ const AiModal = lazy(() => import("./DbAiModal").then((m) => ({ default: m.DbAiM
 type HistoryEntry = { sql: string; time: string };
 const recent = new Map<string, HistoryEntry[]>();
 const DRAFT_PREFIX = "kavro-sql-draft-v1:";
+const EDITOR_HEIGHT_KEY = "kavro-sql-editor-height-v1";
+const CUSTOM_SNIPPETS_KEY = "kavro-sql-snippets-v1";
 const schemaCache = new Map<string, Record<string, string[]>>();
+
+function loadCustomSnippets(): { id: string; label: string; sql: string }[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_SNIPPETS_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
 
 const SQL_SNIPPETS: { label: string; sql: string }[] = [
   { label: "分页查询", sql: "SELECT *\nFROM table_name\nORDER BY id DESC\nLIMIT 100 OFFSET 0;" },
@@ -132,6 +143,14 @@ export function DbSql({
     [paramPrompt, setParamPrompt] = useState<{ sql: string; names: string[]; values: Record<string, string> }>(),
     [historySearch, setHistorySearch] = useState(""),
     [aiOpen, setAiOpen] = useState(false),
+    [customSnippets, setCustomSnippets] = useState(loadCustomSnippets),
+    [snippetMgrOpen, setSnippetMgrOpen] = useState(false),
+    [newSnippetLabel, setNewSnippetLabel] = useState(""),
+    [newSnippetSql, setNewSnippetSql] = useState(""),
+    [editorHeight] = useState<number | undefined>(() => {
+      const n = Number(localStorage.getItem(EDITOR_HEIGHT_KEY));
+      return Number.isFinite(n) && n >= 100 && n <= 600 ? n : undefined;
+    }),
     [snippetMenu, setSnippetMenu] = useState<{ x: number; y: number }>(),
     [colSchema, setColSchema] = useState<Record<string, string[]> | undefined>(() => schemaCache.get(scope(p)));
   const [savedList, setSavedList] = useState<SavedQuery[]>();
@@ -433,6 +452,28 @@ export function DbSql({
     };
   }, [dialect, schemaSig]);
 
+  useEffect(() => {
+    const el = root.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const h = Math.round(entries[0]?.contentRect.height ?? 0);
+      if (h >= 100 && h <= 600) {
+        try {
+          localStorage.setItem(EDITOR_HEIGHT_KEY, String(h));
+        } catch {}
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  function saveCustomSnippets(next: { id: string; label: string; sql: string }[]) {
+    setCustomSnippets(next);
+    try {
+      localStorage.setItem(CUSTOM_SNIPPETS_KEY, JSON.stringify(next));
+    } catch {}
+  }
+
   function replace(sql: string) {
     const v = view.current;
     if (v) {
@@ -543,10 +584,22 @@ export function DbSql({
           contextOnly
           context={snippetMenu}
           onDismiss={() => setSnippetMenu(undefined)}
-          items={SQL_SNIPPETS.map((s) => ({
-            label: s.label,
-            action: () => insertSnippet(s.sql),
-          }))}
+          items={[
+            ...SQL_SNIPPETS.map((s) => ({
+              label: s.label,
+              action: () => insertSnippet(s.sql),
+            })),
+            ...customSnippets.map((s, idx) => ({
+              label: "★ " + s.label,
+              separated: idx === 0,
+              action: () => insertSnippet(s.sql),
+            })),
+            {
+              label: "管理自定义片段…",
+              separated: true,
+              action: () => setSnippetMgrOpen(true),
+            },
+          ]}
         />
         <IconButton label="格式化 SQL (支持选中)" onClick={formatSql}>
           <AlignLeft size={15} />
@@ -604,7 +657,73 @@ export function DbSql({
           已保存查询
         </button>
       </div>
-      <div className="db-code" ref={root} />
+      <div className="db-code" ref={root} style={editorHeight ? { height: editorHeight } : undefined} />
+      {snippetMgrOpen && (
+        <Modal title="管理自定义 SQL 片段" dismiss={() => setSnippetMgrOpen(false)}>
+          <div className="dialog-content">
+            <label className="field">
+              <span>片段名称</span>
+              <input
+                value={newSnippetLabel}
+                onChange={(e) => setNewSnippetLabel(e.target.value)}
+                placeholder="例如：近 7 天活跃用户"
+              />
+            </label>
+            <label className="field">
+              <span>SQL 内容</span>
+              <textarea
+                rows={4}
+                className="mono"
+                value={newSnippetSql}
+                onChange={(e) => setNewSnippetSql(e.target.value)}
+                placeholder="SELECT ..."
+              />
+            </label>
+            <div>
+              <button
+                type="button"
+                className="pill primary"
+                disabled={!newSnippetLabel.trim() || !newSnippetSql.trim()}
+                onClick={() => {
+                  saveCustomSnippets([
+                    { id: crypto.randomUUID(), label: newSnippetLabel.trim(), sql: newSnippetSql },
+                    ...customSnippets,
+                  ]);
+                  setNewSnippetLabel("");
+                  setNewSnippetSql("");
+                }}
+              >
+                添加片段
+              </button>
+            </div>
+            {customSnippets.map((s) => (
+              <div key={s.id} className="db-saved-row">
+                <button
+                  className="db-saved-item"
+                  onClick={() => {
+                    insertSnippet(s.sql);
+                    setSnippetMgrOpen(false);
+                  }}
+                >
+                  <strong>{s.label}</strong>
+                  <code>{s.sql}</code>
+                </button>
+                <IconButton
+                  label="删除片段"
+                  onClick={() => saveCustomSnippets(customSnippets.filter((x) => x.id !== s.id))}
+                >
+                  <Trash2 size={14} />
+                </IconButton>
+              </div>
+            ))}
+          </div>
+          <footer className="dialog-actions">
+            <button type="button" className="pill primary" onClick={() => setSnippetMgrOpen(false)}>
+              完成
+            </button>
+          </footer>
+        </Modal>
+      )}
       {aiOpen && (
         <Suspense>
           <AiModal

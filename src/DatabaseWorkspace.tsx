@@ -240,9 +240,13 @@ export function DatabaseWorkspace({
     | { kind: "userGrants"; p: Target }
     | { kind: "redisPubSub"; p: Target }
     | { kind: "backupPresets"; p: Target }
+    | { kind: "redisScan"; p: Target; pattern: string }
     | { kind: "shortcuts" }
     | { kind: "renameTable"; p: Target; table: string; draft: string }
   >();
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [quickJumpQuery, setQuickJumpQuery] = useState("");
+  const [quickJumpIdx, setQuickJumpIdx] = useState(0);
   const importQueryScopeRef = useRef<string>("");
   const importQueryRef = useRef<HTMLInputElement>(null);
   const [latencies, setLatencies] = useState<Record<string, number>>({});
@@ -1290,6 +1294,12 @@ export function DatabaseWorkspace({
       className="db-workspace"
       aria-label="数据库工作区"
       onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+          e.preventDefault();
+          setQuickJumpQuery("");
+          setQuickJumpIdx(0);
+          setQuickJumpOpen((v) => !v);
+        }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q" && activeTab && !previewOnly(activeTab.p.engine)) {
           e.preventDefault();
           open(activeTab.p);
@@ -1432,6 +1442,7 @@ export function DatabaseWorkspace({
                     if (driver(p.engine) === "Redis") {
                       extraTop.push(
                         { label: "新增 Redis 键", action: () => setToolModal({ kind: "redisNewKey", p: node.p }) },
+                        { label: "按通配符 SCAN 扫描", action: () => setToolModal({ kind: "redisScan", p: node.p, pattern: "*" }) },
                         { label: "Redis 命令", action: () => open(node.p, "view", "Redis 命令") },
                         { label: "Redis Pub/Sub", action: () => setToolModal({ kind: "redisPubSub", p: node.p }) },
                         { label: "Redis 服务器信息", action: () => setToolModal({ kind: "redisInfo", p: node.p }) },
@@ -1983,6 +1994,143 @@ export function DatabaseWorkspace({
             <ShortcutsModal dismiss={() => setToolModal(undefined)} />
           )}
         </Suspense>
+        {toolModal?.kind === "redisScan" && (
+          <Modal title="按通配符 SCAN 扫描 Redis 键" dismiss={() => setToolModal(undefined)}>
+            <form
+              className="dialog-content"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const pat = toolModal.pattern.trim() || "*";
+                const target = toolModal.p;
+                setToolModal(undefined);
+                void task(async () => {
+                  const { wire } = await import("./dbClient");
+                  const res = await request<{ rows: (string | null)[][] }>("database_document", {
+                    profile: wire(target),
+                    object: "",
+                    action: "match",
+                    value: pat,
+                  });
+                  const keys = res.rows.map((r) => r[0]).filter((k): k is string => Boolean(k));
+                  setNodes((old) => {
+                    const existing = old[scope(target)];
+                    if (!existing) return old;
+                    return {
+                      ...old,
+                      [scope(target)]: {
+                        ...existing,
+                        catalog: {
+                          ...existing.catalog,
+                          objects: keys.map((name) => ({ name, kind: "table" })),
+                        },
+                      },
+                    };
+                  });
+                });
+              }}
+            >
+              <label className="field">
+                <span>匹配模式 (MATCH)</span>
+                <input
+                  autoFocus
+                  value={toolModal.pattern}
+                  onChange={(e) =>
+                    setToolModal((o) => (o && o.kind === "redisScan" ? { ...o, pattern: e.target.value } : o))
+                  }
+                  placeholder="例如：spider-swarm:* 或 *session*"
+                />
+              </label>
+              <footer className="dialog-actions">
+                <button type="button" className="pill" onClick={() => setToolModal(undefined)}>
+                  取消
+                </button>
+                <button type="submit" className="pill primary">
+                  扫描
+                </button>
+              </footer>
+            </form>
+          </Modal>
+        )}
+        {quickJumpOpen && (() => {
+          const q = quickJumpQuery.trim().toLowerCase();
+          const allItems: { key: string; label: string; sub: string; run: () => void }[] = [];
+          for (const node of Object.values(nodes)) {
+            for (const o of node.catalog.objects) {
+              if (!q || o.name.toLowerCase().includes(q)) {
+                allItems.push({
+                  key: scope(node.p) + ":" + o.kind + ":" + o.name,
+                  label: o.name,
+                  sub: [caption(node.p), node.p.database, node.p.schema].filter(Boolean).join(" / "),
+                  run: () => open(node.p, o.kind === "view" ? "view" : "table", o.name),
+                });
+              }
+            }
+            if (!previewOnly(node.p.engine)) {
+              for (const sq of listSavedQueries(scope(node.p))) {
+                if (!q || sq.name.toLowerCase().includes(q)) {
+                  allItems.push({
+                    key: "q:" + sq.id,
+                    label: "查询 · " + sq.name,
+                    sub: [caption(node.p), node.p.database].filter(Boolean).join(" / "),
+                    run: () => open(node.p, "query", sq.name, sq.sql, sq.id),
+                  });
+                }
+              }
+            }
+          }
+          const visible = allItems.slice(0, 40);
+          return (
+            <Modal title="快速跳转到对象 (Ctrl+P)" dismiss={() => setQuickJumpOpen(false)}>
+              <div className="dialog-content">
+                <input
+                  autoFocus
+                  type="search"
+                  className="db-history-search"
+                  placeholder="输入表名、视图名、Redis Key 或已保存查询名…"
+                  value={quickJumpQuery}
+                  onChange={(e) => {
+                    setQuickJumpQuery(e.target.value);
+                    setQuickJumpIdx(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowDown" && visible.length) {
+                      e.preventDefault();
+                      setQuickJumpIdx((i) => (i + 1) % visible.length);
+                    } else if (e.key === "ArrowUp" && visible.length) {
+                      e.preventDefault();
+                      setQuickJumpIdx((i) => (i - 1 + visible.length) % visible.length);
+                    } else if (e.key === "Enter" && visible[quickJumpIdx]) {
+                      e.preventDefault();
+                      visible[quickJumpIdx].run();
+                      setQuickJumpOpen(false);
+                    }
+                  }}
+                />
+                <div className="db-find-db-results">
+                  {visible.map((item, idx) => (
+                    <div
+                      key={item.key}
+                      className="db-saved-row"
+                      data-selected={idx === quickJumpIdx || undefined}
+                    >
+                      <button
+                        className="db-saved-item"
+                        onClick={() => {
+                          item.run();
+                          setQuickJumpOpen(false);
+                        }}
+                      >
+                        <strong>{item.label}</strong>
+                        <code>{item.sub}</code>
+                      </button>
+                    </div>
+                  ))}
+                  {!visible.length && <p className="muted">没有匹配的已加载对象</p>}
+                </div>
+              </div>
+            </Modal>
+          );
+        })()}
         {toolModal?.kind === "renameTable" && (
           <Modal title={`重命名表 · ${toolModal.table}`} dismiss={() => setToolModal(undefined)}>
             <form

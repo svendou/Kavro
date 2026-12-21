@@ -5,14 +5,18 @@ import {
   computeNumericStats,
   extractSqlParams,
   formatHexBytes,
+  formatUnixTimestamp,
   generateDataDictionary,
   generateMockValue,
   parseNavicatNcx,
   resultMarkdown,
+  resultTsv,
   singleTableFromSelect,
   substituteSqlParams,
   transformSqlCase,
+  tryDecodeBase64Text,
   tryDecodeMsgPack,
+  tryDecodeUrlText,
 } from "./dbExtraUtils.ts";
 
 test("computeNumericStats computes sum, avg, min, max and skips non-numeric values", () => {
@@ -97,4 +101,8 @@ test("resultMarkdown, singleTableFromSelect, formatHexBytes and generateMockValu
   assert.equal(generateMockValue("price", "decimal(10,2)", 1), "25.00");
   // MsgPack: {"a": 1} => 0x81, 0xa1, 'a'(0x61), 0x01
   assert.deepEqual(tryDecodeMsgPack(new Uint8Array([0x81, 0xa1, 0x61, 0x01])), { a: 1 });
+  assert.ok(formatUnixTimestamp("1700000000")?.startsWith("2023-11-"));
+  assert.equal(tryDecodeBase64Text("aGVsbG8="), "hello");
+  assert.equal(tryDecodeUrlText("a%20b%E4%B8%AD"), "a b中");
+  assert.equal(resultTsv({ columns: ["a", "b"], rows: [["1", "2\t3"]] }), "a\tb\n1\t2 3");
 });

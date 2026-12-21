@@ -473,3 +473,42 @@ export function generateMockValue(colName: string, colType: string, idx: number)
   if (/url|link|avatar/.test(n)) return `https://example.com/item/${idx + 1}`;
   return `${colName}_${idx + 1}`;
 }
+
+export function formatUnixTimestamp(val: string): string | null {
+  const s = val.trim();
+  if (!/^\d{10}(\d{3})?$/.test(s)) return null;
+  const ms = s.length === 10 ? Number(s) * 1000 : Number(s);
+  if (ms < 946684800000 || ms > 4102444800000) return null; // 2000-01-01 ~ 2100-01-01
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function tryDecodeBase64Text(val: string): string | null {
+  const s = val.trim();
+  if (s.length < 4 || s.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(s)) return null;
+  try {
+    const bytes = decodeBase64Bytes(s);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+export function tryDecodeUrlText(val: string): string | null {
+  if (!/%[0-9A-Fa-f]{2}/.test(val)) return null;
+  try {
+    const decoded = decodeURIComponent(val);
+    return decoded !== val ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resultTsv(page: { columns: string[]; rows: (string | null)[][] }): string {
+  const clean = (v: string | null) => (v ?? "").replace(/[\t\r\n]+/g, " ");
+  return [
+    page.columns.map(clean).join("\t"),
+    ...page.rows.map((r) => r.map(clean).join("\t")),
+  ].join("\n");
+}

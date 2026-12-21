@@ -1,5 +1,5 @@
-# Kavro v0.7.26
+# Kavro v0.7.27
 
-- 新增 AI SQL 助手（支持 OpenAI 兼容 / DeepSeek / 本地 Ollama）：自然语言生成 SQL、结合表结构优化慢查询与修复报错。
-- 新增 MySQL / PostgreSQL 可视化「用户与权限管理」面板与「快捷备份预设」，支持已保存查询的 JSON / SQL 导入导出。
-- Redis 新增 MessagePack 自动解码、Python Pickle 识别、Pub/Sub 频道发布调试与命名空间目录键导出。
+- 新增数据表与 Redis 键「定时自动刷新」开关（3s / 5s / 10s / 30s），以及 `Ctrl+P` 数据库对象全局快捷跳转面板。
+- 值查看器新增 Unix 时间戳自动换算、Base64 解码与 URL 解码；支持一键复制为 Excel / 飞书表格（TSV）。
+- SQL 编辑器新增高度记忆与可自定义个人片段库；Redis 新增按通配符 `SCAN` 扫描；ER 关系图与全部提示样式完成浅色主题自适应。

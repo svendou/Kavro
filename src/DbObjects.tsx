@@ -9,6 +9,7 @@ import {
   decodeBase64Bytes,
   extractReadableStrings,
   formatHexBytes,
+  formatUnixTimestamp,
   isPythonPickle,
   magicHeaderHex,
   tryDecodeMsgPack,
@@ -84,6 +85,7 @@ export function DbObjects({
     mode: "json" | "text";
   } | null>(null);
   const [refreshFlash, setRefreshFlash] = useState(false);
+  const [autoSec, setAutoSec] = useState(0);
   const [pending, confirm] = useState(false),
     [busy, wait] = useState(false);
   const isBusy = busy || Boolean(loading);
@@ -216,6 +218,14 @@ export function DbObjects({
     setRefreshFlash(true);
     window.setTimeout(() => setRefreshFlash(false), 1200);
   }
+
+  useEffect(() => {
+    if (!isRedisKey || !autoSec) return;
+    const id = window.setInterval(() => {
+      if (!isBusy) reloadKey?.();
+    }, autoSec * 1000);
+    return () => window.clearInterval(id);
+  }, [isRedisKey, autoSec, isBusy]);
 
   // Dedicated Redis Key Workbench (fixes garbled 1-row table & cluttered toolbar)
   if (isRedisKey) {
@@ -352,6 +362,19 @@ export function DbObjects({
             </button>
           </div>
           {refreshFlash && !isBusy && <small className="db-refresh-hint">已刷新</small>}
+          <div className="db-autorefresh-picker">
+            <SelectField
+              label="Redis 自动刷新"
+              value={String(autoSec)}
+              change={(v) => setAutoSec(Number(v))}
+              options={[
+                { value: "0", label: "手动" },
+                { value: "3", label: "3s" },
+                { value: "5", label: "5s" },
+                { value: "10", label: "10s" },
+              ]}
+            />
+          </div>
           <IconButton label="刷新键值" disabled={isBusy} onClick={triggerReloadKey}>
             <RefreshCw size={14} className={isBusy ? "db-spin" : undefined} />
           </IconButton>
@@ -606,6 +629,7 @@ export function DbObjects({
                 {rawBytes
                   ? `原始 ${rawBytes.length} 字节` + (decompressedCodec ? ` · 解压后 ${keyDraft.length} 字符` : "")
                   : `${keyDraft.length} 字符 · ${new TextEncoder().encode(keyDraft).length} 字节`}
+                {formatUnixTimestamp(keyDraft) ? ` · 时间戳: ${formatUnixTimestamp(keyDraft)}` : ""}
               </span>
               <div className="db-redis-save-actions">
                 <button

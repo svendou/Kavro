@@ -2100,6 +2100,31 @@ dialog.modal[open]:has(.db-picker) {
   display: flex;
   flex-direction: column;
 }
+.db-autorefresh-picker .select-field {
+  min-width: 72px;
+  max-width: 92px;
+}
+.db-autorefresh-picker .select-field > button {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.db-saved-row[data-selected="true"] {
+  border-radius: var(--control-radius);
+  background: var(--surface-selected);
+}
+[data-theme="light"] .db-redis-binary-hint {
+  color: #b45309;
+}
+[data-theme="light"] .db-ok-box {
+  color: #15803d;
+}
+[data-theme="light"] .db-grid td[data-explain-warn="danger"] {
+  color: #b91c1c;
+}
+[data-theme="light"] .db-grid td[data-explain-warn="warn"] {
+  color: #b45309;
+}
 .db-grid-wrap .db-row-tools {
   min-height: 36px;
   height: auto;
