@@ -8,7 +8,7 @@ import {
   RefreshCw,
   TableProperties,
   FileCode2,
-  Funnel,
+  Filter,
 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
@@ -398,7 +398,7 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                     aria-expanded={filterOpen}
                     onClick={() => setFilterOpen((open) => !open)}
                   >
-                    <Funnel size={14} /> 筛选{where ? " (1)" : ""}
+                    <Filter size={14} /> 筛选{where ? " (1)" : ""}
                   </button>
                 )}
                 <input
