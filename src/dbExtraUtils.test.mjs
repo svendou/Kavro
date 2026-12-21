@@ -17,6 +17,7 @@ import {
   tryDecodeBase64Text,
   tryDecodeMsgPack,
   tryDecodeUrlText,
+  tryDecompressBytes,
 } from "./dbExtraUtils.ts";
 
 test("computeNumericStats computes sum, avg, min, max and skips non-numeric values", () => {
@@ -105,4 +106,14 @@ test("resultMarkdown, singleTableFromSelect, formatHexBytes and generateMockValu
   assert.equal(tryDecodeBase64Text("aGVsbG8="), "hello");
   assert.equal(tryDecodeUrlText("a%20b%E4%B8%AD"), "a b中");
   assert.equal(resultTsv({ columns: ["a", "b"], rows: [["1", "2\t3"]] }), "a\tb\n1\t2 3");
+});
+
+test("tryDecompressBytes decompresses large (>200KB) gzip JSON payload without stream deadlock", async () => {
+  const bigJson = JSON.stringify({ items: Array.from({ length: 4000 }, (_, i) => ({ id: i, text: "hello world " + i })) });
+  const compressed = new Uint8Array(
+    await new Response(new Blob([bigJson]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer(),
+  );
+  const res = await tryDecompressBytes(compressed);
+  assert.equal(res?.codec, "gzip");
+  assert.equal(res?.text, bigJson);
 });

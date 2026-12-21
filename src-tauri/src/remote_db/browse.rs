@@ -277,7 +277,7 @@ async fn redis_scan(p: &Profile, object: Option<&str>, pattern: &str) -> ResultP
                 let bytes: Vec<u8> = redis::cmd("GETRANGE")
                     .arg(key)
                     .arg(0)
-                    .arg(524287)
+                    .arg(2097151)
                     .query_async(&mut conn)
                     .await?;
                 let is_plain_text = std::str::from_utf8(&bytes).is_ok_and(|s| {

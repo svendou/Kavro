@@ -422,11 +422,11 @@ export async function tryDecompressBytes(
   attempts.push({ codec: "deflate-raw", offset: 0 });
   for (const { codec, offset } of attempts) {
     try {
-      const ds = new DecompressionStream(codec);
-      const writer = ds.writable.getWriter();
-      await writer.write((offset ? bytes.subarray(offset) : bytes) as unknown as BufferSource);
-      await writer.close();
-      const out = await new Response(ds.readable).arrayBuffer();
+      const slice = offset ? bytes.subarray(offset) : bytes;
+      const stream = new Blob([slice as unknown as BlobPart])
+        .stream()
+        .pipeThrough(new DecompressionStream(codec));
+      const out = await new Response(stream).arrayBuffer();
       const text = new TextDecoder("utf-8", { fatal: false }).decode(out);
       if (text.length) return { codec: codec === "gzip" ? "gzip" : "deflate", text };
     } catch {
