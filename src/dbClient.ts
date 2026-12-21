@@ -6,6 +6,10 @@ export const targetLabel = (p: Target) =>
   [caption(p), p.engine === "SQLite" ? p.path : p.user + "@" + p.host + ":" + p.port, p.database, p.schema]
     .filter(Boolean)
     .join(" / ");
+export const shortTargetLabel = (p: Target) =>
+  p.engine === "SQLite"
+    ? caption(p)
+    : [caption(p), p.database, p.schema].filter(Boolean).join(" / ");
 export type Page = RemotePage & { affected?: number };
 export type Catalog = {
   path: string;

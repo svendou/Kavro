@@ -942,28 +942,41 @@ dialog.modal[open]:has(.db-picker) {
 }
 
 .db-filter-panel {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 8px 10px;
-  border-top: 1px solid var(--edge);
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--edge);
   background: color-mix(in srgb, var(--surface-subtle) 72%, transparent);
 }
-.db-filter-panel select,
-.db-filter-panel input {
-  min-width: 112px;
+.db-filter-panel .select-field {
+  min-width: 116px;
+  max-width: 200px;
+}
+.db-filter-panel input:not([type="checkbox"]) {
+  min-width: 150px;
+  max-width: 260px;
   height: 30px;
   padding: 4px 8px;
-  border: 1px solid var(--edge);
-  border-radius: 6px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--control-radius);
+  outline: 0;
   color: var(--text);
-  background: var(--surface-sidebar);
+  background: var(--recess);
   font: inherit;
+  font-size: 13px;
+}
+.db-filter-panel input:not([type="checkbox"]):focus-visible {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.14);
 }
 .db-filter-panel input.db-filter-advanced {
-  min-width: min(360px, 100%);
+  min-width: min(320px, 100%);
+  max-width: none;
   flex: 1;
 }
 .db-filter-check {
@@ -976,63 +989,61 @@ dialog.modal[open]:has(.db-picker) {
   min-width: 15px;
   width: 15px;
   height: 15px;
+  accent-color: var(--accent);
 }
 .db-filter-toggle {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
-@media (max-width: 700px) {
-  .db-filter-panel > :is(select, input, button) {
-    flex: 1 1 140px;
-  }
+.db-filter-mode {
+  margin-left: auto;
 }
-
-.db-edit-toolbar {
+.db-grid-footer {
   flex: none;
-  min-height: 36px;
-  justify-content: flex-start;
-  padding: 3px 8px;
-  border-top: 1px solid var(--edge);
-  background: color-mix(in srgb, var(--surface-subtle) 70%, transparent);
-}
-.db-filter-bar {
   display: flex;
   align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--edge);
-  background: var(--surface-subtle);
+  gap: 10px;
+  min-height: 38px;
+  padding: 3px 10px;
+  border-top: 1px solid var(--edge);
+  background: var(--surface-toolbar);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
 }
-.db-filter-bar .db-filter-panel {
-  display: contents;
+.db-grid-footer .db-status-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.db-page-controls { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
-.db-page-controls .select-field { min-width: 74px; }
-/* Database workbench layout guardrails */
+.db-grid-footer .db-status-meta {
+  flex: none;
+}
+.db-page-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.db-page-controls .select-field {
+  min-width: 74px;
+}
 .db-grid-wrap .db-row-tools {
   min-height: 36px;
   height: auto;
   flex-wrap: wrap;
   overflow: visible;
   align-content: center;
-  padding: 4px 8px;
+  padding: 4px 10px;
 }
-.db-grid-wrap .db-row-tools > * { flex: 0 0 auto; }
-.db-grid-wrap .db-row-tools .db-export { margin-left: auto; }
-.db-grid-wrap .db-edit-toolbar { order: 3; }
-.db-grid-wrap .db-grid { order: 2; }
-.db-grid-wrap .db-row-tools { order: 1; }
-.db-grid-wrap + .db-result-status { order: 4; }
-.db-filter-panel {
-  min-height: 36px;
-  border: 0;
-  border-radius: 0;
-  box-shadow: inset 0 1px var(--edge), inset 0 -1px var(--edge);
+.db-grid-wrap .db-row-tools > * {
+  flex: 0 0 auto;
 }
-.db-filter-panel select,
-.db-filter-panel input { min-height: 30px; font-size: 13px; }
+.db-grid-wrap .db-row-tools .db-export {
+  margin-left: auto;
+}
 @media (prefers-reduced-motion: reduce) {
   .db-workspace *, .db-workspace *::before, .db-workspace *::after {
     animation-duration: .01ms !important;

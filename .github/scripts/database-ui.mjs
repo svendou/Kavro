@@ -131,9 +131,12 @@ try {
   await page.getByLabel("筛选对象").fill("");
   await txt("app").click();
   await txt("users").dblclick();
+  await btn("筛选").click();
+  await btn("手写 WHERE").click();
   await page.getByLabel("服务端 WHERE").fill("id = 1");
   await page.getByLabel("服务端 WHERE").press("Enter");
   await page.waitForFunction(() => window.calls.at(-1)?.sql.includes("WHERE id = 1"));
+  await page.locator(".db-filter-toggle").click();
   const header = page.locator(".db-width button").last();
   for (const state of ["ascending", "descending", "none"]) {
     await header.click();

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
+import { Compartment } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { editorTheme, loadSqlLanguage } from "./codeEditor";
 import { IconButton, Modal } from "./ui";
@@ -10,19 +11,22 @@ import { scope, type Target } from "./dbClient";
 const recent = new Map<string, string[]>();
 export function DbSql({
   p,
+  tables,
   seed,
   execute,
   busy,
   fail,
 }: {
   p: Target;
+  tables?: string[];
   seed?: string;
   execute: (sql: string) => void;
   busy: boolean;
   fail: (e: string) => void;
 }) {
   const root = useRef<HTMLDivElement>(null),
-    view = useRef<EditorView | null>(null);
+    view = useRef<EditorView | null>(null),
+    lang = useRef(new Compartment());
   const [history, isHistory] = useState(false),
     [renaming, rename] = useState<string>(),
     [title, setTitle] = useState("");
@@ -83,14 +87,19 @@ export function DbSql({
   const current = useRef(run);
   current.current = run;
   const engine = driver(p.engine);
+  const dialect = engine === "PostgreSQL" ? "postgresql" : engine === "SQLite" ? "sqlite" : "mysql";
+  const tableKey = (tables ?? []).join("\0");
+  const tablesRef = useRef(tables);
+  tablesRef.current = tables;
   useEffect(() => {
     let cancelled = false;
     const initial = view.current?.state.doc.toString() ?? seed ?? "";
-    void loadSqlLanguage(
-      engine === "PostgreSQL" ? "postgresql" : engine === "SQLite" ? "sqlite" : "mysql",
-    ).then((language) => {
+    const snapshot = tablesRef.current;
+    const initialKey = (snapshot ?? []).join("\0");
+    const schema = snapshot?.length ? Object.fromEntries(snapshot.map((t) => [t, [] as string[]])) : undefined;
+    void loadSqlLanguage(dialect, schema).then((language) => {
       if (cancelled) return;
-      view.current = new EditorView({
+      const created = new EditorView({
         parent: root.current!,
         doc: initial,
         extensions: [
@@ -104,17 +113,42 @@ export function DbSql({
             },
           ]),
           basicSetup,
-          language,
+          lang.current.of(language),
           EditorView.contentAttributes.of({ "aria-label": "SQL 编辑器" }),
           editorTheme(),
         ],
       });
+      view.current = created;
+      const latest = tablesRef.current;
+      if ((latest ?? []).join("\0") !== initialKey) {
+        const nextSchema = latest?.length ? Object.fromEntries(latest.map((t) => [t, [] as string[]])) : undefined;
+        void loadSqlLanguage(dialect, nextSchema).then((nextLang) => {
+          if (!cancelled && view.current === created) {
+            created.dispatch({ effects: lang.current.reconfigure(nextLang) });
+          }
+        });
+      }
     });
     return () => {
       cancelled = true;
       view.current?.destroy();
+      view.current = null;
     };
-  }, [engine, identity]);
+  }, [dialect, identity]);
+  useEffect(() => {
+    const v = view.current;
+    if (!v) return;
+    let cancelled = false;
+    const schema = tables?.length ? Object.fromEntries(tables.map((t) => [t, [] as string[]])) : undefined;
+    void loadSqlLanguage(dialect, schema).then((language) => {
+      if (!cancelled && view.current === v) {
+        v.dispatch({ effects: lang.current.reconfigure(language) });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dialect, tableKey]);
   function replace(sql: string) {
     const v = view.current;
     if (v) {

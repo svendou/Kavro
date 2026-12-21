@@ -925,6 +925,7 @@ export function DatabaseWorkspace({
             <DbDocument
               tab={t}
               targets={targets}
+              tables={nodes[scope(t.p)]?.catalog.objects.map((o) => o.name)}
               open={open}
               dirty={(changed) => {
                 if (changed) dirty.current.add(t.id);

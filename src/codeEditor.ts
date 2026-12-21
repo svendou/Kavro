@@ -6,9 +6,13 @@ import {Compartment} from "@codemirror/state";
 import type { Extension } from "@codemirror/state";
 import type { SqlScriptType } from "./scriptType";
 
-export async function loadSqlLanguage(type: SqlScriptType = "sql") {
+export async function loadSqlLanguage(
+  type: SqlScriptType = "sql",
+  schema?: Record<string, readonly string[]>,
+) {
   const { sql, StandardSQL, MySQL, PostgreSQL, SQLite, MSSQL } = await import("@codemirror/lang-sql");
-  return sql({ dialect: { sql: StandardSQL, mysql: MySQL, postgresql: PostgreSQL, sqlite: SQLite, mssql: MSSQL }[type] });
+  const dialect = { sql: StandardSQL, mysql: MySQL, postgresql: PostgreSQL, sqlite: SQLite, mssql: MSSQL }[type];
+  return sql(schema ? { dialect, schema } : { dialect });
 }
 
 export function editorTheme(_initial?:boolean) {

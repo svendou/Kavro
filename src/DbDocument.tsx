@@ -2,23 +2,19 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
-  Copy,
-  FileJson,
-  FileSpreadsheet,
   RefreshCw,
   TableProperties,
-  FileCode2,
   Filter,
 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
-import { caption, previewOnly } from "./DatabaseConnect";
+import { previewOnly } from "./DatabaseConnect";
 import { type Target, query, structure, type Structure, type Page, scope, ident, quoteIdent } from "./dbClient";
 import { download, inserts } from "./dbDump";
 import { ActionMenu } from "./ui";
 import { request } from "./data";
 import { wire } from "./dbClient";
-import { targetLabel } from "./dbClient";
+import { targetLabel, shortTargetLabel } from "./dbClient";
 import { DbGrid } from "./DbGrid";
 import { DbDesign } from "./DbDesign";
 import { DbObjects } from "./DbObjects";
@@ -31,12 +27,13 @@ type Result = { page: Page; offset: number; sql: string; write: boolean };
 type Props = {
   tab: { p: Target; kind: Kind; name: string; seed?: string };
   targets: Target[];
+  tables?: string[];
   open: (p: Target, kind: Kind, name: string, seed?: string) => void;
   refresh: () => Promise<unknown>;
   dirty: (changed: boolean) => void;
   retarget: (p: Target) => void;
 };
-export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Props) {
+export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarget }: Props) {
   const { p, kind, name } = tab;
   const preview = previewOnly(p.engine),
     editor = kind === "query",
@@ -49,7 +46,6 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
   const [results, setResults] = useState<Result[]>([]),
     [index, choose] = useState(0);
   const [error, fail] = useState(""),
-    [filter, search] = useState(""),
     [where, setWhere] = useState(""),
     [whereDraft, setWhereDraft] = useState(""),
     [filterOpen, setFilterOpen] = useState(false),
@@ -236,13 +232,7 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
       fail(String(e));
     }
   }
-  const shown =
-    page && filter
-      ? {
-          ...page,
-          rows: page.rows.filter((row) => row.some((v) => v?.toLowerCase().includes(filter.toLowerCase()))),
-        }
-      : page;
+  const shown = page;
   return (
     <>
       {(editor || design || !page || preview) && (
@@ -253,7 +243,7 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                 label="目标数据库"
                 disabled={busy}
                 value={scope(p)}
-                options={engines.map((v) => ({ value: scope(v), label: targetLabel(v) }))}
+                options={engines.map((v) => ({ value: scope(v), label: shortTargetLabel(v) }))}
                 change={(id) => {
                   retarget(engines.find((v) => scope(v) === id)!);
                   setResults([]);
@@ -297,7 +287,7 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
       )}
       {editor && (
         <Suspense>
-          <Sql p={p} seed={tab.seed} execute={run} busy={busy} fail={fail} />
+          <Sql p={p} tables={tables} seed={tab.seed} execute={run} busy={busy} fail={fail} />
         </Suspense>
       )}
       {["Redis", "MongoDB"].includes(driver(p.engine)) && (
@@ -402,39 +392,16 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                     className={"pill db-filter-toggle" + (where ? " primary" : "")}
                     disabled={busy || changed}
                     aria-expanded={filterOpen}
-                    onClick={() => setFilterOpen((open) => !open)}
+                    onClick={() =>
+                      setFilterOpen((open) => {
+                        if (!open && !filterField && filterFields.length) setFilterField(filterFields[0]);
+                        return !open;
+                      })
+                    }
                   >
                     <Filter size={14} /> 筛选{where ? " (1)" : ""}
                   </button>
                 )}
-                {kind === "table" && !preview && (
-                  <input
-                    className="db-where-compat"
-                    type="search"
-                    value={whereDraft}
-                    disabled={busy || changed}
-                    aria-label="服务端 WHERE"
-                    placeholder="高级 WHERE"
-                    onChange={(e) => setWhereDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== "Enter") return;
-                      e.preventDefault();
-                      try {
-                        applyWhereDraft();
-                      } catch (e) {
-                        fail(String(e));
-                      }
-                    }}
-                  />
-                )}
-                <input
-                  type="search"
-                  value={filter}
-                  disabled={changed}
-                  aria-label="筛选当前页"
-                  placeholder="筛选当前页"
-                  onChange={(e) => search(e.target.value)}
-                />
                 <button
                   className="pill db-export"
                   onClick={(e) => {
@@ -468,8 +435,118 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                       : []),
                   ]}
                 />
+              </>
+            }
+            belowTools={
+              kind === "table" &&
+              !preview &&
+              filterOpen && (
+                <div className="db-filter-panel" role="search" aria-label="表格筛选">
+                  <label className="db-filter-check">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(filterField)}
+                      onChange={(e) => setFilterField(e.target.checked ? (filterFields[0] ?? "") : "")}
+                    />
+                  </label>
+                  {!filterAdvanced ? (
+                    <>
+                      <SelectField
+                        label="筛选字段"
+                        value={filterField}
+                        change={setFilterField}
+                        options={[
+                          { value: "", label: "选择字段" },
+                          ...filterFields.map((field) => ({ value: field, label: field })),
+                        ]}
+                      />
+                      <SelectField
+                        label="筛选运算符"
+                        value={filterOperator}
+                        change={setFilterOperator}
+                        options={[
+                          { value: "contains", label: "包含" },
+                          { value: "equals", label: "等于" },
+                          { value: "not_equals", label: "不等于" },
+                          { value: "greater", label: "大于" },
+                          { value: "less", label: "小于" },
+                          { value: "empty", label: "为空" },
+                        ]}
+                      />
+                      <input
+                        type="search"
+                        aria-label="筛选值"
+                        value={filterValue}
+                        disabled={filterOperator === "empty"}
+                        placeholder={filterOperator === "empty" ? "无需输入" : "输入值，回车筛选"}
+                        onChange={(e) => setFilterValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            applyFilter();
+                          }
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <input
+                      className="db-filter-advanced"
+                      type="search"
+                      aria-label="服务端 WHERE"
+                      value={whereDraft}
+                      placeholder="输入 WHERE 条件，例如 id > 10 AND enabled = 1"
+                      onChange={(e) => setWhereDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          applyFilter();
+                        }
+                      }}
+                    />
+                  )}
+                  <button type="button" className="pill primary" disabled={busy || changed} onClick={applyFilter}>
+                    应用
+                  </button>
+                  <button
+                    type="button"
+                    className="pill"
+                    disabled={busy || changed || !where}
+                    onClick={clearFilter}
+                  >
+                    清除
+                  </button>
+                  <button
+                    type="button"
+                    className="pill db-filter-mode"
+                    onClick={() => setFilterAdvanced((advanced) => !advanced)}
+                  >
+                    {filterAdvanced ? "可视化筛选" : "手写 WHERE"}
+                  </button>
+                </div>
+              )
+            }
+            footer={
+              <>
+                <span className="db-status-path" title={targetLabel(p)}>
+                  {p.engine === "SQLite"
+                    ? p.path
+                    : [p.user + "@" + p.host + ":" + p.port, p.database, p.schema].filter(Boolean).join(" / ")}
+                </span>
+                <span className="db-status-meta">
+                  {busy
+                    ? "处理中…"
+                    : (result.write
+                        ? "影响 " + page.affected + " 行"
+                        : shown.rows.length
+                          ? "第 " + (result.offset + 1) + "–" + (result.offset + shown.rows.length) + " 行"
+                          : "0 行") +
+                      " · " +
+                      page.elapsedMs +
+                      " ms" +
+                      (page.hasMore ? " · 还有更多" : "")}
+                </span>
                 {!preview && !result.write && (
-                  <>
+                  <div className="db-page-controls">
                     <SelectField
                       label="每页行数"
                       disabled={busy || changed}
@@ -494,43 +571,8 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                     >
                       <ChevronRight size={15} />
                     </IconButton>
-                  </>
+                  </div>
                 )}
-                            {kind === "table" && !preview && filterOpen && (
-              <div className="db-filter-panel" role="search" aria-label="表格筛选">
-                <label className="db-filter-check">
-                  <input type="checkbox" checked={Boolean(filterField)} onChange={(e) => setFilterField(e.target.checked ? filterFields[0] ?? "" : "")} />
-                </label>
-                {!filterAdvanced ? (
-                  <>
-                    <select aria-label="筛选字段" value={filterField} onChange={(e) => setFilterField(e.target.value)}>
-                      <option value="">字段名</option>
-                      {filterFields.map((field) => <option key={field} value={field}>{field}</option>)}
-                    </select>
-                    <select aria-label="筛选运算符" value={filterOperator} onChange={(e) => setFilterOperator(e.target.value)}>
-                      <option value="contains">包含</option>
-                      <option value="equals">等于</option>
-                      <option value="not_equals">不等于</option>
-                      <option value="greater">大于</option>
-                      <option value="less">小于</option>
-                      <option value="empty">为空</option>
-                    </select>
-                    <input type="search" aria-label="筛选值" value={filterValue} disabled={filterOperator === "empty"}
-                      placeholder={filterOperator === "empty" ? "无需输入" : "输入值"} onChange={(e) => setFilterValue(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyFilter(); } }} />
-                  </>
-                ) : (
-                  <input className="db-filter-advanced" type="search" aria-label="手写 WHERE" value={whereDraft}
-                    placeholder="输入 WHERE 条件，不含 WHERE 关键字" onChange={(e) => setWhereDraft(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyFilter(); } }} />
-                )}
-                <button type="button" className="pill primary" disabled={busy || changed} onClick={applyFilter}>应用</button>
-                <button type="button" className="pill" disabled={busy || changed || !where} onClick={clearFilter}>清除</button>
-                <button type="button" className="pill db-filter-mode" onClick={() => setFilterAdvanced((advanced) => !advanced)}>
-                  {filterAdvanced ? "可视化筛选" : "手写 WHERE"}
-                </button>
-              </div>
-            )}
               </>
             }
             sort={
@@ -568,24 +610,6 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
             }}
             reload={() => void load([result.sql], result.offset)}
           />
-          <footer className="db-result-status">
-            <span title={targetLabel(p)}>
-              {p.engine === "SQLite"
-                ? p.path
-                : [p.user + "@" + p.host + ":" + p.port, p.database, p.schema].filter(Boolean).join(" / ")}
-            </span>
-            {busy
-              ? "处理中…"
-              : (result.write
-                  ? "影响 " + page.affected + " 行"
-                  : shown.rows.length
-                    ? "第 " + (result.offset + 1) + "–" + (result.offset + shown.rows.length) + " 行"
-                    : "0 行") +
-                " · " +
-                page.elapsedMs +
-                " ms" +
-                (page.hasMore ? " · 还有更多" : "")}
-          </footer>
         </>
       )}
       {pending && (
