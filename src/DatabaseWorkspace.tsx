@@ -3,7 +3,7 @@ import {
   Copy,
   Trash2,
   ChevronRight,
-  Columns3,
+  TableProperties,
   Database,
   Eye,
   Plus,
@@ -69,7 +69,7 @@ function menuIcon(label: string) {
         复制名称: Copy,
         删除表: Trash2,
         清空表: Trash2,
-        设计表: Columns3,
+        设计表: TableProperties,
         打开数据: Table2,
       } as Record<string, typeof FileCode2>
     )[label] ?? (label.startsWith("清空表") || label.startsWith("删除表") ? Trash2 : label === "复制 DDL" ? FileCode2 : Download);
@@ -455,6 +455,14 @@ export function DatabaseWorkspace({
     if (!previewOnly(p.engine)) actions.unshift({ label: "新建查询", action: () => open(p) });
     return (
       <>
+        {!previewOnly(p.engine) && (
+          <div className="db-query-entry">
+            <button onClick={() => open(p)}>
+              <FileCode2 size={14} />
+              新建查询
+            </button>
+          </div>
+        )}
         {catalog.schemas?.map((schema) => {
           const target = { ...p, schema },
             loaded = nodes[scope(target)];
@@ -711,7 +719,7 @@ export function DatabaseWorkspace({
                         <ChevronRight size={14} />
                       </button>
                       <span data-online={!!node}>
-                        <DbIcon engine={p.engine} />
+                        <DbIcon engine={p.engine} size={18} />
                       </span>
                       <span className="db-instance-name">{caption(p)}</span>
                       {pending.has(p.id) && <small role="status">连接中…</small>}

@@ -315,7 +315,6 @@ macro_rules! read_page {
     ($pool:expr,$sql:expr,$cell:ident,$begin:ident,$size:expr,$skip:expr) => {{
         let mut lease = Lease(Some($pool.acquire().await.map_err(|e| e.to_string())?));
         let db = lease.0.as_mut().unwrap();
-        $begin(db).await?;
         let mut stream = db.fetch($sql.as_str());
         let mut page = Page {
             page_size: $size,
@@ -356,7 +355,13 @@ macro_rules! read_page {
                                 | "TINYBLOB"
                         );
                         Some(match std::str::from_utf8(v) {
-                            Ok(s) if !binary => s.to_owned(),
+                            Ok(s)
+                                if !binary
+                                    || (!matches!(row.column(i).type_info().name(), "BYTEA")
+                                        && !s.contains('\0')) =>
+                            {
+                                s.to_owned()
+                            }
                             _ => blob_preview(row.column(i).type_info().name(), v),
                         })
                     }
@@ -365,7 +370,6 @@ macro_rules! read_page {
             page.rows.push(cells)
         }
         drop(stream);
-        db.execute("ROLLBACK").await.map_err(|e| e.to_string())?;
         drop(lease.0.take());
         Ok(page)
     }};
@@ -545,7 +549,8 @@ async fn write(pool: Pools, sql: String) -> Result<Page, String> {
                                             | "VARBINARY"
                                             | "MEDIUMBLOB"
                                             | "TINYBLOB"
-                                    ) =>
+                                    ) || (!matches!(row.column(i).type_info().name(), "BYTEA")
+                                        && !text.contains('\0')) =>
                                 {
                                     text.to_owned()
                                 }

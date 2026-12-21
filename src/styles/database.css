@@ -108,6 +108,15 @@
   color: var(--accent);
   background: var(--accent-soft);
 }
+.db-query-entry {
+  margin: 3px 2px;
+}
+.db-query-entry button {
+  width: 100%;
+  justify-content: flex-start;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
 
 .db-tree button,
 .db-tree button:first-child {
@@ -929,5 +938,52 @@ dialog.modal[open]:has(.db-picker) {
 @container (max-width: 330px) {
   .db-pair {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.db-filter-panel {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-top: 1px solid var(--edge);
+  border-bottom: 1px solid var(--edge);
+  background: color-mix(in srgb, var(--surface-subtle) 72%, transparent);
+}
+.db-filter-panel select,
+.db-filter-panel input {
+  min-width: 112px;
+  height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface-sidebar);
+  font: inherit;
+}
+.db-filter-panel input.db-filter-advanced {
+  min-width: min(360px, 100%);
+  flex: 1;
+}
+.db-filter-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+}
+.db-filter-check input {
+  min-width: 15px;
+  width: 15px;
+  height: 15px;
+}
+.db-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+@media (max-width: 700px) {
+  .db-filter-panel > :is(select, input, button) {
+    flex: 1 1 140px;
   }
 }
