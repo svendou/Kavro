@@ -438,6 +438,26 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                     <Filter size={14} /> 筛选{where ? " (1)" : ""}
                   </button>
                 )}
+                {kind === "table" && !preview && (
+                  <input
+                    className="db-where-compat"
+                    type="search"
+                    value={whereDraft}
+                    disabled={busy || changed}
+                    aria-label="服务端 WHERE"
+                    placeholder="高级 WHERE"
+                    onChange={(e) => setWhereDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return;
+                      e.preventDefault();
+                      try {
+                        applyWhereDraft();
+                      } catch (e) {
+                        fail(String(e));
+                      }
+                    }}
+                  />
+                )}
                 <button
                   className="pill db-export"
                   onClick={(e) => {
