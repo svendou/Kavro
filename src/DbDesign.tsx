@@ -56,7 +56,8 @@ export function DbDesign({
     const sqlType = t + (length ? "(" + length + ")" : "");
     const nulls = data.has("nullable") ? " NULL" : " NOT NULL";
     const defaults = def
-      ? " DEFAULT " + (/^(NULL|CURRENT_TIMESTAMP|-?\d+(\.\d+)?)$/i.test(def) ? def : literal(def))
+      ? " DEFAULT " + (/^(NULL|TRUE|FALSE|CURRENT_TIMESTAMP(?:\\(\\d+\\))?|CURRENT_DATE|CURRENT_TIME|-?\\d+(\\.\\d+)?|[A-Z_][A-Z0-9_]*(?:\\(.*\\))?)\
+i.test(def) ? def : literal(def))
       : "";
     const definition =
       sqlType +
