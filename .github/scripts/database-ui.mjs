@@ -131,6 +131,9 @@ try {
   await page.getByLabel("筛选对象").fill("");
   await txt("app").click();
   await txt("users").dblclick();
+  await page.getByLabel("服务端 WHERE").fill("id = 1");
+  await page.getByLabel("服务端 WHERE").press("Enter");
+  await page.waitForFunction(() => window.calls.at(-1)?.sql.includes("WHERE id = 1"));
   const header = page.locator(".db-width button").last();
   for (const state of ["ascending", "descending", "none"]) {
     await header.click();
@@ -146,19 +149,20 @@ try {
   const neighbor = (await columns.nth(2).boundingBox()).width;
   assert.equal((await columns.first().boundingBox()).width, 48);
   for (const delta of [1, -20]) {
+    const expected = Math.max(80, initialWidth + delta);
     await page.mouse.move(grip.x + 2 + delta, grip.y + 8);
     await page.waitForFunction(
       (target) => Math.abs(document.querySelector(".db-grid th:nth-child(2)").getBoundingClientRect().width - target) < 1,
-      initialWidth + delta,
+      expected,
     );
-    assert.ok(Math.abs((await col.boundingBox()).width - initialWidth - delta) < 1);
+    assert.ok(Math.abs((await col.boundingBox()).width - expected) < 1);
     assert.ok(Math.abs((await columns.nth(2).boundingBox()).width - neighbor) < 1);
   }
   await page.mouse.move(grip.x + 365, grip.y + 8);
   await page.mouse.up();
   await page.waitForTimeout(180);
   const width = await page.locator(".db-grid tr th").nth(1).boundingBox();
-  assert.ok(width.width > 600);
+  assert.ok(width.width > initialWidth + 300);
   assert.equal(width.width, (await page.locator(".db-grid tr td").nth(1).boundingBox()).width);
   await page.locator(".db-grid td").nth(1).dblclick();
   await page.keyboard.press("Tab");

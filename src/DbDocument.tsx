@@ -49,13 +49,21 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
     [index, choose] = useState(0);
   const [error, fail] = useState(""),
     [filter, search] = useState(""),
+    [where, setWhere] = useState(""),
+    [whereDraft, setWhereDraft] = useState(""),
     [size, limit] = useState(100);
   const [changed, mark] = useState(false);
-  const [revision, bump] = useState(0);
   const result = results[index],
     page = result?.page;
   const quoted = ident(p, name);
   const sql = "SELECT * FROM " + quoted;
+  function tableSql(condition = where) {
+    const text = condition.trim().replace(/^where\s+/i, "");
+    if (!text) return sql;
+    if (/[;\0]/.test(text)) throw Error("WHERE 条件不能包含分号或空字符");
+    return sql + " WHERE " + text;
+  }
+  const baseTableSql = tableSql();
   const engines = targets.filter((v) => !previewOnly(v.engine));
   async function load(items: string[], offset = 0, count = size, writing = false) {
     if (busy) return;
@@ -79,7 +87,6 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
         const pages = await request<Page[]>("database_batch", { profile: wire(p), path: p.path, items });
         setResults(pages.map((page, i) => ({ page, offset: 0, sql: items[i], write: true })));
         choose(0);
-        bump((v) => v + 1);
         return;
       }
       for (const statement of items) {
@@ -103,7 +110,6 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
         setResults(next);
         choose(0);
       }
-      bump((v) => v + 1);
       if (writing) {
         window.dispatchEvent(new CustomEvent("kavro-db-ddl", { detail: scope(p) }));
         await refresh();
@@ -250,7 +256,6 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
           refresh={refresh}
           show={(page) => {
             setResults([{ page, offset: 0, sql: "", write: false }]);
-            bump((v) => v + 1);
           }}
         />
       )}
@@ -338,6 +343,27 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                     </button>
                   ))}
 
+                {kind === "table" && !preview && (
+                  <input
+                    type="search"
+                    value={whereDraft}
+                    disabled={busy || changed}
+                    aria-label="服务端 WHERE"
+                    placeholder="WHERE 条件，回车筛选"
+                    onChange={(e) => setWhereDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return;
+                      e.preventDefault();
+                      try {
+                        const condition = whereDraft.trim().replace(/^where\s+/i, "");
+                        setWhere(condition);
+                        void load([tableSql(condition)], 0);
+                      } catch (e) {
+                        fail(String(e));
+                      }
+                    }}
+                  />
+                )}
                 <input
                   type="search"
                   value={filter}
@@ -415,25 +441,25 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
                 : {
                     disabled: busy || changed,
                     direction: (c) =>
-                      result.sql === sql + " ORDER BY " + ident(p, c) + " ASC"
+                      result.sql === baseTableSql + " ORDER BY " + ident(p, c) + " ASC"
                         ? "ascending"
-                        : result.sql === sql + " ORDER BY " + ident(p, c) + " DESC"
+                        : result.sql === baseTableSql + " ORDER BY " + ident(p, c) + " DESC"
                           ? "descending"
                           : "none",
                     toggle: (c) => {
-                      const order = sql + " ORDER BY " + ident(p, c);
+                      const order = baseTableSql + " ORDER BY " + ident(p, c);
                       void load([
                         result.sql === order + " ASC"
                           ? order + " DESC"
                           : result.sql === order + " DESC"
-                            ? sql
+                            ? baseTableSql
                             : order + " ASC",
                       ]);
                     },
                   }
             }
-            key={JSON.stringify([index, revision, filter])}
             p={p}
+            offset={result.offset}
             page={shown}
             table={kind === "table" && !preview && !busy ? name : undefined}
             keys={schema?.keys ?? []}
@@ -452,8 +478,12 @@ export function DbDocument({ tab, targets, open, dirty, refresh, retarget }: Pro
             </span>
             {busy
               ? "处理中…"
-              : (result.write ? "影响 " + page.affected : shown.rows.length) +
-                " 行 · " +
+              : (result.write
+                  ? "影响 " + page.affected + " 行"
+                  : shown.rows.length
+                    ? "第 " + (result.offset + 1) + "–" + (result.offset + shown.rows.length) + " 行"
+                    : "0 行") +
+                " · " +
                 page.elapsedMs +
                 " ms" +
                 (page.hasMore ? " · 还有更多" : "")}

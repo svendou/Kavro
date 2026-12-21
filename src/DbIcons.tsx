@@ -54,8 +54,14 @@ const icons: Record<string, [string, string]> = {
     "#E30C34",
   ],
 };
+const smallIcons: Record<string, string> = {
+  MySQL: "M2 14c2-2.2 4.7-3.2 7.5-2.9 2.1.2 3.8 1.1 5.1 2.4.8-.8 1.4-1.8 1.7-3.1.8.1 1.9.8 2 2.9-.4 1.9-1.4 3.4-3 4.4-1.5.9-3.4 1.2-5.3.8-1.3-.3-2.4-.9-3.3-1.7-1.2 1.2-2.7 1.8-4.5 1.8-1.5 0-2.8-.4-4.2-1.2 1.3.2 2.6-.7 3.7-1.5-1.2-.2-2.3-.8-3.2-1.9.9.2 1.8.2 2.7 0C2.6 15.5 2.2 14.8 2 14Z",
+  "SQL Server": "M5 4c0-1.1 3.1-2 7-2s7 .9 7 2v4c0 1.1-3.1 2-7 2s-7-.9-7-2V4zm0 6c0 1.1 3.1 2 7 2s7-.9 7-2v4c0 1.1-3.1 2-7 2s-7-.9-7-2v-4zm0 6c0 1.1 3.1 2 7 2s7-.9 7-2v4c0 1.1-3.1 2-7 2s-7-.9-7-2v-4z",
+};
 export function DbIcon({ engine, size = 16 }: { engine: string; size?: number }) {
-  const [path, color] = icons[engine] ?? icons[driver(engine)] ?? icons.MySQL;
+  const family = driver(engine);
+  const [path, color] = icons[engine] ?? icons[family] ?? icons.MySQL;
+  const iconPath = size < 20 ? smallIcons[engine] ?? smallIcons[family] ?? path : path;
   return (
     <svg
       className="db-brand"
@@ -67,7 +73,7 @@ export function DbIcon({ engine, size = 16 }: { engine: string; size?: number })
       aria-hidden="true"
       fill={engine === "MariaDB" ? "#4ea4b8" : color}
     >
-      <path d={path} fillRule={engine === "TiDB" ? "evenodd" : "nonzero"} />
+      <path d={iconPath} fillRule={engine === "TiDB" ? "evenodd" : "nonzero"} />
     </svg>
   );
 }

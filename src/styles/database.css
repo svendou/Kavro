@@ -68,6 +68,9 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+.db-tree {
+  padding-bottom: 12px;
+}
 
 .db-tree summary {
   padding: 7px 6px;
@@ -229,8 +232,11 @@
   font-weight: 600;
 }
 
-.db-grid td:first-child {
-  width: 1%;
+.db-grid :is(td:first-child, th:first-child) {
+  width: 48px;
+  min-width: 48px;
+  max-width: 48px;
+  box-sizing: border-box;
   color: var(--muted);
   text-align: right;
 }
@@ -563,6 +569,12 @@ dialog.modal[open]:has(.db-picker) {
   padding: 4px 8px;
   height: 30px;
   font: inherit;
+  color: var(--text);
+  outline: 0;
+}
+.db-workspace .db-tools input:not([type="checkbox"]):focus-visible {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.14);
 }
 .db-workspace .db-tools input[type="checkbox"] {
   flex: none;
@@ -654,6 +666,18 @@ dialog.modal[open]:has(.db-picker) {
 }
 .db-instance > summary::-webkit-details-marker {
   display: none;
+}
+.db-instance > summary > span[data-online] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.db-instance-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .db-instance > summary > .db-disclosure:first-child {
   display: grid;
@@ -767,17 +791,6 @@ dialog.modal[open]:has(.db-picker) {
 .db-sidebar .db-tree summary svg {
   vertical-align: middle;
 }
-.db-pair {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 95px;
-  gap: 12px;
-  align-items: end;
-}
-
-.db-account {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
 .db-connect .db-tabs {
   display: flex;
   min-height: 42px;
@@ -806,13 +819,6 @@ dialog.modal[open]:has(.db-picker) {
   color: var(--text);
   border-bottom-color: var(--accent);
   background: var(--accent-soft);
-}
-
-.db-tab-content {
-  display: grid;
-  min-height: 180px;
-  align-content: start;
-  gap: 15px;
 }
 
 .db-connect output {
@@ -847,18 +853,6 @@ dialog.modal[open]:has(.db-picker) {
   color: var(--primary);
   border-color: var(--primary-border);
   background: var(--primary-bg);
-}
-
-@keyframes db-select {
-  from {
-    transform: scaleX(0.96);
-  }
-  70% {
-    transform: scaleX(1.015);
-  }
-  to {
-    transform: scaleX(1);
-  }
 }
 
 @keyframes db-in-place {

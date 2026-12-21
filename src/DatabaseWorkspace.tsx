@@ -32,7 +32,7 @@ import "./styles/database.css";
 
 import { ActionMenu, IconButton, Modal } from "./ui";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { query, discover, ident, scope, type Catalog, type Target } from "./dbClient";
+import { query, discover, ident, scope, structure, type Catalog, type Target } from "./dbClient";
 import { DbDocument } from "./DbDocument";
 import { cleanProfiles, savedKey, ports, driver, recoverProfiles, type SshSessionOption } from "./dbProfiles";
 import { updateConfig } from "./settings";
@@ -72,7 +72,7 @@ function menuIcon(label: string) {
         设计表: Columns3,
         打开数据: Table2,
       } as Record<string, typeof FileCode2>
-    )[label] ?? Download;
+    )[label] ?? (label.startsWith("清空表") || label.startsWith("删除表") ? Trash2 : label === "复制 DDL" ? FileCode2 : Download);
   return <Icon size={14} />;
 }
 type Tab = {
@@ -571,12 +571,21 @@ export function DatabaseWorkspace({
                             ? [
                                 { label: "设计表", action: () => open(p, "design", name) },
                                 {
-                                  label: "清空表",
-                                  action: () => open(p, "query", "清空表", "DELETE FROM " + ident(p, name)),
+                                  label: "清空表 · " + name,
+                                  action: () =>
+                                    open(p, "query", "清空表 · " + name, "DELETE FROM " + ident(p, name)),
                                 },
                                 {
-                                  label: "删除表",
-                                  action: () => open(p, "query", "删除表", "DROP TABLE " + ident(p, name)),
+                                  label: "删除表 · " + name,
+                                  action: () =>
+                                    open(p, "query", "删除表 · " + name, "DROP TABLE " + ident(p, name)),
+                                },
+                                {
+                                  label: "复制 DDL",
+                                  action: () =>
+                                    void structure(p, name)
+                                      .then((result) => writeText(result.ddl))
+                                      .catch((e) => setError(String(e))),
                                 },
                               ]
                             : []),
@@ -703,8 +712,8 @@ export function DatabaseWorkspace({
                       </button>
                       <span data-online={!!node}>
                         <DbIcon engine={p.engine} />
-                      </span>{" "}
-                      {caption(p)}
+                      </span>
+                      <span className="db-instance-name">{caption(p)}</span>
                       {pending.has(p.id) && <small role="status">连接中…</small>}
                     </summary>
                     {node && branch(node.p, node.catalog)}
@@ -723,7 +732,7 @@ export function DatabaseWorkspace({
           ...item,
           icon: menuIcon(item.label),
           danger: /^(删除|清空)/.test(item.label),
-          separated: /^(删除连接|编辑连接|清空表)/.test(item.label),
+          separated: /^(删除连接|编辑连接|清空表|删除表)/.test(item.label),
         }))}
         onDismiss={() => setMenu(undefined)}
       />

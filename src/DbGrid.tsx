@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileCode2, Minus, Plus, Save, Undo2 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { inserts } from "./dbDump";
@@ -13,6 +13,7 @@ export function DbGrid({
   tools,
   sort,
   page,
+  offset,
   p,
   table,
   keys,
@@ -27,6 +28,7 @@ export function DbGrid({
     toggle: (name: string) => void;
   };
   page: Page;
+  offset?: number;
   p: Target;
   table?: string;
   keys: string[];
@@ -48,6 +50,17 @@ export function DbGrid({
   const [selected, select] = useState<number>();
   const { columns, rows } = page;
   const [widths, setWidths] = useState<number[]>();
+  const columnSignature = columns.join("\0");
+  const estimate = (name: string, sample: (string | null)[]) => {
+    const values = [name, ...sample.filter((v): v is string => typeof v === "string")];
+    const longest = Math.max(...values.map((value) => value.split(/[\r\n]/)[0].length), 0);
+    if (/^(id|count|enabled|active|status|flag|sort|order|priority)$/i.test(name)) return 88;
+    if (/(date|time|created|updated|at)$/i.test(name)) return Math.min(160, Math.max(120, longest * 8 + 30));
+    return Math.max(72, Math.min(320, longest * 8 + 32));
+  };
+  useEffect(() => {
+    setWidths(columns.map((name, j) => estimate(name, rows.slice(0, 30).map((row) => row[j]))));
+  }, [columnSignature]);
   const width = (j: number) => widths?.[j] ?? 160;
   const ids = Object.keys(rows).map(Number).concat(extra);
   function update(next: Record<number, Edit>) {
@@ -177,13 +190,12 @@ export function DbGrid({
           style={{
             tableLayout: "fixed",
             width: 48 + columns.reduce((sum, _, j) => sum + width(j), 0),
-            minWidth: widths ? undefined : "100%",
           }}
         >
           <colgroup>
             <col style={{ width: 48 }} />
             {columns.map((_, j) => (
-              <col key={j} style={{ width: widths ? width(j) : undefined }} />
+              <col key={j} style={{ width: width(j) }} />
             ))}
           </colgroup>
           <thead>
@@ -235,7 +247,7 @@ export function DbGrid({
               const edit = edits[i];
               return (
                 <tr key={i} aria-selected={selected === i} data-edit={edit?.kind} onClick={() => select(i)}>
-                  <td>{edit?.kind === "insert" ? "+" : i + 1}</td>
+                  <td>{edit?.kind === "insert" ? "+" : (offset ?? 0) + i + 1}</td>
                   {columns.map((name, j) => {
                     const dirty = edit && Object.hasOwn(edit.values, name);
                     const value = dirty ? edit.values[name] : (rows[i]?.[j] ?? null);
