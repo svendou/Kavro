@@ -114,7 +114,7 @@ export function DbSql({
       cancelled = true;
       view.current?.destroy();
     };
-  }, [engine]);
+  }, [engine, identity]);
   function replace(sql: string) {
     const v = view.current;
     if (v) {
