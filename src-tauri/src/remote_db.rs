@@ -217,6 +217,15 @@ fn page_sql(
     let sql = sql.strip_suffix(';').unwrap_or(sql).trim();
     let words = lex::words(sql, pg, true)?;
     let keyword = words.first().cloned().unwrap_or_default();
+    if keyword ==  explain && words.iter().any(|w| w.eq_ignore_ascii_case(analyze)) {
+        return Err(EXPLAIN ANALYZE 可能执行副作用语句，请使用普通 EXPLAIN.into());
+    }
+    if keyword == select && words.iter().any(|w| w.eq_ignore_ascii_case(into)) {
+        return Err(远程查询禁止 SELECT INTO.into());
+    }
+    if keyword == with && words.iter().any(|w| matches!(w.to_ascii_lowercase().as_str(), insert | update | delete | merge)) {
+        return Err(远程查询禁止包含写入操作的 CTE.into());
+    }
     if !matches!(
         keyword.as_str(),
         "select" | "with" | "show" | "describe" | "desc" | "explain"
