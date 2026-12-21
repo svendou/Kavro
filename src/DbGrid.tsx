@@ -146,43 +146,17 @@ export function DbGrid({
         }
       }}
     >
-      {(table || tools) && (
-        <div className="db-tools db-row-tools">
-          {table && (
-            <div className="db-edit-group">
-              <IconButton label="新增行" disabled={saving || !columns.length} onClick={insert}>
-                <Plus size={15} />
-              </IconButton>
-              <IconButton
-                label="删除行"
-                disabled={
-                  saving || selected === undefined || (!editable && edits[selected]?.kind !== "insert")
-                }
-                onClick={() => remove(selected!)}
-              >
-                <Minus size={15} />
-              </IconButton>
-              <IconButton
-                label="保存变更"
-                disabled={saving || !Object.keys(edits).length}
-                onClick={() => void save()}
-              >
-                <Save size={15} />
-              </IconButton>
-              <IconButton
-                label="预览 SQL"
-                disabled={saving || !Object.keys(edits).length}
-                onClick={() => void submit(true)}
-              >
-                <FileCode2 size={15} />
-              </IconButton>
-              <IconButton label="放弃变更" disabled={saving || !Object.keys(edits).length} onClick={discard}>
-                <Undo2 size={15} />
-              </IconButton>
-              {!!Object.keys(edits).length && <span>{Object.keys(edits).length} 行待提交</span>}
-            </div>
-          )}
-          {tools}
+      {tools && <div className="db-tools db-row-tools">{tools}</div>}
+      {table && (
+        <div className="db-tools db-edit-toolbar">
+          <div className="db-edit-group">
+            <IconButton label="新增行" disabled={saving || !columns.length} onClick={insert}><Plus size={15} /></IconButton>
+            <IconButton label="删除行" disabled={saving || selected === undefined || (!editable && edits[selected]?.kind !== "insert")} onClick={() => remove(selected!)}><Minus size={15} /></IconButton>
+            <IconButton label="保存变更" disabled={saving || !Object.keys(edits).length} onClick={() => void save()}><Save size={15} /></IconButton>
+            <IconButton label="预览 SQL" disabled={saving || !Object.keys(edits).length} onClick={() => void submit(true)}><FileCode2 size={15} /></IconButton>
+            <IconButton label="放弃变更" disabled={saving || !Object.keys(edits).length} onClick={discard}><Undo2 size={15} /></IconButton>
+            {!!Object.keys(edits).length && <span>{Object.keys(edits).length} 行待提交</span>}
+          </div>
         </div>
       )}
       <div className="db-grid">

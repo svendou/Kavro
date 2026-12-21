@@ -987,3 +987,26 @@ dialog.modal[open]:has(.db-picker) {
     flex: 1 1 140px;
   }
 }
+
+.db-edit-toolbar {
+  flex: none;
+  min-height: 36px;
+  justify-content: flex-start;
+  padding: 3px 8px;
+  border-top: 1px solid var(--edge);
+  background: color-mix(in srgb, var(--surface-subtle) 70%, transparent);
+}
+.db-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--surface-subtle);
+}
+.db-filter-bar .db-filter-panel {
+  display: contents;
+}
+.db-page-controls { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+.db-page-controls .select-field { min-width: 74px; }
