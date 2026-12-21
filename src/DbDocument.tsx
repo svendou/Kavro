@@ -116,6 +116,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     [pending, confirm] = useState<string[]>(),
     [prodConfirmText, setProdConfirmText] = useState("");
   const [schema, setSchema] = useState<Structure>();
+  const [fkMap, setFkMap] = useState<Record<string, { refTable: string; refCol: string }>>({});
   const [results, setResults] = useState<Result[]>([]),
     [index, choose] = useState(0),
     [showMessages, setShowMessages] = useState(false),
@@ -483,10 +484,36 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           .filter(([k]) => Boolean(k)),
       )
     : undefined;
+  useEffect(() => {
+    if (kind !== "table" || preview || p.engine === "SQLite" || driver(p.engine) === "PostgreSQL" || !p.database) return;
+    let alive = true;
+    const dbEsc = p.database.replaceAll("'", "''");
+    const tblEsc = name.replaceAll("'", "''");
+    void query(
+      p,
+      `SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA='${dbEsc}' AND TABLE_NAME='${tblEsc}' AND REFERENCED_TABLE_NAME IS NOT NULL`,
+      0,
+      100,
+      false,
+    )
+      .then((res) => {
+        if (!alive) return;
+        const map: Record<string, { refTable: string; refCol: string }> = {};
+        for (const r of res.rows) {
+          if (r[0] && r[1] && r[2]) map[r[0]] = { refTable: r[1], refCol: r[2] };
+        }
+        setFkMap(map);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [kind, preview, p.id, p.database, name]);
+  const isRedisKeyView = driver(p.engine) === "Redis" && kind === "table";
   const shown = page;
   return (
     <>
-      {(editor || design || !page || preview) && (
+      {!isRedisKeyView && (editor || design || !page || preview) && (
         <div className="db-tools">
           {editor ? (
             <>
@@ -560,6 +587,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           page={page}
           fail={fail}
           refresh={refresh}
+          reloadKey={() => void load([sql])}
           show={(page) => {
             setResults([{ page, offset: 0, sql: "", write: false }]);
           }}
@@ -662,7 +690,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           )}
         </div>
       )}
-      {page && !(editor && showMessages) && (
+      {page && !isRedisKeyView && !(editor && showMessages) && (
         <>
           <DbGrid
             tools={
@@ -984,6 +1012,15 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               </>
             }
             onQuickFilter={kind === "table" && !preview ? applyQuickFilter : undefined}
+            foreignKeys={Object.keys(fkMap).length ? fkMap : undefined}
+            onJumpFk={(refTable, refCol, val) =>
+              open(
+                p,
+                "query",
+                `${refTable} · ${refCol}=${val}`,
+                `SELECT * FROM ${ident(p, refTable)} WHERE ${quoteIdent(p, refCol)} = '${val.replaceAll("'", "''")}'`,
+              )
+            }
             columnTypes={columnTypes}
             sort={
               editor || preview

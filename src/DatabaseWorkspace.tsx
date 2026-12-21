@@ -89,6 +89,15 @@ const TableSpaceModal = lazy(() =>
 const ShortcutsModal = lazy(() =>
   import("./DbToolsModal").then((m) => ({ default: m.ShortcutsModal })),
 );
+const ErDiagramModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.ErDiagramModal })),
+);
+const DataDiffModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.DataDiffModal })),
+);
+const RedisNewKeyModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.RedisNewKeyModal })),
+);
 const databaseCategories: Record<string, string[]> = {
   常用: ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
   兼容数据库: [
@@ -110,12 +119,23 @@ function menuIcon(label: string) {
     (
       {
         新建查询: FileCode2,
+        新建数据库: Database,
+        新建表: Table2,
+        "ER 关系图": Layers3,
+        "表数据对比 (Data Diff)": TableProperties,
+        "结构对比 (Schema Diff)": Layers3,
+        "数据传输 (跨库)": Database,
+        "对象信息": Eye,
+        "会话监控": Server,
+        "Redis 命令": FileCode2,
+        "新增 Redis 键": Plus,
+        "删除此目录下所有键": Trash2,
+        "删除数据库": Trash2,
         打开连接: Plug,
         断开连接: Unplug,
         取消连接: SquareX,
         刷新: RefreshCw,
         编辑连接: Pencil,
-        复制连接: Copy,
         删除连接: Trash2,
         复制名称: Copy,
         删除表: Trash2,
@@ -192,9 +212,13 @@ export function DatabaseWorkspace({
     | { kind: "createDatabase"; p: Target }
     | { kind: "dataDictionary"; p: Target; tables: string[] }
     | { kind: "tableSpace"; p: Target }
+    | { kind: "erDiagram"; p: Target; tables: string[] }
+    | { kind: "dataDiff"; p: Target; table: string }
+    | { kind: "redisNewKey"; p: Target }
     | { kind: "shortcuts" }
     | { kind: "renameTable"; p: Target; table: string; draft: string }
   >();
+  const [latencies, setLatencies] = useState<Record<string, number>>({});
   const [routines, setRoutines] = useState<Record<string, { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[]>>({});
   const importConnRef = useRef<HTMLInputElement>(null);
 
@@ -396,7 +420,9 @@ export function DatabaseWorkspace({
       if (action !== "saveOnly") {
         try {
           if (action !== "quick") start();
+          const t0 = performance.now();
           await attach(p, current);
+          setLatencies((old) => ({ ...old, [p.id]: Math.max(1, Math.round(performance.now() - t0)) }));
         } catch (e) {
           if (!current()) return;
           setError(String(e));
@@ -428,7 +454,7 @@ export function DatabaseWorkspace({
         }),
     }));
   }
-  function profileMenu(p: Profile, online: boolean) {
+  function profileMenu(p: Profile, online: boolean, extraItems: Menu["items"] = []) {
     const remove = async () => {
       disconnect(p.id);
       save(profiles.filter((v) => v.id !== p.id));
@@ -451,21 +477,13 @@ export function DatabaseWorkspace({
               )
             : void task(() => connect({ ...p, password: "" }, "quick")),
       },
+      ...extraItems,
       {
         label: "编辑连接",
         action: () => {
           if (pending.has(p.id)) disconnect(p.id);
           setEditing(p);
         },
-      },
-      {
-        label: "复制连接",
-        icon: <Copy size={14} />,
-        action: () =>
-          save([
-            { ...p, id: crypto.randomUUID(), rememberPassword: false, name: caption(p) + " 副本" },
-            ...profiles,
-          ]),
       },
       {
         label: "删除连接",
@@ -578,6 +596,15 @@ export function DatabaseWorkspace({
       );
       if (p.engine !== "SQLite") {
         actions.push(
+          {
+            label: "ER 关系图",
+            action: () =>
+              setToolModal({
+                kind: "erDiagram",
+                p,
+                tables: catalog.objects.filter((o) => o.kind === "table").map((o) => o.name),
+              }),
+          },
           { label: "结构对比 (Schema Diff)", action: () => setToolModal({ kind: "schemaDiff", p }) },
           {
             label: "导出数据字典",
@@ -676,6 +703,18 @@ export function DatabaseWorkspace({
                           },
                           ...(db.engine !== "SQLite"
                             ? [
+                                {
+                                  label: "ER 关系图",
+                                  action: () =>
+                                    void task(async () => {
+                                      const cat = nodes[scope(db)]?.catalog ?? (await fetchCatalog(db));
+                                      setToolModal({
+                                        kind: "erDiagram",
+                                        p: db,
+                                        tables: cat.objects.filter((o) => o.kind === "table").map((o) => o.name),
+                                      });
+                                    }),
+                                },
                                 { label: "结构对比 (Schema Diff)", action: () => setToolModal({ kind: "schemaDiff", p: db }) },
                                 {
                                   label: "导出数据字典",
@@ -733,6 +772,33 @@ export function DatabaseWorkspace({
                           label: "复制前缀",
                           action: () => void writeText(folder.fullPrefix + ":*").catch((err) => setError(String(err))),
                         },
+                        {
+                          label: "删除此目录下所有键",
+                          action: () => {
+                            const collectKeys = (n: RedisTreeNode): string[] => [
+                              ...n.keys.map((k) => k.name),
+                              ...n.folders.flatMap(collectKeys),
+                            ];
+                            const allKeys = collectKeys(folder);
+                            setConfirm({
+                              message: `确认删除前缀 ${folder.fullPrefix}:* 下的全部 ${allKeys.length} 个 Redis 键？`,
+                              run: () =>
+                                void task(async () => {
+                                  const { wire } = await import("./dbClient");
+                                  for (const k of allKeys) {
+                                    const q = '"' + k.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
+                                    await request("database_document", {
+                                      profile: wire(p),
+                                      object: k,
+                                      action: "command",
+                                      value: "DEL " + q,
+                                    });
+                                  }
+                                  await fetchCatalog(p);
+                                }),
+                            });
+                          },
+                        },
                         ...actions,
                       ])
                     }
@@ -781,15 +847,71 @@ export function DatabaseWorkspace({
           );
           return (
             <details key={kind} open>
-              <summary onContextMenu={(e) => context(e, actions)}>
-                {kind === "view"
-                  ? "视图"
-                  : driver(p.engine) === "Redis"
-                    ? "键"
-                    : p.engine === "MongoDB"
-                      ? "集合"
-                      : "表"}{" "}
-                ({items.length})
+              <summary className={isRedisKeys ? "db-query-folder" : undefined} onContextMenu={(e) => context(e, actions)}>
+                <span>
+                  {kind === "view"
+                    ? "视图"
+                    : driver(p.engine) === "Redis"
+                      ? "键"
+                      : p.engine === "MongoDB"
+                        ? "集合"
+                        : "表"}{" "}
+                  ({items.length})
+                </span>
+                {isRedisKeys && (
+                  <span className="db-redis-tree-tools" onClick={(e) => e.stopPropagation()}>
+                    <select
+                      className="db-redis-db-select"
+                      aria-label="切换 Redis DB"
+                      value={p.database || "0"}
+                      onChange={(e) => {
+                        const nextDb = e.target.value;
+                        const nextTarget = { ...p, database: nextDb };
+                        void task(async () => {
+                          const cat = await discover(nextTarget);
+                          setNodes((old) => {
+                            const copy = { ...old };
+                            delete copy[scope(p)];
+                            copy[scope(nextTarget)] = { p: nextTarget, catalog: cat };
+                            return copy;
+                          });
+                        });
+                      }}
+                    >
+                      {Array.from({ length: 16 }, (_, i) => String(i)).map((dbIdx) => (
+                        <option key={dbIdx} value={dbIdx}>
+                          db{dbIdx}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="icon db-folder-add"
+                      aria-label="新增 Redis 键"
+                      title="新增 Redis 键"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setToolModal({ kind: "redisNewKey", p });
+                      }}
+                    >
+                      <Plus size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon db-folder-add"
+                      aria-label="Redis 命令"
+                      title="打开 Redis 命令控制台"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        open(p, "view", "Redis 命令");
+                      }}
+                    >
+                      <FileCode2 size={13} />
+                    </button>
+                  </span>
+                )}
               </summary>
               {isRedisKeys
                 ? renderRedisBranch(buildRedisKeyTree(items.map((o) => o.name)))
@@ -834,6 +956,10 @@ export function DatabaseWorkspace({
                                 {
                                   label: "数据传输 (跨库)",
                                   action: () => setToolModal({ kind: "dataTransfer", p, table: name }),
+                                },
+                                {
+                                  label: "表数据对比 (Data Diff)",
+                                  action: () => setToolModal({ kind: "dataDiff", p, table: name }),
                                 },
                                 {
                                   label: "重命名表",
@@ -1041,11 +1167,14 @@ export function DatabaseWorkspace({
               </details>
             );
           })()}
-        {driver(p.engine) === "Redis" && (
-          <div>
-            <button onClick={() => open(p, "view", "Redis 命令")}>
-              <FileCode2 size={14} />
-              Redis 命令
+        {driver(p.engine) === "Redis" && !catalog.objects.length && (
+          <div className="db-tree-empty">
+            当前 db{p.database || "0"} 暂无键 ·{" "}
+            <button type="button" className="db-count-btn" onClick={() => setToolModal({ kind: "redisNewKey", p })}>
+              新增键
+            </button>{" "}
+            <button type="button" className="db-count-btn" onClick={() => open(p, "view", "Redis 命令")}>
+              命令行
             </button>
           </div>
         )}
@@ -1151,21 +1280,33 @@ export function DatabaseWorkspace({
             <div className="db-tree" hidden={!!filter.trim() && hits.length > 0}>
               {(() => {
                 const renderProfile = (p: Profile) => {
-                  const node = nodes[scope({ ...p, database: "" })] ?? nodes[scope(p)];
-                  const items = profileMenu(p, !!node);
+                  const node =
+                    Object.values(nodes).find((n) => n.p.id === p.id && (!n.p.database || driver(p.engine) === "Redis")) ??
+                    nodes[scope({ ...p, database: "" })] ??
+                    nodes[scope(p)];
+                  const extraTop: Menu["items"] = [];
+                  if (node) {
+                    if (!previewOnly(p.engine)) {
+                      extraTop.push({ label: "新建查询", action: () => open(node.p) });
+                      if (p.engine !== "SQLite") {
+                        extraTop.push({ label: "新建数据库", action: () => setToolModal({ kind: "createDatabase", p: node.p }) });
+                      }
+                    }
+                    if (driver(p.engine) === "Redis") {
+                      extraTop.push(
+                        { label: "新增 Redis 键", action: () => setToolModal({ kind: "redisNewKey", p: node.p }) },
+                        { label: "Redis 命令", action: () => open(node.p, "view", "Redis 命令") },
+                      );
+                    }
+                    if (p.engine === "SQLite") extraTop.push(...dumpMenu(node.p));
+                  }
+                  const items = profileMenu(p, !!node, extraTop);
                   const expanded = !!node && !collapsed.has(p.id);
                   const toggle = () => {
                     selectKey(p.id);
                     if (node) expand(p.id, !expanded);
                     else if (!pending.has(p.id)) void task(() => connect({ ...p, password: "" }, "quick"));
                   };
-                  if (node && p.engine === "SQLite") items.push(...dumpMenu(node.p));
-                  if (node && !previewOnly(p.engine)) {
-                    items.unshift({ label: "新建查询", action: () => open(node.p) });
-                    if (p.engine !== "SQLite") {
-                      items.push({ label: "新建数据库", action: () => setToolModal({ kind: "createDatabase", p: node.p }) });
-                    }
-                  }
                   return (
                     <details key={p.id} open={expanded} className="db-instance">
                       <summary
@@ -1206,6 +1347,9 @@ export function DatabaseWorkspace({
                           <DbIcon engine={p.engine} size={18} />
                         </span>
                         <span className="db-instance-name">{caption(p)}</span>
+                        {node && latencies[p.id] != null && (
+                          <small className="db-rtt-badge" title="连接耗时">{latencies[p.id]}ms</small>
+                        )}
                         {p.colorTag && <span className="db-color-dot" data-tag={p.colorTag} title={p.colorTag} />}
                         {pending.has(p.id) && <small role="status">连接中…</small>}
                       </summary>
@@ -1427,11 +1571,15 @@ export function DatabaseWorkspace({
                   <button
                     aria-current={active === t.id ? "page" : undefined}
                     onClick={() => focus(t.id)}
-                    title={targetLabel(t.p)}
+                    title={targetLabel(t.p) + (t.name ? " / " + t.name : "")}
                   >
                     <DbIcon engine={t.p.engine} size={14} />
-                    {t.kind === "design" ? "设计 · " : ""}
-                    {t.name} · {[t.p.database || caption(t.p), t.p.schema].filter(Boolean).join(".")}
+                    <span>
+                      {t.kind === "design" ? "设计 · " : ""}
+                      {driver(t.p.engine) === "Redis" && t.kind === "table"
+                        ? (t.name.split(":").pop() || t.name) + " · db" + (t.p.database || "0")
+                        : `${t.name} · ${[t.p.database || caption(t.p), t.p.schema].filter(Boolean).join(".")}`}
+                    </span>
                   </button>
                   <IconButton label={"关闭 " + t.name} onClick={() => guard([t], () => closeTabs([t]))}>
                     <X size={13} />
@@ -1605,6 +1753,32 @@ export function DatabaseWorkspace({
           )}
           {toolModal?.kind === "tableSpace" && (
             <TableSpaceModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
+          )}
+          {toolModal?.kind === "erDiagram" && (
+            <ErDiagramModal
+              p={toolModal.p}
+              tables={toolModal.tables}
+              dismiss={() => setToolModal(undefined)}
+            />
+          )}
+          {toolModal?.kind === "dataDiff" && (
+            <DataDiffModal
+              source={toolModal.p}
+              table={toolModal.table}
+              targets={targets.filter((t) => !previewOnly(t.engine) && (t.database || t.schema || t.engine === "SQLite"))}
+              dismiss={() => setToolModal(undefined)}
+              openSql={(dst, sql) => open(dst, "query", "数据同步 SQL", sql)}
+            />
+          )}
+          {toolModal?.kind === "redisNewKey" && (
+            <RedisNewKeyModal
+              p={toolModal.p}
+              dismiss={() => setToolModal(undefined)}
+              created={async (keyName) => {
+                await fetchCatalog(toolModal.p);
+                open(toolModal.p, "table", keyName);
+              }}
+            />
           )}
           {toolModal?.kind === "shortcuts" && (
             <ShortcutsModal dismiss={() => setToolModal(undefined)} />

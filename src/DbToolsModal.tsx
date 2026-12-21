@@ -1494,3 +1494,435 @@ export function ShortcutsModal({ dismiss }: { dismiss: () => void }) {
     </Modal>
   );
 }
+
+export function ErDiagramModal({
+  p,
+  tables,
+  dismiss,
+}: {
+  p: Target;
+  tables: string[];
+  dismiss: () => void;
+}) {
+  const [nodes, setNodes] = useState<{ name: string; cols: { name: string; type: string; pk: boolean }[] }[]>([]);
+  const [edges, setEdges] = useState<{ from: string; fromCol: string; to: string; toCol: string }[]>([]);
+  const [zoom, setZoom] = useState(1);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    async function build() {
+      setBusy(true);
+      setError("");
+      const sqlite = p.engine === "SQLite";
+      const pg = driver(p.engine) === "PostgreSQL";
+      const sampled = tables.slice(0, 24);
+      const list: { name: string; cols: { name: string; type: string; pk: boolean }[] }[] = [];
+      try {
+        for (const tbl of sampled) {
+          try {
+            const meta = await structure(p, tbl, false, false);
+            list.push({
+              name: tbl,
+              cols: meta.fields.rows.slice(0, 12).map((r) => ({
+                name: String(r[sqlite ? 1 : 0] ?? ""),
+                type: String(r[sqlite ? 2 : 1] ?? "").replace(/\(.+\)/, ""),
+                pk: sqlite ? r[5] === "1" : pg ? meta.keys.includes(String(r[0] ?? "")) : r[4] === "PRI",
+              })),
+            });
+          } catch {}
+        }
+        const rels: { from: string; fromCol: string; to: string; toCol: string }[] = [];
+        if (!sqlite && !pg && p.database) {
+          try {
+            const dbEsc = p.database.replaceAll("'", "''");
+            const res = await query(
+              p,
+              `SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA='${dbEsc}' AND REFERENCED_TABLE_NAME IS NOT NULL`,
+              0,
+              200,
+              false,
+            );
+            res.rows.forEach((r) => {
+              if (r[0] && r[1] && r[2] && r[3]) {
+                rels.push({ from: r[0], fromCol: r[1], to: r[2], toCol: r[3] });
+              }
+            });
+          } catch {}
+        }
+        if (alive) {
+          setNodes(list);
+          setEdges(rels);
+        }
+      } catch (e) {
+        if (alive) setError(String(e));
+      } finally {
+        if (alive) setBusy(false);
+      }
+    }
+    void build();
+    return () => {
+      alive = false;
+    };
+  }, [p.id, p.database, tables.join(",")]);
+
+  const cardW = 210;
+  const gapX = 48;
+  const gapY = 36;
+  const colsPerRow = Math.max(1, Math.min(4, Math.ceil(Math.sqrt(nodes.length))));
+  const positions = new Map<string, { x: number; y: number; h: number }>();
+  const rowHeights: number[] = [];
+  nodes.forEach((n, idx) => {
+    const r = Math.floor(idx / colsPerRow);
+    const h = 34 + n.cols.length * 20 + 8;
+    rowHeights[r] = Math.max(rowHeights[r] ?? 0, h);
+  });
+  nodes.forEach((n, idx) => {
+    const r = Math.floor(idx / colsPerRow);
+    const c = idx % colsPerRow;
+    const x = 24 + c * (cardW + gapX);
+    let y = 24;
+    for (let k = 0; k < r; k++) y += (rowHeights[k] ?? 120) + gapY;
+    positions.set(n.name, { x, y, h: 34 + n.cols.length * 20 + 8 });
+  });
+  const totalW = Math.max(520, 48 + colsPerRow * (cardW + gapX));
+  const totalH = Math.max(320, 48 + rowHeights.reduce((s, h) => s + h + gapY, 0));
+
+  function exportSvg() {
+    const el = document.querySelector(".db-er-svg");
+    if (el) download(el.outerHTML, `${p.database || p.name || "schema"}_er.svg`);
+  }
+
+  return (
+    <Modal title={`ER 关系图 · ${p.database || p.name}`} dismiss={dismiss}>
+      <div className="dialog-content db-proc-modal">
+        <div className="db-proc-bar">
+          <span className="muted">
+            已渲染 {nodes.length} 张表 · {edges.length} 条外键关系 {tables.length > 24 ? "（仅展示前 24 张）" : ""}
+          </span>
+          <div className="db-proc-tabs">
+            <button type="button" className="pill" onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.15).toFixed(2)))}>
+              缩小
+            </button>
+            <button type="button" className="pill" onClick={() => setZoom(1)}>
+              {Math.round(zoom * 100)}%
+            </button>
+            <button type="button" className="pill" onClick={() => setZoom((z) => Math.min(1.8, +(z + 0.15).toFixed(2)))}>
+              放大
+            </button>
+            <button type="button" className="pill primary" disabled={busy || !nodes.length} onClick={exportSvg}>
+              <Download size={13} /> 导出 SVG
+            </button>
+          </div>
+        </div>
+        {error && <div className="warning-box">{error}</div>}
+        {busy ? (
+          <p className="muted">正在扫描表结构与外键关系…</p>
+        ) : (
+          <div className="db-er-canvas">
+            <svg
+              className="db-er-svg"
+              xmlns="http://www.w3.org/2000/svg"
+              width={totalW * zoom}
+              height={totalH * zoom}
+              viewBox={`0 0 ${totalW} ${totalH}`}
+            >
+              {edges.map((e, i) => {
+                const a = positions.get(e.from);
+                const b = positions.get(e.to);
+                if (!a || !b) return null;
+                const x1 = a.x + cardW / 2;
+                const y1 = a.y + a.h / 2;
+                const x2 = b.x + cardW / 2;
+                const y2 = b.y + b.h / 2;
+                return (
+                  <line
+                    key={i}
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke="#2dd4bf"
+                    strokeWidth="1.5"
+                    strokeDasharray="4 3"
+                  >
+                    <title>{`${e.from}.${e.fromCol} → ${e.to}.${e.toCol}`}</title>
+                  </line>
+                );
+              })}
+              {nodes.map((n) => {
+                const pos = positions.get(n.name)!;
+                return (
+                  <g key={n.name} transform={`translate(${pos.x},${pos.y})`}>
+                    <rect width={cardW} height={pos.h} rx="6" fill="#131922" stroke="#2c3747" />
+                    <rect width={cardW} height="28" rx="6" fill="#1b2636" />
+                    <text x="10" y="18" fill="#e5eef7" fontSize="12" fontWeight="600">
+                      {n.name.slice(0, 24)}
+                    </text>
+                    {n.cols.map((c, idx) => (
+                      <g key={c.name + idx} transform={`translate(0,${34 + idx * 20})`}>
+                        <text x="10" y="13" fill={c.pk ? "#fbbf24" : "#c7d3e3"} fontSize="11">
+                          {(c.pk ? "🔑 " : "") + c.name.slice(0, 16)}
+                        </text>
+                        <text x={cardW - 8} y="13" textAnchor="end" fill="#7c8da5" fontSize="10">
+                          {c.type.slice(0, 10)}
+                        </text>
+                      </g>
+                    ))}
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        )}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" onClick={dismiss}>
+          关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function DataDiffModal({
+  source,
+  table,
+  targets,
+  dismiss,
+  openSql,
+}: {
+  source: Target;
+  table: string;
+  targets: Target[];
+  dismiss: () => void;
+  openSql: (dst: Target, sql: string) => void;
+}) {
+  const candidates = targets.filter((t) => scope(t) !== scope(source));
+  const [dstKey, setDstKey] = useState(() => (candidates[0] ? scope(candidates[0]) : ""));
+  const [dstTable, setDstTable] = useState(table);
+  const [busy, setBusy] = useState(false);
+  const [summary, setSummary] = useState("");
+  const [syncSql, setSyncSql] = useState("");
+  const [error, setError] = useState("");
+
+  async function compareData() {
+    const dst = candidates.find((t) => scope(t) === dstKey);
+    if (!dst || !dstTable.trim()) return setError("请选择目标数据库和表名");
+    setBusy(true);
+    setError("");
+    setSummary("");
+    setSyncSql("");
+    try {
+      const meta = await structure(source, table, false, false);
+      const pk = meta.keys[0];
+      if (!pk) throw Error("源表缺少主键，无法按主键对比数据");
+      const [srcPage, dstPage] = await Promise.all([
+        query(source, `SELECT * FROM ${ident(source, table)}`, 0, 1000, false),
+        query(dst, `SELECT * FROM ${ident(dst, dstTable.trim())}`, 0, 1000, false),
+      ]);
+      const srcPkIdx = srcPage.columns.indexOf(pk);
+      const dstPkIdx = dstPage.columns.indexOf(pk);
+      if (srcPkIdx < 0 || dstPkIdx < 0) throw Error(`两张表均需包含主键列 ${pk}`);
+      const mysqlDst = driver(dst.engine) !== "PostgreSQL" && dst.engine !== "SQLite";
+      const litVal = (v: string | null) => (v == null ? "NULL" : sqlLit(v, mysqlDst));
+      const dstMap = new Map<string, (string | null)[]>();
+      dstPage.rows.forEach((r) => {
+        const k = r[dstPkIdx];
+        if (k != null) dstMap.set(k, r);
+      });
+      const srcMap = new Map<string, (string | null)[]>();
+      const sqls: string[] = [];
+      let added = 0,
+        updated = 0,
+        deleted = 0;
+      const tblIdent = ident(dst, dstTable.trim());
+      const colList = srcPage.columns.map((c) => quoteIdent(dst, c)).join(", ");
+      for (const r of srcPage.rows) {
+        const k = r[srcPkIdx];
+        if (k == null) continue;
+        srcMap.set(k, r);
+        const match = dstMap.get(k);
+        if (!match) {
+          added++;
+          sqls.push(`INSERT INTO ${tblIdent} (${colList}) VALUES (${r.map(litVal).join(", ")});`);
+        } else {
+          const diffs: string[] = [];
+          srcPage.columns.forEach((c, idx) => {
+            const dIdx = dstPage.columns.indexOf(c);
+            if (dIdx >= 0 && r[idx] !== match[dIdx]) {
+              diffs.push(`${quoteIdent(dst, c)} = ${litVal(r[idx])}`);
+            }
+          });
+          if (diffs.length) {
+            updated++;
+            sqls.push(`UPDATE ${tblIdent} SET ${diffs.join(", ")} WHERE ${quoteIdent(dst, pk)} = ${litVal(k)};`);
+          }
+        }
+      }
+      for (const [k] of dstMap) {
+        if (!srcMap.has(k)) {
+          deleted++;
+          sqls.push(`-- DELETE FROM ${tblIdent} WHERE ${quoteIdent(dst, pk)} = ${litVal(k)};`);
+        }
+      }
+      setSummary(`对比前 1000 行（主键 ${pk}）：新增 ${added} 行 · 变更 ${updated} 行 · 目标多余 ${deleted} 行`);
+      setSyncSql(sqls.join("\n"));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`表数据对比 (Data Diff) · ${table}`} dismiss={() => !busy && dismiss()}>
+      <div className="dialog-content db-proc-modal">
+        <p className="muted">源表：{shortTargetLabel(source)} / {table}</p>
+        {candidates.length ? (
+          <div className="db-diff-pickers">
+            <SelectField
+              label="目标数据库"
+              value={dstKey}
+              change={setDstKey}
+              options={candidates.map((t) => ({ value: scope(t), label: shortTargetLabel(t) }))}
+            />
+            <input
+              style={{ height: 32, padding: "4px 8px" }}
+              value={dstTable}
+              onChange={(e) => setDstTable(e.target.value)}
+              placeholder="目标表名"
+            />
+            <button type="button" className="pill primary" disabled={busy} onClick={() => void compareData()}>
+              {busy ? "对比中…" : "开始对比"}
+            </button>
+          </div>
+        ) : (
+          <div className="warning-box">请先连接至少两个数据库后再进行表数据对比</div>
+        )}
+        {error && <div className="warning-box">{error}</div>}
+        {summary && <div className="db-ok-box">{summary}</div>}
+        {syncSql && <pre className="command-output db-ddl-preview">{syncSql}</pre>}
+      </div>
+      <footer className="dialog-actions">
+        {syncSql && (
+          <>
+            <button type="button" className="pill" onClick={() => void writeText(syncSql).catch(() => {})}>
+              <Copy size={13} /> 复制同步 SQL
+            </button>
+            <button
+              type="button"
+              className="pill primary"
+              onClick={() => {
+                const dst = candidates.find((t) => scope(t) === dstKey);
+                if (dst) openSql(dst, syncSql);
+                dismiss();
+              }}
+            >
+              在查询中打开
+            </button>
+          </>
+        )}
+        <button type="button" className="pill" disabled={busy} onClick={dismiss}>
+          关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function RedisNewKeyModal({
+  p,
+  dismiss,
+  created,
+}: {
+  p: Target;
+  dismiss: () => void;
+  created: (keyName: string) => Promise<void>;
+}) {
+  const [keyName, setKeyName] = useState("");
+  const [keyType, setKeyType] = useState<"string" | "hash" | "list" | "set">("string");
+  const [field, setField] = useState("");
+  const [val, setVal] = useState("");
+  const [ttl, setTtl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit() {
+    const k = keyName.trim();
+    if (!k) return setError("请输入 Key 名称");
+    setBusy(true);
+    setError("");
+    const q = (s: string) => '"' + s.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
+    try {
+      let cmd = "";
+      if (keyType === "string") cmd = `SET ${q(k)} ${q(val)}`;
+      else if (keyType === "hash") cmd = `HSET ${q(k)} ${q(field || "field1")} ${q(val)}`;
+      else if (keyType === "list") cmd = `RPUSH ${q(k)} ${q(val)}`;
+      else cmd = `SADD ${q(k)} ${q(val)}`;
+      const { request } = await import("./data");
+      const { wire } = await import("./dbClient");
+      await request("database_document", { profile: wire(p), object: k, action: "command", value: cmd });
+      if (ttl.trim() && /^\d+$/.test(ttl.trim())) {
+        await request("database_document", {
+          profile: wire(p),
+          object: k,
+          action: "command",
+          value: `EXPIRE ${q(k)} ${ttl.trim()}`,
+        });
+      }
+      await created(k);
+      dismiss();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="新增 Redis 键" dismiss={() => !busy && dismiss()}>
+      <div className="dialog-content">
+        <label className="field">
+          <span>键名 (Key)</span>
+          <input autoFocus value={keyName} onChange={(e) => setKeyName(e.target.value)} placeholder="如：app:user:1001" />
+        </label>
+        <SelectField
+          label="数据类型"
+          value={keyType}
+          change={(v) => setKeyType(v as "string" | "hash" | "list" | "set")}
+          options={[
+            { value: "string", label: "String" },
+            { value: "hash", label: "Hash" },
+            { value: "list", label: "List" },
+            { value: "set", label: "Set" },
+          ]}
+        />
+        {keyType === "hash" && (
+          <label className="field">
+            <span>初始 Field</span>
+            <input value={field} onChange={(e) => setField(e.target.value)} placeholder="field1" />
+          </label>
+        )}
+        <label className="field">
+          <span>初始值 (Value)</span>
+          <textarea rows={4} className="mono" value={val} onChange={(e) => setVal(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>TTL 过期时间（秒，留空为永不过期）</span>
+          <input value={ttl} onChange={(e) => setTtl(e.target.value.replace(/\D/g, ""))} placeholder="可选" />
+        </label>
+        {error && <div className="warning-box">{error}</div>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" disabled={busy} onClick={dismiss}>
+          取消
+        </button>
+        <button type="button" className="pill primary" disabled={busy} onClick={() => void submit()}>
+          {busy ? "创建中…" : "创建"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}

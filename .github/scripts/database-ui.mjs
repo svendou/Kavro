@@ -221,16 +221,6 @@ try {
   await page.waitForFunction(() => window.ddl?.includes("ADD COLUMN"));
   assert.equal(await page.locator(".db-tab").count(), 3);
   const root = page.locator(".db-tree > details > summary");
-  await root.first().click({ button: "right" });
-  await txt("复制连接").click();
-  await root.filter({ hasText: "副本" }).dblclick();
-  assert.equal(await page.getByLabel("密码", { exact: true }).inputValue(), "");
-  await btn("取消").click();
-  await root.filter({ hasText: "副本" }).click({ button: "right" });
-  await txt("删除连接").click();
-  assert.equal(await root.count(), 2);
-  await btn("确定").click();
-  await page.waitForTimeout(200);
   assert.equal(await root.count(), 1);
   await btn("新建查询").click();
   const cm = page.locator(".db-sheet:not([hidden]) .cm-content");

@@ -153,6 +153,25 @@ export function DbSql({
     const { from, to } = state.selection.main;
     return from < to ? state.sliceDoc(from, to).trim() : "";
   }
+  function statementAtCursor(): string {
+    const state = view.current?.state;
+    if (!state) return "";
+    const doc = state.doc.toString();
+    const pos = state.selection.main.head;
+    let start = 0;
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < doc.length; i++) {
+      const ch = doc[i];
+      if (ch === "'" && !inDouble) inSingle = !inSingle;
+      else if (ch === '"' && !inSingle) inDouble = !inDouble;
+      else if (ch === ";" && !inSingle && !inDouble) {
+        if (pos <= i) return doc.slice(start, i).trim();
+        start = i + 1;
+      }
+    }
+    return doc.slice(start).trim();
+  }
   function selectedOrFullText() {
     return (selectedText() || fullText()).trim();
   }
@@ -461,6 +480,17 @@ export function DbSql({
         >
           <TextSelect size={14} />
           运行选中
+        </button>
+        <button
+          className="pill"
+          title="无需选中，直接运行光标所在的一条 SQL 语句"
+          disabled={busy}
+          onClick={() => {
+            const stmt = statementAtCursor();
+            if (stmt) runSql(stmt);
+          }}
+        >
+          运行当前
         </button>
         <button className="pill" title="EXPLAIN 查看执行计划" disabled={busy} onClick={runExplain}>
           <FileSearch size={14} />

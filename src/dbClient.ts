@@ -3,7 +3,14 @@ import { driver } from "./dbProfiles";
 import { caption, previewOnly, type Credentials, type RemotePage } from "./DatabaseConnect";
 export type Target = Credentials & { schema?: string };
 export const targetLabel = (p: Target) =>
-  [caption(p), p.engine === "SQLite" ? p.path : p.user + "@" + p.host + ":" + p.port, p.database, p.schema]
+  [
+    caption(p),
+    p.engine === "SQLite"
+      ? p.path
+      : (p.user ? p.user + "@" : "") + p.host + ":" + p.port,
+    p.database,
+    p.schema,
+  ]
     .filter(Boolean)
     .join(" / ");
 export const shortTargetLabel = (p: Target) =>

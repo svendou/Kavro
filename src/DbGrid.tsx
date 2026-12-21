@@ -14,6 +14,7 @@ import {
   PanelRight,
   Pin,
   Plus,
+  Redo2,
   Save,
   Search,
   Undo2,
@@ -42,12 +43,31 @@ function nowTimestamp() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+function toHex(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const lines: string[] = [];
+  for (let i = 0; i < Math.min(bytes.length, 2048); i += 16) {
+    const slice = bytes.slice(i, i + 16);
+    const hex = Array.from(slice, (b) => b.toString(16).padStart(2, "0")).join(" ");
+    const ascii = Array.from(slice, (b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : ".")).join("");
+    lines.push(`${i.toString(16).padStart(6, "0")}  ${hex.padEnd(47, " ")}  ${ascii}`);
+  }
+  return lines.join("\n");
+}
+
+function isImagePreviewable(text: string): boolean {
+  const s = text.trim();
+  return /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,/i.test(s) || /^https?:\/\/\S+\.(png|jpe?g|gif|webp|svg)(\?\S*)?$/i.test(s);
+}
+
 export function DbGrid({
   tools,
   belowTools,
   footer,
   sort,
   onQuickFilter,
+  foreignKeys,
+  onJumpFk,
   columnTypes,
   page,
   offset,
@@ -67,6 +87,8 @@ export function DbGrid({
     toggle: (name: string, multi?: boolean) => void;
   };
   onQuickFilter?: (column: string, operator: "equals" | "not_equals" | "is_null", value: string) => void;
+  foreignKeys?: Record<string, { refTable: string; refCol: string }>;
+  onJumpFk?: (refTable: string, refCol: string, value: string) => void;
   columnTypes?: Record<string, string>;
   page: Page;
   offset?: number;
@@ -78,6 +100,8 @@ export function DbGrid({
   fail: (s: string) => void;
 }) {
   const [edits, setEdits] = useState<Record<number, Edit>>({});
+  const [undoStack, setUndoStack] = useState<Record<number, Edit>[]>([]);
+  const [redoStack, setRedoStack] = useState<Record<number, Edit>[]>([]);
   const [extra, setExtra] = useState<number[]>([]);
   const sequence = useRef(page.rows.length);
   const snapshot = useRef<Record<number, Edit>>({});
@@ -95,7 +119,10 @@ export function DbGrid({
   const [chartView, setChartView] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorDraft, setInspectorDraft] = useState("");
+  const [inspectorHex, setInspectorHex] = useState(false);
   const [inspectorError, setInspectorError] = useState("");
+  const [batchCol, setBatchCol] = useState("");
+  const [batchVal, setBatchVal] = useState("");
   const [formView, setFormView] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState("");
@@ -244,9 +271,46 @@ export function DbGrid({
     if (findIdx >= matches.length) setFindIdx(0);
   }, [matches.length]);
 
-  function update(next: Record<number, Edit>) {
+  function update(next: Record<number, Edit>, recordHistory = true) {
+    if (recordHistory) {
+      setUndoStack((old) => [...old.slice(-39), edits]);
+      setRedoStack([]);
+    }
     setEdits(next);
     changed(!!Object.keys(next).length);
+  }
+  function undoEdit() {
+    if (!undoStack.length) return;
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack((old) => old.slice(0, -1));
+    setRedoStack((old) => [...old, edits]);
+    setEdits(prev);
+    changed(!!Object.keys(prev).length);
+  }
+  function redoEdit() {
+    if (!redoStack.length) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((old) => old.slice(0, -1));
+    setUndoStack((old) => [...old, edits]);
+    setEdits(next);
+    changed(!!Object.keys(next).length);
+  }
+  function batchFillSelected(val: string | null) {
+    const col = batchCol || columns[0];
+    if (!col || !selectedRows.size || !table) return;
+    const colIdx = columns.indexOf(col);
+    if (colIdx < 0) return;
+    const next = { ...edits };
+    for (const i of selectedRows) {
+      if (!isCellEditable(i, colIdx)) continue;
+      const base = next[i] ?? original(i);
+      const raw = rows[i]?.[colIdx];
+      const values = { ...base.values, [col]: val };
+      if (base.kind === "update" && val === raw) delete values[col];
+      if (base.kind === "update" && !Object.keys(values).length) delete next[i];
+      else next[i] = { ...base, values };
+    }
+    update(next);
   }
   function original(i: number): Edit {
     const pk = Object.fromEntries(keys.map((k) => [k, rows[i][columns.indexOf(k)]]));
@@ -271,7 +335,9 @@ export function DbGrid({
   }
   function discard() {
     setExtra([]);
-    update({});
+    setUndoStack([]);
+    setRedoStack([]);
+    update({}, false);
     setCell(undefined);
     select(undefined);
   }
@@ -365,6 +431,17 @@ export function DbGrid({
           e.stopPropagation();
           setFindOpen((v) => !v);
         }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !cell && !dialog && table) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.shiftKey) redoEdit();
+          else undoEdit();
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y" && !cell && !dialog && table) {
+          e.preventDefault();
+          e.stopPropagation();
+          redoEdit();
+        }
       }}
     >
       {tools && <div className="db-tools db-row-tools">{tools}</div>}
@@ -382,6 +459,28 @@ export function DbGrid({
             <>
               <button type="button" className="pill" onClick={() => copySelectedRows("sql")}>
                 复制 INSERT
+              </button>
+              <select
+                className="db-batch-select"
+                aria-label="批量赋值列"
+                value={batchCol || columns[0] || ""}
+                onChange={(e) => setBatchCol(e.target.value)}
+              >
+                {columns.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+              <input
+                className="db-batch-input"
+                placeholder="批量赋值内容"
+                value={batchVal}
+                onChange={(e) => setBatchVal(e.target.value)}
+              />
+              <button type="button" className="pill primary" disabled={saving} onClick={() => batchFillSelected(batchVal)}>
+                批量填充
+              </button>
+              <button type="button" className="pill" disabled={saving} onClick={() => batchFillSelected(null)}>
+                批量 NULL
               </button>
               <button type="button" className="pill danger" disabled={saving} onClick={batchDeleteSelected}>
                 批量删除
@@ -678,6 +777,14 @@ export function DbGrid({
                               action: () => change(nowTimestamp()),
                             },
                           ];
+                          const fk = foreignKeys?.[name];
+                          if (fk && onJumpFk && value != null) {
+                            items.push({
+                              label: `跳转到 ${fk.refTable}.${fk.refCol}`,
+                              separated: true,
+                              action: () => onJumpFk(fk.refTable, fk.refCol, value),
+                            });
+                          }
                           if (onQuickFilter) {
                             items.push(
                               value == null
@@ -768,12 +875,21 @@ export function DbGrid({
                             inspect(formatted);
                           }
                         }
+                        const explainWarn =
+                          !table && columns.includes("type") && columns.includes("Extra")
+                            ? name === "type" && value === "ALL"
+                              ? "danger"
+                              : name === "Extra" && value && /Using filesort|Using temporary/i.test(value)
+                                ? "warn"
+                                : undefined
+                            : undefined;
                         return (
                           <td
                             key={j}
                             tabIndex={visIdx === 0 && i === (selected ?? ids[0]) ? 0 : -1}
                             title={value ?? "NULL"}
                             data-dirty={dirty}
+                            data-explain-warn={explainWarn}
                             data-frozen={stickyLeft !== undefined || undefined}
                             style={stickyLeft !== undefined ? { position: "sticky", left: stickyLeft, zIndex: 1 } : undefined}
                             data-match={isMatch || undefined}
@@ -926,6 +1042,13 @@ export function DbGrid({
                   >
                     压缩
                   </button>
+                  <button
+                    type="button"
+                    className={"pill" + (inspectorHex ? " primary" : "")}
+                    onClick={() => setInspectorHex((v) => !v)}
+                  >
+                    Hex
+                  </button>
                   {isCellEditable(focusedCell[0], focusedCell[1]) && (
                     <>
                       <button
@@ -952,13 +1075,22 @@ export function DbGrid({
                   {inspectorDraft.length} 字符 · {new TextEncoder().encode(inspectorDraft).length} 字节
                 </div>
                 {inspectorError && <div className="db-inspector-err">{inspectorError}</div>}
-                <textarea
-                  className="db-inspector-text"
-                  spellCheck={false}
-                  readOnly={!isCellEditable(focusedCell[0], focusedCell[1])}
-                  value={inspectorDraft}
-                  onChange={(e) => setInspectorDraft(e.target.value)}
-                />
+                {isImagePreviewable(inspectorDraft) && !inspectorHex && (
+                  <div className="db-inspector-img">
+                    <img src={inspectorDraft.trim()} alt="单元格图片预览" />
+                  </div>
+                )}
+                {inspectorHex ? (
+                  <pre className="db-redis-hex">{toHex(inspectorDraft)}</pre>
+                ) : (
+                  <textarea
+                    className="db-inspector-text"
+                    spellCheck={false}
+                    readOnly={!isCellEditable(focusedCell[0], focusedCell[1])}
+                    value={inspectorDraft}
+                    onChange={(e) => setInspectorDraft(e.target.value)}
+                  />
+                )}
               </>
             ) : (
               <p className="db-inspector-empty">点击任意单元格即可查看或格式化编辑完整内容</p>
@@ -998,6 +1130,12 @@ export function DbGrid({
               </IconButton>
               <IconButton label="放弃变更" disabled={saving || !Object.keys(edits).length} onClick={discard}>
                 <Undo2 size={15} />
+              </IconButton>
+              <IconButton label="撤销上一步 (Ctrl+Z)" disabled={saving || !undoStack.length} onClick={undoEdit}>
+                <Undo2 size={14} />
+              </IconButton>
+              <IconButton label="重做 (Ctrl+Y)" disabled={saving || !redoStack.length} onClick={redoEdit}>
+                <Redo2 size={14} />
               </IconButton>
               {!!Object.keys(edits).length && <span>{Object.keys(edits).length} 行待提交</span>}
             </div>
