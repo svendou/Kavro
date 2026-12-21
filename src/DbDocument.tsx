@@ -637,6 +637,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           fail={fail}
           refresh={refresh}
           reloadKey={() => void load([sql])}
+          loading={busy}
           show={(page) => {
             setResults([{ page, offset: 0, sql: "", write: false }]);
           }}

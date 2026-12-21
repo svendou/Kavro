@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
-import { Copy, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { Copy, Eye, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
 import { request } from "./data";
 import { wire, type Target, type Page } from "./dbClient";
 import { driver } from "./dbProfiles";
 import { decodeBase64Bytes, formatHexBytes, tryDecompressBytes } from "./dbExtraUtils";
+
+const JsonEditor = lazy(() => import("./JsonEditor").then((m) => ({ default: m.JsonEditor })));
 
 function documentId(value: string, index: number) {
   try {
@@ -39,6 +41,7 @@ export function DbObjects({
   show,
   refresh,
   reloadKey,
+  loading,
   fail,
 }: {
   p: Target;
@@ -47,6 +50,7 @@ export function DbObjects({
   show: (r: Page) => void;
   refresh: () => Promise<unknown>;
   reloadKey?: () => void;
+  loading?: boolean;
   fail: (msg: string) => void;
 }) {
   const redis = driver(p.engine) === "Redis";
@@ -60,8 +64,18 @@ export function DbObjects({
   const [viewMode, setViewMode] = useState<"text" | "json" | "hex">("text");
   const [newEntryField, setNewEntryField] = useState("");
   const [newEntryVal, setNewEntryVal] = useState("");
+  const [selectedItem, setSelectedItem] = useState<{
+    kind: "hash" | "list" | "set" | "zset";
+    keyLabel: string;
+    index?: number;
+    original: string;
+    draft: string;
+    mode: "json" | "text";
+  } | null>(null);
+  const [refreshFlash, setRefreshFlash] = useState(false);
   const [pending, confirm] = useState(false),
     [busy, wait] = useState(false);
+  const isBusy = busy || Boolean(loading);
   const [documents, saveDocuments] = useState<string[]>([]);
 
   const keyType = isRedisKey && page?.columns[0] === "类型" ? (page.rows[0]?.[0] ?? "string") : "";
@@ -162,6 +176,27 @@ export function DbObjects({
     }
   }
 
+  function openCollectionItem(
+    kind: "hash" | "list" | "set" | "zset",
+    keyLabel: string,
+    val: string,
+    index?: number,
+  ) {
+    let pretty = val;
+    let mode: "json" | "text" = "text";
+    try {
+      pretty = JSON.stringify(JSON.parse(val), null, 2);
+      mode = "json";
+    } catch {}
+    setSelectedItem({ kind, keyLabel, index, original: val, draft: pretty, mode });
+  }
+
+  function triggerReloadKey() {
+    reloadKey?.();
+    setRefreshFlash(true);
+    window.setTimeout(() => setRefreshFlash(false), 1200);
+  }
+
   // Dedicated Redis Key Workbench (fixes garbled 1-row table & cluttered toolbar)
   if (isRedisKey) {
     const formattedJson = (() => {
@@ -172,6 +207,84 @@ export function DbObjects({
         return keyDraft;
       }
     })();
+
+    const collectionDrawer = selectedItem && (
+      <aside className="db-redis-item-drawer" aria-label="值详情">
+        <header className="db-inspector-head">
+          <strong title={selectedItem.keyLabel}>{selectedItem.keyLabel}</strong>
+          <div>
+            <IconButton
+              label="复制值"
+              onClick={() => void writeText(selectedItem.draft).catch((e) => fail(String(e)))}
+            >
+              <Copy size={13} />
+            </IconButton>
+            <IconButton label="关闭详情" onClick={() => setSelectedItem(null)}>
+              <X size={13} />
+            </IconButton>
+          </div>
+        </header>
+        <div className="db-inspector-actions">
+          <button
+            type="button"
+            className={"pill" + (selectedItem.mode === "json" ? " primary" : "")}
+            onClick={() => {
+              let next = selectedItem.draft;
+              try {
+                next = JSON.stringify(JSON.parse(selectedItem.draft), null, 2);
+              } catch {}
+              setSelectedItem((o) => (o ? { ...o, draft: next, mode: "json" } : o));
+            }}
+          >
+            JSON 高亮
+          </button>
+          <button
+            type="button"
+            className={"pill" + (selectedItem.mode === "text" ? " primary" : "")}
+            onClick={() => setSelectedItem((o) => (o ? { ...o, mode: "text" } : o))}
+          >
+            纯文本
+          </button>
+          {(selectedItem.kind === "hash" || selectedItem.kind === "list") && (
+            <button
+              type="button"
+              className="pill primary"
+              disabled={isBusy}
+              onClick={async () => {
+                const payload = selectedItem.draft;
+                const cmd =
+                  selectedItem.kind === "hash"
+                    ? `HSET ${quoteRedisArg(name)} ${quoteRedisArg(selectedItem.keyLabel)} ${quoteRedisArg(payload)}`
+                    : `LSET ${quoteRedisArg(name)} ${selectedItem.index ?? 0} ${quoteRedisArg(payload)}`;
+                await runDirect("command", cmd, true);
+                setSelectedItem((o) => (o ? { ...o, original: payload } : o));
+              }}
+            >
+              <Save size={12} /> 保存
+            </button>
+          )}
+        </div>
+        <div className="db-redis-drawer-body">
+          {selectedItem.mode === "json" ? (
+            <Suspense fallback={<pre className="db-redis-hex">{selectedItem.draft}</pre>}>
+              <JsonEditor
+                value={selectedItem.draft}
+                readOnly={selectedItem.kind === "set" || selectedItem.kind === "zset"}
+                onChange={(next) => setSelectedItem((o) => (o ? { ...o, draft: next } : o))}
+              />
+            </Suspense>
+          ) : (
+            <textarea
+              className="db-inspector-text"
+              spellCheck={false}
+              readOnly={selectedItem.kind === "set" || selectedItem.kind === "zset"}
+              value={selectedItem.draft}
+              onChange={(e) => setSelectedItem((o) => (o ? { ...o, draft: e.target.value } : o))}
+            />
+          )}
+        </div>
+      </aside>
+    );
 
     return (
       <div className="db-redis-workbench">
@@ -196,7 +309,7 @@ export function DbObjects({
             <button
               type="button"
               className="pill"
-              disabled={busy || !ttlDraft}
+              disabled={isBusy || !ttlDraft}
               onClick={() =>
                 void runDirect(
                   "command",
@@ -208,12 +321,13 @@ export function DbObjects({
               更新 TTL
             </button>
           </div>
-          <IconButton label="刷新键值" disabled={busy} onClick={() => reloadKey?.()}>
-            <RefreshCw size={14} />
+          {refreshFlash && !isBusy && <small className="db-refresh-hint">已刷新</small>}
+          <IconButton label="刷新键值" disabled={isBusy} onClick={triggerReloadKey}>
+            <RefreshCw size={14} className={isBusy ? "db-spin" : undefined} />
           </IconButton>
           <IconButton
             label="删除此键"
-            disabled={busy}
+            disabled={isBusy}
             onClick={() => void runDirect("command", `DEL ${quoteRedisArg(name)}`, false)}
           >
             <Trash2 size={14} />
@@ -221,184 +335,210 @@ export function DbObjects({
         </div>
 
         {parsedCollection?.kind === "hash" ? (
-          <div className="db-redis-collection">
-            <div className="db-redis-add-row">
-              <input
-                placeholder="Field"
-                value={newEntryField}
-                onChange={(e) => setNewEntryField(e.target.value)}
-              />
-              <input
-                placeholder="Value"
-                value={newEntryVal}
-                onChange={(e) => setNewEntryVal(e.target.value)}
-              />
-              <button
-                type="button"
-                className="pill primary"
-                disabled={busy || !newEntryField.trim()}
-                onClick={async () => {
-                  await runDirect(
-                    "command",
-                    `HSET ${quoteRedisArg(name)} ${quoteRedisArg(newEntryField)} ${quoteRedisArg(newEntryVal)}`,
-                    true,
-                  );
-                  setNewEntryField("");
-                  setNewEntryVal("");
-                }}
-              >
-                <Plus size={13} /> 添加字段
-              </button>
-            </div>
-            <div className="db-design-grid-wrap db-designer-table-wrap">
-              <table className="db-design-grid">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Field</th>
-                    <th>Value</th>
-                    <th>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {parsedCollection.pairs.map(([f, v], idx) => (
-                    <tr key={f + idx}>
-                      <td>{idx + 1}</td>
-                      <td><code>{f}</code></td>
-                      <td title={v}>{v}</td>
-                      <td>
-                        <IconButton
-                          label="删除字段"
-                          disabled={busy}
-                          onClick={() =>
-                            void runDirect("command", `HDEL ${quoteRedisArg(name)} ${quoteRedisArg(f)}`, true)
-                          }
-                        >
-                          <Trash2 size={13} />
-                        </IconButton>
-                      </td>
+          <div className="db-redis-split">
+            <div className="db-redis-collection">
+              <div className="db-redis-add-row">
+                <input
+                  placeholder="Field"
+                  value={newEntryField}
+                  onChange={(e) => setNewEntryField(e.target.value)}
+                />
+                <input
+                  placeholder="Value"
+                  value={newEntryVal}
+                  onChange={(e) => setNewEntryVal(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="pill primary"
+                  disabled={isBusy || !newEntryField.trim()}
+                  onClick={async () => {
+                    await runDirect(
+                      "command",
+                      `HSET ${quoteRedisArg(name)} ${quoteRedisArg(newEntryField)} ${quoteRedisArg(newEntryVal)}`,
+                      true,
+                    );
+                    setNewEntryField("");
+                    setNewEntryVal("");
+                  }}
+                >
+                  <Plus size={13} /> 添加字段
+                </button>
+              </div>
+              <div className="db-design-grid-wrap db-designer-table-wrap">
+                <table className="db-design-grid db-redis-clickable">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Field</th>
+                      <th>Value（点击查看/编辑）</th>
+                      <th>操作</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {parsedCollection.pairs.map(([f, v], idx) => (
+                      <tr
+                        key={f + idx}
+                        data-selected={selectedItem?.keyLabel === f || undefined}
+                        onClick={() => openCollectionItem("hash", f, v, idx)}
+                      >
+                        <td>{idx + 1}</td>
+                        <td><code>{f}</code></td>
+                        <td className="db-redis-val-cell" title={v}>{v}</td>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <div className="db-inline-ops">
+                            <IconButton label="查看/编辑" onClick={() => openCollectionItem("hash", f, v, idx)}>
+                              <Eye size={13} />
+                            </IconButton>
+                            <IconButton
+                              label="删除字段"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void runDirect("command", `HDEL ${quoteRedisArg(name)} ${quoteRedisArg(f)}`, true)
+                              }
+                            >
+                              <Trash2 size={13} />
+                            </IconButton>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
+            {collectionDrawer}
           </div>
         ) : parsedCollection?.kind === "zset" ? (
-          <div className="db-redis-collection">
-            <div className="db-redis-add-row">
-              <input
-                placeholder="Score (数字)"
-                value={newEntryField}
-                onChange={(e) => setNewEntryField(e.target.value)}
-              />
-              <input
-                placeholder="Member"
-                value={newEntryVal}
-                onChange={(e) => setNewEntryVal(e.target.value)}
-              />
-              <button
-                type="button"
-                className="pill primary"
-                disabled={busy || !newEntryField.trim() || !newEntryVal.trim()}
-                onClick={async () => {
-                  await runDirect(
-                    "command",
-                    `ZADD ${quoteRedisArg(name)} ${newEntryField.trim()} ${quoteRedisArg(newEntryVal)}`,
-                    true,
-                  );
-                  setNewEntryField("");
-                  setNewEntryVal("");
-                }}
-              >
-                <Plus size={13} /> 添加成员
-              </button>
-            </div>
-            <div className="db-design-grid-wrap db-designer-table-wrap">
-              <table className="db-design-grid">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Member</th>
-                    <th>Score</th>
-                    <th>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {parsedCollection.pairs.map(([m, s], idx) => (
-                    <tr key={m + idx}>
-                      <td>{idx + 1}</td>
-                      <td title={m}>{m}</td>
-                      <td><code>{s}</code></td>
-                      <td>
-                        <IconButton
-                          label="移除成员"
-                          disabled={busy}
-                          onClick={() =>
-                            void runDirect("command", `ZREM ${quoteRedisArg(name)} ${quoteRedisArg(m)}`, true)
-                          }
-                        >
-                          <Trash2 size={13} />
-                        </IconButton>
-                      </td>
+          <div className="db-redis-split">
+            <div className="db-redis-collection">
+              <div className="db-redis-add-row">
+                <input
+                  placeholder="Score (数字)"
+                  value={newEntryField}
+                  onChange={(e) => setNewEntryField(e.target.value)}
+                />
+                <input
+                  placeholder="Member"
+                  value={newEntryVal}
+                  onChange={(e) => setNewEntryVal(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="pill primary"
+                  disabled={isBusy || !newEntryField.trim() || !newEntryVal.trim()}
+                  onClick={async () => {
+                    await runDirect(
+                      "command",
+                      `ZADD ${quoteRedisArg(name)} ${newEntryField.trim()} ${quoteRedisArg(newEntryVal)}`,
+                      true,
+                    );
+                    setNewEntryField("");
+                    setNewEntryVal("");
+                  }}
+                >
+                  <Plus size={13} /> 添加成员
+                </button>
+              </div>
+              <div className="db-design-grid-wrap db-designer-table-wrap">
+                <table className="db-design-grid db-redis-clickable">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Member（点击查看）</th>
+                      <th>Score</th>
+                      <th>操作</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ) : parsedCollection && (parsedCollection.kind === "list" || parsedCollection.kind === "set") ? (
-          <div className="db-redis-collection">
-            <div className="db-redis-add-row">
-              <input
-                placeholder="新增元素值"
-                value={newEntryVal}
-                onChange={(e) => setNewEntryVal(e.target.value)}
-              />
-              <button
-                type="button"
-                className="pill primary"
-                disabled={busy || !newEntryVal.trim()}
-                onClick={async () => {
-                  const cmd = parsedCollection.kind === "list" ? "RPUSH" : "SADD";
-                  await runDirect("command", `${cmd} ${quoteRedisArg(name)} ${quoteRedisArg(newEntryVal)}`, true);
-                  setNewEntryVal("");
-                }}
-              >
-                <Plus size={13} /> 添加元素
-              </button>
-            </div>
-            <div className="db-design-grid-wrap db-designer-table-wrap">
-              <table className="db-design-grid">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Value</th>
-                    {parsedCollection.kind === "set" && <th>操作</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {parsedCollection.items.map((item, idx) => (
-                    <tr key={idx}>
-                      <td>{idx}</td>
-                      <td title={item}>{item}</td>
-                      {parsedCollection.kind === "set" && (
-                        <td>
+                  </thead>
+                  <tbody>
+                    {parsedCollection.pairs.map(([m, s], idx) => (
+                      <tr
+                        key={m + idx}
+                        data-selected={selectedItem?.index === idx || undefined}
+                        onClick={() => openCollectionItem("zset", `Score: ${s}`, m, idx)}
+                      >
+                        <td>{idx + 1}</td>
+                        <td className="db-redis-val-cell" title={m}>{m}</td>
+                        <td><code>{s}</code></td>
+                        <td onClick={(e) => e.stopPropagation()}>
                           <IconButton
-                            label="移除元素"
-                            disabled={busy}
+                            label="移除成员"
+                            disabled={isBusy}
                             onClick={() =>
-                              void runDirect("command", `SREM ${quoteRedisArg(name)} ${quoteRedisArg(item)}`, true)
+                              void runDirect("command", `ZREM ${quoteRedisArg(name)} ${quoteRedisArg(m)}`, true)
                             }
                           >
                             <Trash2 size={13} />
                           </IconButton>
                         </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
+            {collectionDrawer}
+          </div>
+        ) : parsedCollection && (parsedCollection.kind === "list" || parsedCollection.kind === "set") ? (
+          <div className="db-redis-split">
+            <div className="db-redis-collection">
+              <div className="db-redis-add-row">
+                <input
+                  placeholder="新增元素值"
+                  value={newEntryVal}
+                  onChange={(e) => setNewEntryVal(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="pill primary"
+                  disabled={isBusy || !newEntryVal.trim()}
+                  onClick={async () => {
+                    const cmd = parsedCollection.kind === "list" ? "RPUSH" : "SADD";
+                    await runDirect("command", `${cmd} ${quoteRedisArg(name)} ${quoteRedisArg(newEntryVal)}`, true);
+                    setNewEntryVal("");
+                  }}
+                >
+                  <Plus size={13} /> 添加元素
+                </button>
+              </div>
+              <div className="db-design-grid-wrap db-designer-table-wrap">
+                <table className="db-design-grid db-redis-clickable">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Value（点击查看）</th>
+                      {parsedCollection.kind === "set" && <th>操作</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {parsedCollection.items.map((item, idx) => (
+                      <tr
+                        key={idx}
+                        data-selected={selectedItem?.index === idx || undefined}
+                        onClick={() => openCollectionItem(parsedCollection.kind, `#${idx}`, item, idx)}
+                      >
+                        <td>{idx}</td>
+                        <td className="db-redis-val-cell" title={item}>{item}</td>
+                        {parsedCollection.kind === "set" && (
+                          <td onClick={(e) => e.stopPropagation()}>
+                            <IconButton
+                              label="移除元素"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void runDirect("command", `SREM ${quoteRedisArg(name)} ${quoteRedisArg(item)}`, true)
+                              }
+                            >
+                              <Trash2 size={13} />
+                            </IconButton>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            {collectionDrawer}
           </div>
         ) : (
           <div className="db-redis-string-pane">
@@ -464,19 +604,36 @@ export function DbObjects({
               </div>
             ) : hasBinaryChars ? (
               <div className="db-redis-binary-hint">
-                检测到该 Key 包含二进制/序列化或非 UTF-8 字节，已自动切换为 Hex 视图避免乱码；只读保护已开启以防覆盖损坏原字节。
+                检测到该 Key 为非 UTF-8 二进制/序列化数据（支持自动解压 Gzip / Zlib），当前只读保护已开启，建议使用 Hex 视图查看。
               </div>
             ) : null}
             {viewMode === "hex" ? (
               <pre className="db-redis-hex">
                 {rawBytes ? formatHexBytes(rawBytes) : toHexDump(keyDraft)}
               </pre>
+            ) : hasBinaryChars && !decompressedCodec ? (
+              <div className="db-inspector-empty">
+                当前内容为非 UTF-8 二进制数据，无法以文本或 JSON 正确渲染，请切换至「Hex (十六进制)」视图查看原始字节。
+              </div>
+            ) : viewMode === "json" ? (
+              <Suspense fallback={<pre className="db-redis-hex">{formattedJson}</pre>}>
+                <JsonEditor
+                  value={formattedJson}
+                  readOnly={hasBinaryChars}
+                  onChange={setKeyDraft}
+                  onSave={() => {
+                    if (!hasBinaryChars && !isBusy && keyDraft !== keyVal) {
+                      void runDirect("command", `SET ${quoteRedisArg(name)} ${quoteRedisArg(keyDraft)}`, true);
+                    }
+                  }}
+                />
+              </Suspense>
             ) : (
               <textarea
                 className="db-redis-editor"
                 spellCheck={false}
                 readOnly={hasBinaryChars}
-                value={viewMode === "json" ? formattedJson : keyDraft}
+                value={keyDraft}
                 onChange={(e) => setKeyDraft(e.target.value)}
               />
             )}

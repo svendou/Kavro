@@ -314,21 +314,32 @@ export async function tryDecompressBytes(
   bytes: Uint8Array,
 ): Promise<{ codec: "gzip" | "deflate"; text: string } | null> {
   if (bytes.length < 2 || typeof DecompressionStream === "undefined") return null;
-  let codec: "gzip" | "deflate" | null = null;
-  if (bytes[0] === 0x1f && bytes[1] === 0x8b) codec = "gzip";
-  else if (bytes[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(bytes[1])) codec = "deflate";
-  if (!codec) return null;
-  try {
-    const ds = new DecompressionStream(codec);
-    const writer = ds.writable.getWriter();
-    await writer.write(bytes as unknown as BufferSource);
-    await writer.close();
-    const out = await new Response(ds.readable).arrayBuffer();
-    const text = new TextDecoder("utf-8", { fatal: false }).decode(out);
-    return { codec, text };
-  } catch {
-    return null;
+  const attempts: { codec: "gzip" | "deflate" | "deflate-raw"; offset: number }[] = [];
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) attempts.push({ codec: "gzip", offset: 0 });
+  else if (bytes[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(bytes[1])) {
+    attempts.push({ codec: "deflate", offset: 0 }, { codec: "deflate-raw", offset: 2 });
+  } else {
+    for (let i = 1; i < Math.min(16, bytes.length - 2); i++) {
+      if (bytes[i] === 0x1f && bytes[i + 1] === 0x8b && bytes[i + 2] === 0x08) {
+        attempts.push({ codec: "gzip", offset: i });
+        break;
+      }
+    }
   }
+  for (const { codec, offset } of attempts) {
+    try {
+      const ds = new DecompressionStream(codec);
+      const writer = ds.writable.getWriter();
+      await writer.write((offset ? bytes.subarray(offset) : bytes) as unknown as BufferSource);
+      await writer.close();
+      const out = await new Response(ds.readable).arrayBuffer();
+      const text = new TextDecoder("utf-8", { fatal: false }).decode(out);
+      if (text.length) return { codec: codec === "gzip" ? "gzip" : "deflate", text };
+    } catch {
+      // try next codec
+    }
+  }
+  return null;
 }
 
 export function resultMarkdown(page: { columns: string[]; rows: (string | null)[][] }): string {
