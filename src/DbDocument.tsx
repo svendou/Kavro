@@ -25,6 +25,7 @@ import { DbObjects } from "./DbObjects";
 import { driver } from "./dbProfiles";
 import { atomic, statements, sqlAction } from "./sqlBatch";
 import { resultCsv } from "./resultCsv";
+import { resultMarkdown, singleTableFromSelect } from "./dbExtraUtils";
 import type { SavedQuery } from "./savedQueries";
 const Sql = lazy(() => import("./DbSql").then((m) => ({ default: m.DbSql })));
 const DesignGrid = lazy(() => import("./DbDesignGrid").then((m) => ({ default: m.DbDesignGrid })));
@@ -116,6 +117,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     [pending, confirm] = useState<string[]>(),
     [prodConfirmText, setProdConfirmText] = useState("");
   const [schema, setSchema] = useState<Structure>();
+  const [sqlEditMeta, setSqlEditMeta] = useState<{ table: string; keys: string[] }>();
   const [fkMap, setFkMap] = useState<Record<string, { refTable: string; refCol: string }>>({});
   const [results, setResults] = useState<Result[]>([]),
     [index, choose] = useState(0),
@@ -427,32 +429,34 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       fail(String(e));
     }
   }
-  function exportAs(format: "csv" | "json" | "sql", data: Page | undefined = shown) {
+  function exportAs(format: "csv" | "json" | "sql" | "md", data: Page | undefined = shown) {
     if (!data) return;
     try {
       const text =
         format === "csv"
-          ? resultCsv(data)
-          : format === "json"
-            ? JSON.stringify({ columns: data.columns, rows: data.rows }, null, 2)
-            : inserts(
-                p,
-                name,
-                data,
-                schema?.fields.rows
-                  .filter((r) =>
-                    driver(p.engine) === "PostgreSQL"
-                      ? r[7]
-                      : /VIRTUAL GENERATED|STORED GENERATED/i.test(r[6] ?? ""),
-                  )
-                  .map((r) => r[0]!),
-              );
+          ? "\ufeff" + resultCsv(data)
+          : format === "md"
+            ? resultMarkdown(data)
+            : format === "json"
+              ? JSON.stringify({ columns: data.columns, rows: data.rows }, null, 2)
+              : inserts(
+                  p,
+                  name,
+                  data,
+                  schema?.fields.rows
+                    .filter((r) =>
+                      driver(p.engine) === "PostgreSQL"
+                        ? r[7]
+                        : /VIRTUAL GENERATED|STORED GENERATED/i.test(r[6] ?? ""),
+                    )
+                    .map((r) => r[0]!),
+                );
       download(text, name + "." + format);
     } catch (e) {
       fail(String(e));
     }
   }
-  async function exportAll(format: "csv" | "json" | "sql") {
+  async function exportAll(format: "csv" | "json" | "sql" | "md") {
     if (!result || exporting) return;
     setExporting("正在准备导出…");
     fail("");
@@ -485,30 +489,75 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       )
     : undefined;
   useEffect(() => {
-    if (kind !== "table" || preview || p.engine === "SQLite" || driver(p.engine) === "PostgreSQL" || !p.database) return;
+    if (!editor || preview || !result?.sql || result.write) {
+      setSqlEditMeta(undefined);
+      return;
+    }
+    const tbl = singleTableFromSelect(result.sql);
+    if (!tbl || (tables?.length && !tables.includes(tbl))) {
+      setSqlEditMeta(undefined);
+      return;
+    }
     let alive = true;
-    const dbEsc = p.database.replaceAll("'", "''");
-    const tblEsc = name.replaceAll("'", "''");
-    void query(
-      p,
-      `SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA='${dbEsc}' AND TABLE_NAME='${tblEsc}' AND REFERENCED_TABLE_NAME IS NOT NULL`,
-      0,
-      100,
-      false,
-    )
-      .then((res) => {
-        if (!alive) return;
-        const map: Record<string, { refTable: string; refCol: string }> = {};
-        for (const r of res.rows) {
-          if (r[0] && r[1] && r[2]) map[r[0]] = { refTable: r[1], refCol: r[2] };
-        }
-        setFkMap(map);
+    void structure(p, tbl, false, false)
+      .then((meta) => {
+        if (alive && meta.keys.length) setSqlEditMeta({ table: tbl, keys: meta.keys });
+        else if (alive) setSqlEditMeta(undefined);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (alive) setSqlEditMeta(undefined);
+      });
     return () => {
       alive = false;
     };
-  }, [kind, preview, p.id, p.database, name]);
+  }, [editor, preview, result?.sql, result?.write, p.id, p.database, p.schema]);
+  useEffect(() => {
+    if (kind !== "table" || preview) return;
+    let alive = true;
+    const eng = driver(p.engine);
+    const loadFks = async () => {
+      const map: Record<string, { refTable: string; refCol: string }> = {};
+      if (p.engine === "SQLite") {
+        const res = await query(p, `PRAGMA foreign_key_list(${ident(p, name)})`, 0, 100, false);
+        for (const r of res.rows) {
+          if (r[2] && r[3] && r[4]) map[r[3]] = { refTable: r[2], refCol: r[4] };
+        }
+      } else if (eng === "PostgreSQL") {
+        const sc = (p.schema || "public").replaceAll("'", "''");
+        const tblEsc = name.replaceAll("'", "''");
+        const res = await query(
+          p,
+          `SELECT a.attname, c.confrelid::regclass::text, af.attname FROM pg_constraint c JOIN pg_class cl ON cl.oid=c.conrelid JOIN pg_namespace n ON n.oid=cl.relnamespace JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey) JOIN pg_attribute af ON af.attrelid=c.confrelid AND af.attnum=ANY(c.confkey) WHERE c.contype='f' AND n.nspname='${sc}' AND cl.relname='${tblEsc}'`,
+          0,
+          100,
+          false,
+        );
+        for (const r of res.rows) {
+          if (r[0] && r[1] && r[2]) {
+            map[r[0]] = { refTable: r[1].replace(/^[^.]+\./, "").replace(/^"|"$/g, ""), refCol: r[2] };
+          }
+        }
+      } else if (p.database) {
+        const dbEsc = p.database.replaceAll("'", "''");
+        const tblEsc = name.replaceAll("'", "''");
+        const res = await query(
+          p,
+          `SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA='${dbEsc}' AND TABLE_NAME='${tblEsc}' AND REFERENCED_TABLE_NAME IS NOT NULL`,
+          0,
+          100,
+          false,
+        );
+        for (const r of res.rows) {
+          if (r[0] && r[1] && r[2]) map[r[0]] = { refTable: r[1], refCol: r[2] };
+        }
+      }
+      if (alive) setFkMap(map);
+    };
+    void loadFks().catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [kind, preview, p.id, p.database, p.schema, name]);
   const isRedisKeyView = driver(p.engine) === "Redis" && kind === "table";
   const shown = page;
   return (
@@ -767,15 +816,21 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                       label: "复制 CSV",
                       action: () => void writeText(resultCsv(shown)).catch((e) => fail(String(e))),
                     },
-                    { label: "导出当前页 CSV", separated: true, action: () => exportAs("csv") },
+                    {
+                      label: "复制为 Markdown 表格",
+                      action: () => void writeText(resultMarkdown(shown)).catch((e) => fail(String(e))),
+                    },
+                    { label: "导出当前页 CSV (Excel UTF-8)", separated: true, action: () => exportAs("csv") },
                     { label: "导出当前页 JSON", action: () => exportAs("json") },
+                    { label: "导出当前页 Markdown", action: () => exportAs("md") },
                     ...(kind === "table" && !preview
                       ? [{ label: "导出当前页 SQL", action: () => exportAs("sql") }]
                       : []),
                     ...(!preview && !result.write
                       ? [
-                          { label: "导出全量 CSV", separated: true, action: () => void exportAll("csv") },
+                          { label: "导出全量 CSV (Excel UTF-8)", separated: true, action: () => void exportAll("csv") },
                           { label: "导出全量 JSON", action: () => void exportAll("json") },
+                          { label: "导出全量 Markdown", action: () => void exportAll("md") },
                           ...(kind === "table"
                             ? [{ label: "导出全量 SQL", action: () => void exportAll("sql") }]
                             : []),
@@ -1052,8 +1107,16 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             p={p}
             offset={result.offset}
             page={shown}
-            table={kind === "table" && !preview && !busy ? name : undefined}
-            keys={schema?.keys ?? []}
+            table={
+              !preview && !busy
+                ? kind === "table"
+                  ? name
+                  : editor && sqlEditMeta
+                    ? sqlEditMeta.table
+                    : undefined
+                : undefined
+            }
+            keys={kind === "table" ? (schema?.keys ?? []) : (sqlEditMeta?.keys ?? [])}
             fail={fail}
             changed={(v) => {
               dirty(v);

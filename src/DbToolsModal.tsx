@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useState } from "react";
 import { Copy, Download, Minus, Plus, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
@@ -6,7 +6,7 @@ import { discover, ident, query, quoteIdent, scope, shortTargetLabel, structure,
 import { driver } from "./dbProfiles";
 import { statements } from "./sqlBatch";
 import { download } from "./dbDump";
-import { generateDataDictionary, type DictTable } from "./dbExtraUtils";
+import { generateDataDictionary, generateMockValue, type DictTable } from "./dbExtraUtils";
 
 type ColDraft = {
   id: string;
@@ -1534,7 +1534,33 @@ export function ErDiagramModal({
           } catch {}
         }
         const rels: { from: string; fromCol: string; to: string; toCol: string }[] = [];
-        if (!sqlite && !pg && p.database) {
+        if (sqlite) {
+          for (const tbl of sampled) {
+            try {
+              const res = await query(p, `PRAGMA foreign_key_list(${ident(p, tbl)})`, 0, 100, false);
+              res.rows.forEach((r) => {
+                if (r[2] && r[3] && r[4]) rels.push({ from: tbl, fromCol: r[3], to: r[2], toCol: r[4] });
+              });
+            } catch {}
+          }
+        } else if (pg) {
+          try {
+            const sc = (p.schema || "public").replaceAll("'", "''");
+            const res = await query(
+              p,
+              `SELECT c.conrelid::regclass::text, a.attname, c.confrelid::regclass::text, af.attname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey) JOIN pg_attribute af ON af.attrelid=c.confrelid AND af.attnum=ANY(c.confkey) WHERE c.contype='f' AND n.nspname='${sc}' LIMIT 200`,
+              0,
+              200,
+              false,
+            );
+            res.rows.forEach((r) => {
+              if (r[0] && r[1] && r[2] && r[3]) {
+                const clean = (s: string) => s.replace(/^[^.]+\./, "").replace(/^"|"$/g, "");
+                rels.push({ from: clean(r[0]), fromCol: r[1], to: clean(r[2]), toCol: r[3] });
+              }
+            });
+          } catch {}
+        } else if (p.database) {
           try {
             const dbEsc = p.database.replaceAll("'", "''");
             const res = await query(
@@ -1921,6 +1947,302 @@ export function RedisNewKeyModal({
         </button>
         <button type="button" className="pill primary" disabled={busy} onClick={() => void submit()}>
           {busy ? "创建中…" : "创建"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function RedisInfoModal({ p, dismiss }: { p: Target; dismiss: () => void }) {
+  const [metrics, setMetrics] = useState<[string, string][]>([]);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+
+  async function loadInfo() {
+    setBusy(true);
+    setError("");
+    try {
+      const { request } = await import("./data");
+      const { wire } = await import("./dbClient");
+      const res = await request<{ rows: (string | null)[][] }>("database_document", {
+        profile: wire(p),
+        object: "",
+        action: "command",
+        value: "INFO",
+      });
+      const raw = res.rows.map((r) => r[0] ?? "").join("\n");
+      const map: Record<string, string> = {};
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line || line.startsWith("#")) continue;
+        const idx = line.indexOf(":");
+        if (idx > 0) map[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+      }
+      const hits = Number(map.keyspace_hits ?? 0);
+      const misses = Number(map.keyspace_misses ?? 0);
+      const ratio = hits + misses > 0 ? ((hits / (hits + misses)) * 100).toFixed(1) + "%" : "-";
+      const items: [string, string][] = [
+        ["Redis 版本", map.redis_version ?? "-"],
+        ["运行模式", map.redis_mode ?? "-"],
+        ["运行时长", map.uptime_in_days ? `${map.uptime_in_days} 天 (${map.uptime_in_seconds}s)` : "-"],
+        ["当前连接数", map.connected_clients ?? "-"],
+        ["已用内存", map.used_memory_human ?? "-"],
+        ["峰值内存", map.used_memory_peak_human ?? "-"],
+        ["缓存命中率", `${ratio} (hits=${hits}, misses=${misses})`],
+        ["每秒命令数 (ops)", map.instantaneous_ops_per_sec ?? "-"],
+      ];
+      Object.entries(map)
+        .filter(([k]) => /^db\d+$/.test(k))
+        .forEach(([k, v]) => items.push([`Keyspace (${k})`, v]));
+      setMetrics(items);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadInfo();
+  }, [p.id, p.database]);
+
+  return (
+    <Modal title={`Redis 服务器信息 · ${p.name || p.host}`} dismiss={dismiss}>
+      <div className="dialog-content">
+        <div className="db-proc-bar">
+          <span className="muted">实时运行指标 (INFO)</span>
+          <button type="button" className="pill" disabled={busy} onClick={() => void loadInfo()}>
+            <RefreshCw size={13} /> 刷新
+          </button>
+        </div>
+        {error && <div className="warning-box">{error}</div>}
+        {busy ? (
+          <p className="muted">正在读取 Redis INFO…</p>
+        ) : (
+          <dl className="db-info-grid">
+            {metrics.map(([k, v]) => (
+              <div key={k} className="db-info-row">
+                <dt>{k}</dt>
+                <dd>{v}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill primary" onClick={dismiss}>
+          关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function RedisBigKeysModal({
+  p,
+  keys,
+  dismiss,
+  openKey,
+}: {
+  p: Target;
+  keys: string[];
+  dismiss: () => void;
+  openKey: (k: string) => void;
+}) {
+  const [rows, setRows] = useState<{ key: string; type: string; size: number }[]>([]);
+  const [busy, setBusy] = useState(true);
+  const [progress, setProgress] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    async function scan() {
+      setBusy(true);
+      const { request } = await import("./data");
+      const { wire } = await import("./dbClient");
+      const sampled = keys.slice(0, 80);
+      const list: { key: string; type: string; size: number }[] = [];
+      const q = (s: string) => '"' + s.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
+      for (let i = 0; i < sampled.length; i++) {
+        if (!alive) return;
+        const k = sampled[i];
+        setProgress(i + 1);
+        try {
+          const tRes = await request<{ rows: (string | null)[][] }>("database_document", {
+            profile: wire(p),
+            object: k,
+            action: "command",
+            value: `TYPE ${q(k)}`,
+          });
+          const t = (tRes.rows[0]?.[0] ?? "string").toLowerCase();
+          const lenCmd =
+            t === "hash"
+              ? "HLEN"
+              : t === "list"
+                ? "LLEN"
+                : t === "set"
+                  ? "SCARD"
+                  : t === "zset"
+                    ? "ZCARD"
+                    : "STRLEN";
+          const sRes = await request<{ rows: (string | null)[][] }>("database_document", {
+            profile: wire(p),
+            object: k,
+            action: "command",
+            value: `${lenCmd} ${q(k)}`,
+          });
+          list.push({ key: k, type: t, size: Number(sRes.rows[0]?.[0] ?? 0) });
+        } catch {}
+      }
+      if (alive) {
+        setRows(list.sort((a, b) => b.size - a.size).slice(0, 20));
+        setBusy(false);
+      }
+    }
+    void scan();
+    return () => {
+      alive = false;
+    };
+  }, [p.id, p.database, keys.join(",")]);
+
+  const maxSize = Math.max(...rows.map((r) => r.size), 1);
+
+  return (
+    <Modal title={`Redis BigKeys Top 20 · db${p.database || "0"}`} dismiss={dismiss}>
+      <div className="dialog-content db-proc-modal">
+        {busy ? (
+          <p className="muted">正在扫描大键：{progress} / {Math.min(80, keys.length)}…</p>
+        ) : (
+          <div className="db-design-grid-wrap">
+            <table className="db-design-grid">
+              <thead>
+                <tr>
+                  <th>Key</th>
+                  <th>类型</th>
+                  <th>长度 / 字节</th>
+                  <th>占比</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.key}>
+                    <td>
+                      <button
+                        type="button"
+                        className="db-count-btn"
+                        title={r.key}
+                        onClick={() => {
+                          openKey(r.key);
+                          dismiss();
+                        }}
+                      >
+                        {r.key.length > 42 ? r.key.slice(0, 42) + "…" : r.key}
+                      </button>
+                    </td>
+                    <td>{r.type}</td>
+                    <td>{r.size}</td>
+                    <td style={{ minWidth: 100 }}>
+                      <div className="db-space-bar">
+                        <span style={{ width: `${Math.max(2, (r.size / maxSize) * 100)}%` }} />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill primary" onClick={dismiss}>
+          关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function MockDataModal({
+  p,
+  table,
+  dismiss,
+  done,
+}: {
+  p: Target;
+  table: string;
+  dismiss: () => void;
+  done: () => Promise<void>;
+}) {
+  const [count, setCount] = useState("20");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+
+  async function generate() {
+    const total = Math.max(1, Math.min(500, Number.parseInt(count, 10) || 20));
+    setBusy(true);
+    setError("");
+    setStatus("正在读取表字段…");
+    try {
+      const meta = await structure(p, table, false, false);
+      const sqlite = p.engine === "SQLite";
+      const pg = driver(p.engine) === "PostgreSQL";
+      const mysql = !sqlite && !pg;
+      const cols = meta.fields.rows
+        .map((r) => {
+          const name = String(r[sqlite ? 1 : 0] ?? "");
+          const type = String(r[sqlite ? 2 : 1] ?? "");
+          const extra = String(r[6] ?? "");
+          const isAuto = /auto_increment/i.test(extra) || (sqlite && r[5] === "1" && /int/i.test(type));
+          return { name, type, isAuto };
+        })
+        .filter((c) => c.name && !c.isAuto);
+      if (!cols.length) throw Error("未找到可写入的非自增字段");
+      const colList = cols.map((c) => quoteIdent(p, c.name)).join(", ");
+      const tbl = ident(p, table);
+      for (let i = 0; i < total; i += 25) {
+        const batchCount = Math.min(25, total - i);
+        const vals = Array.from({ length: batchCount }, (_, k) => {
+          const seq = i + k;
+          return (
+            "(" +
+            cols.map((c) => sqlLit(generateMockValue(c.name, c.type, seq), mysql)).join(", ") +
+            ")"
+          );
+        }).join(", ");
+        await query(p, `INSERT INTO ${tbl} (${colList}) VALUES ${vals}`, 0, 1, true);
+        setStatus(`已生成 ${Math.min(total, i + batchCount)} / ${total} 行…`);
+      }
+      setStatus(`成功生成 ${total} 条测试数据`);
+      await done();
+    } catch (e) {
+      setError("生成失败：" + String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`生成测试数据 · ${table}`} dismiss={() => !busy && dismiss()}>
+      <div className="dialog-content">
+        <label className="field">
+          <span>生成行数（1–500）</span>
+          <input
+            type="number"
+            min={1}
+            max={500}
+            value={count}
+            onChange={(e) => setCount(e.target.value)}
+          />
+        </label>
+        <p className="muted">将自动跳过自增主键，并按字段名与数据类型生成仿真值（如 email、日期、数值、布尔等）。</p>
+        {status && <div className="db-ok-box">{status}</div>}
+        {error && <div className="warning-box">{error}</div>}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill" disabled={busy} onClick={dismiss}>
+          关闭
+        </button>
+        <button type="button" className="pill primary" disabled={busy} onClick={() => void generate()}>
+          {busy ? "生成中…" : "开始生成"}
         </button>
       </footer>
     </Modal>

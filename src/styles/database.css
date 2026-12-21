@@ -1980,6 +1980,13 @@ dialog.modal[open]:has(.db-picker) {
   border-radius: var(--control-radius);
   background: var(--recess);
 }
+.db-tree,
+.db-tree summary,
+.db-tree button,
+.db-workspace-tabs {
+  user-select: none;
+  -webkit-user-select: none;
+}
 .db-grid-wrap .db-row-tools {
   min-height: 36px;
   height: auto;

@@ -4,8 +4,12 @@ import {
   buildRedisKeyTree,
   computeNumericStats,
   extractSqlParams,
+  formatHexBytes,
   generateDataDictionary,
+  generateMockValue,
   parseNavicatNcx,
+  resultMarkdown,
+  singleTableFromSelect,
   substituteSqlParams,
   transformSqlCase,
 } from "./dbExtraUtils.ts";
@@ -79,4 +83,15 @@ test("buildRedisKeyTree groups colon-delimited keys into nested namespace folder
   assert.equal(swarm?.folders[0].folders.length, 2);
   assert.equal(swarm?.folders[0].folders[0].segment, "production");
   assert.equal(swarm?.folders[0].folders[0].totalCount, 2);
+});
+
+test("resultMarkdown, singleTableFromSelect, formatHexBytes and generateMockValue work as expected", () => {
+  const md = resultMarkdown({ columns: ["id", "name"], rows: [["1", "a|b"], ["2", null]] });
+  assert.match(md, /\| 1 \| a\\\|b \|/);
+  assert.match(md, /\| 2 \| NULL \|/);
+  assert.equal(singleTableFromSelect("SELECT * FROM `users` WHERE id > 1"), "users");
+  assert.equal(singleTableFromSelect("SELECT * FROM users JOIN orders ON users.id = orders.uid"), null);
+  assert.match(formatHexBytes(new Uint8Array([0x1f, 0x8b, 0x41])), /1f 8b 41/);
+  assert.equal(generateMockValue("email", "varchar(100)", 0), "user1@example.com");
+  assert.equal(generateMockValue("price", "decimal(10,2)", 1), "25.00");
 });

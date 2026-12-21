@@ -98,6 +98,15 @@ const DataDiffModal = lazy(() =>
 const RedisNewKeyModal = lazy(() =>
   import("./DbToolsModal").then((m) => ({ default: m.RedisNewKeyModal })),
 );
+const RedisInfoModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.RedisInfoModal })),
+);
+const RedisBigKeysModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.RedisBigKeysModal })),
+);
+const MockDataModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.MockDataModal })),
+);
 const databaseCategories: Record<string, string[]> = {
   常用: ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
   兼容数据库: [
@@ -215,10 +224,24 @@ export function DatabaseWorkspace({
     | { kind: "erDiagram"; p: Target; tables: string[] }
     | { kind: "dataDiff"; p: Target; table: string }
     | { kind: "redisNewKey"; p: Target }
+    | { kind: "redisInfo"; p: Target }
+    | { kind: "redisBigKeys"; p: Target; keys: string[] }
+    | { kind: "mockData"; p: Target; table: string }
     | { kind: "shortcuts" }
     | { kind: "renameTable"; p: Target; table: string; draft: string }
   >();
   const [latencies, setLatencies] = useState<Record<string, number>>({});
+  const SESSION_TABS_KEY = "kavro-db-session-tabs-v1";
+  const [savedSessionTabs, setSavedSessionTabs] = useState<
+    { profileId: string; database: string; schema?: string; kind: Tab["kind"]; name: string; queryId?: string }[]
+  >(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SESSION_TABS_KEY) ?? "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  });
   const [routines, setRoutines] = useState<Record<string, { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[]>>({});
   const importConnRef = useRef<HTMLInputElement>(null);
 
@@ -260,6 +283,33 @@ export function DatabaseWorkspace({
   const dirty = useRef(new Set<string>());
   const activeTab = tabs.find((t) => t.id === active);
   const targets = Object.values(nodes).map((n) => n.p);
+  useEffect(() => {
+    if (!tabs.length) return;
+    const snap = tabs.map((t) => ({
+      profileId: t.p.id,
+      database: t.p.database,
+      schema: t.p.schema,
+      kind: t.kind,
+      name: t.name,
+      queryId: t.queryId,
+    }));
+    try {
+      localStorage.setItem(SESSION_TABS_KEY, JSON.stringify(snap.slice(0, 20)));
+      setSavedSessionTabs(snap.slice(0, 20));
+    } catch {}
+  }, [tabs]);
+  function restoreSessionTabs() {
+    const restorable = savedSessionTabs.filter((s) =>
+      Object.values(nodes).some((n) => n.p.id === s.profileId),
+    );
+    for (const s of restorable) {
+      const match =
+        Object.values(nodes).find(
+          (n) => n.p.id === s.profileId && n.p.database === s.database && (n.p.schema ?? "") === (s.schema ?? ""),
+        )?.p ?? Object.values(nodes).find((n) => n.p.id === s.profileId)?.p;
+      if (match) open({ ...match, database: s.database, schema: s.schema }, s.kind, s.name, undefined, s.queryId);
+    }
+  }
   function context(e: React.MouseEvent, items: Menu["items"]) {
     e.stopPropagation();
     e.preventDefault();
@@ -962,6 +1012,10 @@ export function DatabaseWorkspace({
                                   action: () => setToolModal({ kind: "dataDiff", p, table: name }),
                                 },
                                 {
+                                  label: "生成测试数据 (Mock)",
+                                  action: () => setToolModal({ kind: "mockData", p, table: name }),
+                                },
+                                {
                                   label: "重命名表",
                                   action: () =>
                                     setToolModal({ kind: "renameTable", p, table: name, draft: name }),
@@ -1296,9 +1350,28 @@ export function DatabaseWorkspace({
                       extraTop.push(
                         { label: "新增 Redis 键", action: () => setToolModal({ kind: "redisNewKey", p: node.p }) },
                         { label: "Redis 命令", action: () => open(node.p, "view", "Redis 命令") },
+                        { label: "Redis 服务器信息", action: () => setToolModal({ kind: "redisInfo", p: node.p }) },
+                        {
+                          label: "Redis BigKeys 扫描",
+                          action: () =>
+                            setToolModal({
+                              kind: "redisBigKeys",
+                              p: node.p,
+                              keys: node.catalog.objects.map((o) => o.name),
+                            }),
+                        },
                       );
                     }
-                    if (p.engine === "SQLite") extraTop.push(...dumpMenu(node.p));
+                    if (p.engine === "SQLite") {
+                      extraTop.push(
+                        { label: "VACUUM (压缩空间)", action: () => open(node.p, "query", "VACUUM", "VACUUM;") },
+                        {
+                          label: "完整性检查",
+                          action: () => open(node.p, "query", "完整性检查", "PRAGMA integrity_check;"),
+                        },
+                        ...dumpMenu(node.p),
+                      );
+                    }
                   }
                   const items = profileMenu(p, !!node, extraTop);
                   const expanded = !!node && !collapsed.has(p.id);
@@ -1780,6 +1853,27 @@ export function DatabaseWorkspace({
               }}
             />
           )}
+          {toolModal?.kind === "redisInfo" && (
+            <RedisInfoModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
+          )}
+          {toolModal?.kind === "redisBigKeys" && (
+            <RedisBigKeysModal
+              p={toolModal.p}
+              keys={toolModal.keys}
+              dismiss={() => setToolModal(undefined)}
+              openKey={(k) => open(toolModal.p, "table", k)}
+            />
+          )}
+          {toolModal?.kind === "mockData" && (
+            <MockDataModal
+              p={toolModal.p}
+              table={toolModal.table}
+              dismiss={() => setToolModal(undefined)}
+              done={async () => {
+                await fetchCatalog(toolModal.p);
+              }}
+            />
+          )}
           {toolModal?.kind === "shortcuts" && (
             <ShortcutsModal dismiss={() => setToolModal(undefined)} />
           )}
@@ -1832,6 +1926,13 @@ export function DatabaseWorkspace({
               <Plus size={15} />
               新建连接
             </button>
+            {targets.length > 0 &&
+              savedSessionTabs.some((s) => targets.some((t) => t.id === s.profileId)) && (
+                <button className="pill primary" onClick={restoreSessionTabs}>
+                  恢复上次标签页 (
+                  {savedSessionTabs.filter((s) => targets.some((t) => t.id === s.profileId)).length})
+                </button>
+              )}
           </div>
         )}
       </div>

@@ -5,6 +5,7 @@ import { IconButton, Modal, SelectField } from "./ui";
 import { request } from "./data";
 import { wire, type Target, type Page } from "./dbClient";
 import { driver } from "./dbProfiles";
+import { decodeBase64Bytes, formatHexBytes, tryDecompressBytes } from "./dbExtraUtils";
 
 function documentId(value: string, index: number) {
   try {
@@ -54,6 +55,8 @@ export function DbObjects({
   const [action, setAction] = useState(redis ? "command" : "find");
   const [ttlDraft, setTtlDraft] = useState("");
   const [keyDraft, setKeyDraft] = useState("");
+  const [rawBytes, setRawBytes] = useState<Uint8Array | null>(null);
+  const [decompressedCodec, setDecompressedCodec] = useState<"gzip" | "deflate" | null>(null);
   const [viewMode, setViewMode] = useState<"text" | "json" | "hex">("text");
   const [newEntryField, setNewEntryField] = useState("");
   const [newEntryVal, setNewEntryVal] = useState("");
@@ -64,12 +67,42 @@ export function DbObjects({
   const keyType = isRedisKey && page?.columns[0] === "类型" ? (page.rows[0]?.[0] ?? "string") : "";
   const keyVal = isRedisKey && page?.columns[0] === "类型" ? (page.rows[0]?.[1] ?? "") : "";
   const keyTtl = isRedisKey && page?.columns[0] === "类型" ? (page.rows[0]?.[2] ?? "-1") : "";
-  const hasBinaryChars = isRedisKey && /[\ufffd\x00-\x08\x0e-\x1f]/.test(keyVal);
+  const isBase64Binary = isRedisKey && keyVal.startsWith("base64:");
+  const hasBinaryChars = isBase64Binary || (isRedisKey && /[\ufffd\x00-\x08\x0e-\x1f]/.test(keyVal));
 
   useEffect(() => {
     if (!isRedisKey) return;
-    setKeyDraft(keyVal);
+    let alive = true;
     setTtlDraft(keyTtl);
+    setDecompressedCodec(null);
+    if (keyVal.startsWith("base64:")) {
+      try {
+        const bytes = decodeBase64Bytes(keyVal.slice(7));
+        setRawBytes(bytes);
+        setKeyDraft("");
+        setViewMode("hex");
+        void tryDecompressBytes(bytes).then((res) => {
+          if (!alive || !res) return;
+          setDecompressedCodec(res.codec);
+          setKeyDraft(res.text);
+          try {
+            JSON.parse(res.text);
+            setViewMode("json");
+          } catch {
+            setViewMode("text");
+          }
+        });
+      } catch {
+        setRawBytes(null);
+        setKeyDraft(keyVal);
+        setViewMode("hex");
+      }
+      return () => {
+        alive = false;
+      };
+    }
+    setRawBytes(null);
+    setKeyDraft(keyVal);
     if (/[\ufffd\x00-\x08\x0e-\x1f]/.test(keyVal)) {
       setViewMode("hex");
     } else {
@@ -80,6 +113,9 @@ export function DbObjects({
         setViewMode("text");
       }
     }
+    return () => {
+      alive = false;
+    };
   }, [isRedisKey, name, keyVal, keyTtl]);
 
   const parsedCollection = useMemo(() => {
@@ -386,13 +422,25 @@ export function DbObjects({
                 ))}
               </div>
               <span className="muted">
-                {keyDraft.length} 字符 · {new TextEncoder().encode(keyDraft).length} 字节
+                {rawBytes
+                  ? `原始 ${rawBytes.length} 字节` + (decompressedCodec ? ` · 解压后 ${keyDraft.length} 字符` : "")
+                  : `${keyDraft.length} 字符 · ${new TextEncoder().encode(keyDraft).length} 字节`}
               </span>
               <div className="db-redis-save-actions">
                 <button
                   type="button"
                   className="pill"
-                  onClick={() => void writeText(viewMode === "hex" ? toHexDump(keyDraft) : keyDraft).catch(() => {})}
+                  onClick={() =>
+                    void writeText(
+                      viewMode === "hex"
+                        ? rawBytes
+                          ? formatHexBytes(rawBytes)
+                          : toHexDump(keyDraft)
+                        : viewMode === "json"
+                          ? formattedJson
+                          : keyDraft,
+                    ).catch(() => {})
+                  }
                 >
                   <Copy size={13} /> 复制
                 </button>
@@ -410,13 +458,19 @@ export function DbObjects({
                 )}
               </div>
             </div>
-            {hasBinaryChars && (
-              <div className="db-redis-binary-hint">
-                检测到该 Key 包含二进制/压缩（如 Gzip/JDK 序列化）或非 UTF-8 字节，已自动切换为 Hex 视图避免乱码；只读保护已开启以防覆盖损坏原字节。
+            {decompressedCodec ? (
+              <div className="db-ok-box">
+                已自动识别并解压 {decompressedCodec.toUpperCase()} 压缩缓存（只读预览，可切换 Hex 查看原始压缩字节）
               </div>
-            )}
+            ) : hasBinaryChars ? (
+              <div className="db-redis-binary-hint">
+                检测到该 Key 包含二进制/序列化或非 UTF-8 字节，已自动切换为 Hex 视图避免乱码；只读保护已开启以防覆盖损坏原字节。
+              </div>
+            ) : null}
             {viewMode === "hex" ? (
-              <pre className="db-redis-hex">{toHexDump(keyDraft)}</pre>
+              <pre className="db-redis-hex">
+                {rawBytes ? formatHexBytes(rawBytes) : toHexDump(keyDraft)}
+              </pre>
             ) : (
               <textarea
                 className="db-redis-editor"

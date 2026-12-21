@@ -241,6 +241,29 @@ fn key_bytes(name: &str) -> Vec<u8> {
     name.as_bytes().to_vec()
 }
 
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn base64_encodes_binary() {
+    assert_eq!(encode_base64(&[0x1f, 0x8b, 0x08, 0x00]), "H4sIAA==");
+    assert_eq!(encode_base64(b"hi"), "aGk=");
+}
+
 async fn redis_scan(p: &Profile, object: Option<&str>, pattern: &str) -> ResultPage {
     let mut conn = redis_connection(p).await?;
     if let Some(key) = object {
@@ -254,14 +277,21 @@ async fn redis_scan(p: &Profile, object: Option<&str>, pattern: &str) -> ResultP
                 let bytes: Vec<u8> = redis::cmd("GETRANGE")
                     .arg(key)
                     .arg(0)
-                    .arg(65535)
+                    .arg(524287)
                     .query_async(&mut conn)
                     .await?;
-                let mut value = String::from_utf8_lossy(&bytes).into_owned();
-                if length > bytes.len() {
-                    value.push_str("… [已截断]");
+                let is_plain_text = std::str::from_utf8(&bytes).is_ok_and(|s| {
+                    !s.bytes().any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
+                });
+                if is_plain_text {
+                    let mut value = String::from_utf8_lossy(&bytes).into_owned();
+                    if length > bytes.len() {
+                        value.push_str("… [已截断]");
+                    }
+                    value
+                } else {
+                    format!("base64:{}", encode_base64(&bytes))
                 }
-                value
             }
             "list" => serde_json::to_string(
                 &redis::cmd("LRANGE")

@@ -290,3 +290,81 @@ export function buildRedisKeyTree(keys: string[], separator = ":"): RedisTreeNod
 
   return finalize(root);
 }
+
+export function decodeBase64Bytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export function formatHexBytes(bytes: Uint8Array, limit = 4096): string {
+  const lines: string[] = [];
+  for (let i = 0; i < Math.min(bytes.length, limit); i += 16) {
+    const slice = bytes.slice(i, i + 16);
+    const hex = Array.from(slice, (b) => b.toString(16).padStart(2, "0")).join(" ");
+    const ascii = Array.from(slice, (b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : ".")).join("");
+    lines.push(`${i.toString(16).padStart(6, "0")}  ${hex.padEnd(47, " ")}  ${ascii}`);
+  }
+  if (bytes.length > limit) lines.push(`... 共 ${bytes.length} 字节（仅预览前 ${limit} 字节）`);
+  return lines.join("\n");
+}
+
+export async function tryDecompressBytes(
+  bytes: Uint8Array,
+): Promise<{ codec: "gzip" | "deflate"; text: string } | null> {
+  if (bytes.length < 2 || typeof DecompressionStream === "undefined") return null;
+  let codec: "gzip" | "deflate" | null = null;
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) codec = "gzip";
+  else if (bytes[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(bytes[1])) codec = "deflate";
+  if (!codec) return null;
+  try {
+    const ds = new DecompressionStream(codec);
+    const writer = ds.writable.getWriter();
+    await writer.write(bytes as unknown as BufferSource);
+    await writer.close();
+    const out = await new Response(ds.readable).arrayBuffer();
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(out);
+    return { codec, text };
+  } catch {
+    return null;
+  }
+}
+
+export function resultMarkdown(page: { columns: string[]; rows: (string | null)[][] }): string {
+  const esc = (v: string | null) =>
+    (v ?? "NULL").replaceAll("|", "\\|").replace(/\r?\n/g, " ");
+  const header = "| " + page.columns.map(esc).join(" | ") + " |";
+  const sep = "| " + page.columns.map(() => "---").join(" | ") + " |";
+  const body = page.rows.map((r) => "| " + r.map(esc).join(" | ") + " |");
+  return [header, sep, ...body].join("\n");
+}
+
+export function singleTableFromSelect(sql: string): string | null {
+  const cleaned = sql.trim().replace(/;+\s*$/, "");
+  if (/\bjoin\b|\bunion\b|\bgroup\s+by\b/i.test(cleaned)) return null;
+  const m = cleaned.match(/^select\s+.+?\s+from\s+(?:[`"\[]?[a-zA-Z0-9_]+[`"\]]?\.)?[`"\[]?([a-zA-Z0-9_]+)[`"\]]?(?:\s|$)/i);
+  return m ? m[1] : null;
+}
+
+export function generateMockValue(colName: string, colType: string, idx: number): string {
+  const n = colName.toLowerCase();
+  const t = colType.toLowerCase();
+  if (/tinyint\(1\)|bool/.test(t) || /^(is_|has_|enabled|active)/.test(n)) return idx % 2 === 0 ? "1" : "0";
+  if (/int|serial/.test(t)) return String(100 + idx);
+  if (/decimal|numeric|float|double|real/.test(t)) return ((idx + 1) * 12.5).toFixed(2);
+  if (/datetime|timestamp/.test(t)) {
+    const d = new Date(Date.now() - idx * 3600_000);
+    const pad = (x: number) => String(x).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+  if (/^date$/.test(t)) {
+    const d = new Date(Date.now() - idx * 86400_000);
+    return d.toISOString().slice(0, 10);
+  }
+  if (/json/.test(t)) return JSON.stringify({ mock: true, seq: idx + 1 });
+  if (/email/.test(n)) return `user${idx + 1}@example.com`;
+  if (/phone|mobile|tel/.test(n)) return `1380013${String(8000 + idx).slice(-4)}`;
+  if (/url|link|avatar/.test(n)) return `https://example.com/item/${idx + 1}`;
+  return `${colName}_${idx + 1}`;
+}

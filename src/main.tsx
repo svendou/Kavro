@@ -6,7 +6,7 @@ import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
 import { Activity, CheckCircle2, Copy, Database, FolderPlus, ChevronDown, ChevronRight, ChevronUp, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
-import { DatabaseWorkspace } from "./DatabaseWorkspace";
+const DatabaseWorkspace = lazy(() => import("./DatabaseWorkspace").then((m) => ({ default: m.DatabaseWorkspace })));
 import type { DockMode } from "./FileDock";
 
 import { ClearDisplayIcon, ScriptIcon, TextEditorIcon } from "./ToolbarIcons";
@@ -1604,7 +1604,7 @@ function App() {
                 </div>;
                 })}
               </div>
-              <div hidden={page !== "database"}><DatabaseWorkspace sidebar={databaseSidebar} sessions={dockerHosts.map(t=>({id:t.host!.id,name:t.name,session:t.panes.find(p=>online[p.id])!.id}))} /></div>
+              <div hidden={page !== "database"}><Suspense fallback={null}><DatabaseWorkspace sidebar={databaseSidebar} sessions={dockerHosts.map(t=>({id:t.host!.id,name:t.name,session:t.panes.find(p=>online[p.id])!.id}))} /></Suspense></div>
               {page === "docker" && <Suspense fallback={<span role="status">正在加载容器…</span>}><Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
                 tools={dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id} variant="connected-host"
