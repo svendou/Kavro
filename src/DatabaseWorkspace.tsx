@@ -13,9 +13,6 @@ import {
   Server,
   Braces,
   FileCode2,
-  Boxes,
-  HardDrive,
-  Globe2,
   Layers3,
   Folder,
   HelpCircle,
@@ -262,7 +259,37 @@ export function DatabaseWorkspace({
     }
   });
   const [routines, setRoutines] = useState<Record<string, { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[]>>({});
+  const [tableMetaMap, setTableMetaMap] = useState<Record<string, Record<string, { rows?: string; comment?: string }>>>({});
+  const tableMetaLoadedRef = useRef(new Set<string>());
+  const [redisTtlModal, setRedisTtlModal] = useState<{ p: Target; prefix: string; keys: string[]; ttl: string; err?: string }>();
   const importConnRef = useRef<HTMLInputElement>(null);
+
+  function loadTableMeta(target: Target) {
+    const key = scope(target);
+    if (tableMetaLoadedRef.current.has(key) || previewOnly(target.engine)) return;
+    const eng = driver(target.engine);
+    if (eng === "SQLite") return;
+    tableMetaLoadedRef.current.add(key);
+    const dbEsc = (target.database ?? "").replaceAll("'", "''");
+    const schemaEsc = (target.schema || "public").replaceAll("'", "''");
+    const metaSql =
+      eng === "PostgreSQL"
+        ? `SELECT c.relname, c.reltuples::bigint, obj_description(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '${schemaEsc}' AND c.relkind IN ('r','p','v')`
+        : `SELECT TABLE_NAME, TABLE_ROWS, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${dbEsc}'`;
+    void query(target, metaSql, 0, 2000, false)
+      .then((res) => {
+        const map: Record<string, { rows?: string; comment?: string }> = {};
+        for (const r of res.rows) {
+          if (!r[0]) continue;
+          const rowCount = r[1] != null && Number(r[1]) >= 0 ? r[1] : undefined;
+          map[r[0]] = { rows: rowCount, comment: r[2] || undefined };
+        }
+        if (Object.keys(map).length) {
+          setTableMetaMap((old) => ({ ...old, [key]: map }));
+        }
+      })
+      .catch(() => {});
+  }
 
   function exportConnections() {
     download(JSON.stringify(profiles, null, 2), "kavro-db-connections.json");
@@ -856,7 +883,18 @@ export function DatabaseWorkspace({
                           },
                         },
                         {
-                          label: "删除此目录下所有键",
+                          label: `批量设置 TTL (${folder.totalCount} 个键)`,
+                          action: () => {
+                            const collectKeys = (n: RedisTreeNode): string[] => [
+                              ...n.keys.map((k) => k.name),
+                              ...n.folders.flatMap(collectKeys),
+                            ];
+                            const allKeys = collectKeys(folder);
+                            setRedisTtlModal({ p, prefix: folder.fullPrefix, keys: allKeys, ttl: "3600" });
+                          },
+                        },
+                        {
+                          label: `删除此目录下所有键 (${folder.totalCount} 个键)`,
                           action: () => {
                             const collectKeys = (n: RedisTreeNode): string[] => [
                               ...n.keys.map((k) => k.name),
@@ -998,14 +1036,21 @@ export function DatabaseWorkspace({
                 ? renderRedisBranch(buildRedisKeyTree(items.map((o) => o.name)))
                 : items.map(({ name }) => {
                 const show = () => open(p, kind === "view" ? "view" : "table", name);
+                const meta = tableMetaMap[scope(p)]?.[name];
+                const tip = meta
+                  ? `${name}${meta.comment ? " · " + meta.comment : ""}${meta.rows != null ? ` (约 ${meta.rows} 行)` : ""}`
+                  : name;
                 return (
                   <div
                     key={name}
                     data-selected={selectedKey === JSON.stringify([scope(p), kind, name])}
                     data-active={activeTab && scope(activeTab.p) === scope(p) && activeTab.name === name}
+                    onMouseEnter={() => {
+                      if (kind === "table") loadTableMeta(p);
+                    }}
                   >
                     <button
-                      title={name}
+                      title={tip}
                       onClick={() => selectKey(JSON.stringify([scope(p), kind, name]))}
                       onFocus={() => selectKey(JSON.stringify([scope(p), kind, name]))}
                       onDoubleClick={show}
@@ -1102,7 +1147,6 @@ export function DatabaseWorkspace({
           return (
             <details key="queries" open={savedQueries.length > 0}>
               <summary
-                className="db-query-folder-row"
                 onContextMenu={(e) =>
                   context(e, [
                     { label: "新建查询", action: () => open(p) },
@@ -1125,20 +1169,7 @@ export function DatabaseWorkspace({
                   ])
                 }
               >
-                <span>查询 ({savedQueries.length})</span>
-                <button
-                  type="button"
-                  className="icon db-folder-add"
-                  aria-label="新建查询"
-                  title="新建查询"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    open(p);
-                  }}
-                >
-                  <Plus size={13} />
-                </button>
+                查询 ({savedQueries.length})
               </summary>
               {savedQueries.map((q) => {
                 const openSaved = () => open(p, "query", q.name, q.sql, q.id);
@@ -2166,6 +2197,72 @@ export function DatabaseWorkspace({
                 </button>
                 <button type="submit" className="pill primary">
                   重命名
+                </button>
+              </footer>
+            </form>
+          </Modal>
+        )}
+        {redisTtlModal && (
+          <Modal
+            title={`批量设置 TTL · ${redisTtlModal.prefix}:*`}
+            dismiss={() => setRedisTtlModal(undefined)}
+          >
+            <form
+              className="db-alter-dialog"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const rawTtl = redisTtlModal.ttl.trim();
+                const ttlVal = Number(rawTtl);
+                if (!rawTtl || !Number.isInteger(ttlVal) || ttlVal < -1 || ttlVal === 0) {
+                  setRedisTtlModal((old) =>
+                    old ? { ...old, err: "TTL 必须是正整数，或 -1（永不过期 PERSIST）" } : old,
+                  );
+                  return;
+                }
+                const { p: target, keys } = redisTtlModal;
+                setRedisTtlModal(undefined);
+                void task(async () => {
+                  const { wire } = await import("./dbClient");
+                  for (const k of keys) {
+                    const q =
+                      '"' +
+                      k.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\r", "\\r").replaceAll("\n", "\\n") +
+                      '"';
+                    const cmd = ttlVal === -1 ? `PERSIST ${q}` : `EXPIRE ${q} ${ttlVal}`;
+                    await request("database_document", {
+                      profile: wire(target),
+                      object: k,
+                      action: "command",
+                      value: cmd,
+                    });
+                  }
+                });
+              }}
+            >
+              <div className="dialog-content">
+                <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
+                  将对前缀 <code>{redisTtlModal.prefix}:*</code> 下的 <strong>{redisTtlModal.keys.length}</strong> 个键批量设置过期时间（秒），输入 <code>-1</code> 表示移除过期时间（PERSIST）。
+                </p>
+                <label className="db-alter-field">
+                  <span>TTL（秒）</span>
+                  <input
+                    autoFocus
+                    required
+                    value={redisTtlModal.ttl}
+                    onChange={(e) =>
+                      setRedisTtlModal((old) => (old ? { ...old, ttl: e.target.value, err: undefined } : old))
+                    }
+                    placeholder="例如 3600 或 -1"
+                  />
+                </label>
+                {redisTtlModal.err && <div className="warning-box">{redisTtlModal.err}</div>}
+              </div>
+              <footer className="dialog-actions">
+                <button type="button" className="pill" onClick={() => setRedisTtlModal(undefined)}>
+                  取消
+                </button>
+                <button type="submit" className="pill primary">
+                  应用到 {redisTtlModal.keys.length} 个键
                 </button>
               </footer>
             </form>

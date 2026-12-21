@@ -1,14 +1,20 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import {
+  AlertTriangle,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Info,
+  Pin,
+  PinOff,
   RefreshCw,
   TableProperties,
   Filter,
   Plus,
   Minus,
+  X,
 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
@@ -111,7 +117,13 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     editor = kind === "query",
     design = kind === "design";
   const [exports, setExports] = useState<{ x: number; y: number }>();
+  const [refreshMenu, setRefreshMenu] = useState<{ x: number; y: number }>();
   const [exporting, setExporting] = useState("");
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [infoLoading, setInfoLoading] = useState(false);
+  const [tableInfo, setTableInfo] = useState<[string, string][]>([]);
+  const [pinnedResults, setPinnedResults] = useState<{ id: string; label: string; result: Result }[]>([]);
+  const [activePinnedId, setActivePinnedId] = useState<string | null>(null);
   const [locked, lock] = useState(() => p.colorTag === "prod"),
     [busy, wait] = useState(false),
     [pending, confirm] = useState<string[]>(),
@@ -138,8 +150,63 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     [size, limit] = useState(100),
     [pageInput, setPageInput] = useState("1");
   const [changed, mark] = useState(false);
-  const result = results[index],
+  const pinnedActive = activePinnedId ? pinnedResults.find((item) => item.id === activePinnedId)?.result : undefined;
+  const result = pinnedActive ?? results[index],
     page = result?.page;
+  useEffect(() => {
+    if (!infoOpen || kind !== "table" || preview) return;
+    let alive = true;
+    setInfoLoading(true);
+    const eng = driver(p.engine);
+    const regEsc = ident(p, name).replaceAll("'", "''");
+    const tblEsc = name.replaceAll("'", "''");
+    const dbEsc = (p.database ?? "").replaceAll("'", "''");
+    const infoSql =
+      eng === "PostgreSQL"
+        ? `SELECT GREATEST(reltuples::bigint, 0), pg_size_pretty(pg_relation_size('${regEsc}')), pg_size_pretty(pg_indexes_size('${regEsc}')), obj_description('${regEsc}'::regclass) FROM pg_class WHERE oid = '${regEsc}'::regclass LIMIT 1`
+        : eng === "SQLite"
+          ? `SELECT COUNT(*) FROM ${ident(p, name)}`
+          : `SELECT ENGINE, TABLE_ROWS, AUTO_INCREMENT, ROUND(DATA_LENGTH/1024, 1), ROUND(INDEX_LENGTH/1024, 1), TABLE_COLLATION, CREATE_TIME, UPDATE_TIME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${dbEsc}' AND TABLE_NAME = '${tblEsc}' LIMIT 1`;
+    void query(p, infoSql, 0, 10, false)
+      .then((res) => {
+        if (!alive) return;
+        const r = res.rows[0] ?? [];
+        if (eng === "PostgreSQL") {
+          setTableInfo([
+            ["估算行数", r[0] ?? "-"],
+            ["数据大小", r[1] ?? "-"],
+            ["索引大小", r[2] ?? "-"],
+            ["表注释", r[3] || "-"],
+          ]);
+        } else if (eng === "SQLite") {
+          setTableInfo([
+            ["行数", r[0] ?? "-"],
+            ["引擎", "SQLite"],
+          ]);
+        } else {
+          setTableInfo([
+            ["行数 (估算)", r[1] ?? "-"],
+            ["存储引擎", r[0] ?? "-"],
+            ["自动递增", r[2] ?? "-"],
+            ["数据大小", r[3] ? `${r[3]} KB` : "-"],
+            ["索引大小", r[4] ? `${r[4]} KB` : "-"],
+            ["排序规则", r[5] ?? "-"],
+            ["创建时间", r[6] ?? "-"],
+            ["更新时间", r[7] ?? "-"],
+            ["表注释", r[8] || "-"],
+          ]);
+        }
+      })
+      .catch(() => {
+        if (alive) setTableInfo([["状态", "无法获取表元信息"]]);
+      })
+      .finally(() => {
+        if (alive) setInfoLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [infoOpen, kind, preview, p, name]);
   const currentPage = result && page ? Math.floor(result.offset / Math.max(1, page.pageSize)) + 1 : 1;
   useEffect(() => {
     setPageInput(String(currentPage));
@@ -315,6 +382,8 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             ...old,
           ].slice(0, 100));
           setShowMessages(false);
+          setShowResultDiff(false);
+          setActivePinnedId(null);
         }
         choose(0);
         return;
@@ -353,7 +422,11 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       } else {
         setResults(next);
         choose(0);
-        if (editor) setShowMessages(false);
+        if (editor) {
+          setShowMessages(false);
+          setShowResultDiff(false);
+          setActivePinnedId(null);
+        }
       }
       if (!editor && next[0] && !next[0].page.hasMore) {
         setTotalCount(offset + next[0].page.rows.length);
@@ -378,6 +451,8 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           },
           ...old,
         ].slice(0, 100));
+        setShowResultDiff(false);
+        setActivePinnedId(null);
         setShowMessages(true);
       }
     } finally {
@@ -628,6 +703,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             execute={run}
             onSaved={onQuerySaved}
             onCancel={() => wait(false)}
+            onOpenTable={(tbl, asDesign) => open(p, asDesign ? "design" : "table", tbl)}
             busy={busy}
             fail={fail}
           />
@@ -701,7 +777,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           </>
         );
       })()}
-      {editor && (results.length > 0 || execLogs.length > 0) && (
+      {editor && (results.length > 0 || pinnedResults.length > 0 || execLogs.length > 0) && (
         <div className="db-result-tabs" role="tablist" aria-label="查询输出">
           <button
             type="button"
@@ -709,29 +785,78 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             aria-selected={showMessages}
             className={"db-result-tab" + (showMessages ? " active" : "")}
             onClick={() => {
+              setActivePinnedId(null);
               setShowResultDiff(false);
               setShowMessages(true);
             }}
           >
             消息 ({execLogs.length})
           </button>
-          {results.map((r, i) => (
-            <button
-              type="button"
-              key={i}
-              role="tab"
-              aria-selected={!showMessages && !showResultDiff && index === i}
-              className={"db-result-tab" + (!showMessages && !showResultDiff && index === i ? " active" : "")}
-              onClick={() => {
-                setShowMessages(false);
-                setShowResultDiff(false);
-                choose(i);
-              }}
-            >
-              结果 {i + 1}
-              {r.write ? ` (${r.page.affected ?? 0})` : ` (${r.page.rows.length})`}
-            </button>
-          ))}
+          {results.map((r, i) => {
+            const active = !activePinnedId && !showMessages && !showResultDiff && index === i;
+            return (
+              <div key={i} className={"db-result-tab-wrap" + (active ? " active" : "")}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={"db-result-tab" + (active ? " active" : "")}
+                  onClick={() => {
+                    setActivePinnedId(null);
+                    setShowMessages(false);
+                    setShowResultDiff(false);
+                    choose(i);
+                  }}
+                >
+                  结果 {i + 1}
+                  {r.write ? ` (${r.page.affected ?? 0})` : ` (${r.page.rows.length})`}
+                </button>
+                <button
+                  type="button"
+                  className="db-pin-tab-btn"
+                  title="钉住此结果快照（再次执行 SQL 不覆盖）"
+                  onClick={() => {
+                    const id = crypto.randomUUID();
+                    const label = `固定 #${pinnedResults.length + 1} (${r.page.rows.length})`;
+                    setPinnedResults((prev) => [...prev, { id, label, result: r }]);
+                  }}
+                >
+                  <Pin size={11} />
+                </button>
+              </div>
+            );
+          })}
+          {pinnedResults.map((pin) => {
+            const active = activePinnedId === pin.id && !showMessages && !showResultDiff;
+            return (
+              <div key={pin.id} className={"db-result-tab-wrap db-pinned-tab" + (active ? " active" : "")}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={"db-result-tab" + (active ? " active" : "")}
+                  onClick={() => {
+                    setShowMessages(false);
+                    setShowResultDiff(false);
+                    setActivePinnedId(pin.id);
+                  }}
+                >
+                  <Pin size={11} /> {pin.label}
+                </button>
+                <button
+                  type="button"
+                  className="db-pin-tab-btn"
+                  title="取消钉住并关闭"
+                  onClick={() => {
+                    setPinnedResults((prev) => prev.filter((x) => x.id !== pin.id));
+                    if (activePinnedId === pin.id) setActivePinnedId(null);
+                  }}
+                >
+                  <PinOff size={11} />
+                </button>
+              </div>
+            );
+          })}
           {results.length >= 2 && (
             <button
               type="button"
@@ -739,6 +864,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               aria-selected={showResultDiff}
               className={"db-result-tab" + (showResultDiff ? " active" : "")}
               onClick={() => {
+                setActivePinnedId(null);
                 setShowMessages(false);
                 setShowResultDiff(true);
               }}
@@ -796,23 +922,90 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           )}
         </div>
       )}
-      {page && !isRedisKeyView && !(editor && (showMessages || showResultDiff)) && (
-        <>
+      {page && !isRedisKeyView && !(editor && (showMessages || showResultDiff)) && (() => {
+        const explainRisks: { level: "high" | "warn"; text: string }[] = [];
+        if (/^\s*EXPLAIN\b/i.test(result.sql) && page.rows.length) {
+          const colsLower = page.columns.map((c) => c.toLowerCase());
+          const typeIdx = colsLower.indexOf("type");
+          const extraIdx = colsLower.indexOf("extra");
+          const rowsIdx = colsLower.indexOf("rows");
+          const tblIdx = colsLower.indexOf("table");
+          for (const r of page.rows) {
+            const tblName = tblIdx >= 0 && r[tblIdx] ? `表 ${r[tblIdx]}` : "某步骤";
+            if (typeIdx >= 0 && r[typeIdx]?.toUpperCase() === "ALL") {
+              explainRisks.push({ level: "high", text: `${tblName} 发生全表扫描 (type=ALL)，建议检查 WHERE/JOIN 索引` });
+            }
+            if (extraIdx >= 0 && r[extraIdx]) {
+              if (/using temporary/i.test(r[extraIdx]!)) {
+                explainRisks.push({ level: "warn", text: `${tblName} 使用临时表 (Using temporary)` });
+              }
+              if (/using filesort/i.test(r[extraIdx]!)) {
+                explainRisks.push({ level: "warn", text: `${tblName} 触发文件排序 (Using filesort)，可考虑联合索引` });
+              }
+            }
+            const estRows = rowsIdx >= 0 ? Number(r[rowsIdx]) : 0;
+            if (Number.isFinite(estRows) && estRows >= 10000) {
+              explainRisks.push({ level: "warn", text: `${tblName} 预估扫描 ${estRows.toLocaleString()} 行` });
+            }
+          }
+        }
+        return (
+        <div className="db-grid-stage">
+          <div className="db-grid-main">
+          {explainRisks.length > 0 && (
+            <div className="db-explain-banner">
+              <AlertTriangle size={14} />
+              <div className="db-explain-list">
+                {explainRisks.map((risk, i) => (
+                  <span key={i} className={"db-explain-chip " + risk.level}>
+                    {risk.text}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           <DbGrid
+            sqlPreview={result.sql}
             tools={
               <>
                 {!editor && !preview && (
-                  <>
+                  <div className="db-refresh-split">
                     <button
                       type="button"
-                      className="pill"
+                      className={"pill" + (autoRefreshSec > 0 ? " primary" : "")}
                       disabled={busy || changed}
                       onClick={() => void load([result.sql], result.offset)}
                     >
                       <RefreshCw size={13} className={busy ? "db-spin" : undefined} /> 刷新
                       {autoRefreshSec > 0 ? ` (${autoRefreshSec}s)` : ""}
                     </button>
-                  </>
+                    <button
+                      type="button"
+                      className="pill db-refresh-caret"
+                      aria-label="自动刷新间隔"
+                      title="设置自动刷新间隔"
+                      disabled={changed}
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setRefreshMenu({ x: r.left, y: r.bottom });
+                      }}
+                    >
+                      <ChevronDown size={13} />
+                    </button>
+                    <ActionMenu
+                      label="自动刷新间隔"
+                      contextOnly
+                      context={refreshMenu}
+                      onDismiss={() => setRefreshMenu(undefined)}
+                      items={[
+                        { label: `手动刷新${autoRefreshSec === 0 ? " ✓" : ""}`, action: () => setAutoRefreshSec(0) },
+                        { label: `每 3 秒刷新${autoRefreshSec === 3 ? " ✓" : ""}`, action: () => setAutoRefreshSec(3) },
+                        { label: `每 5 秒刷新${autoRefreshSec === 5 ? " ✓" : ""}`, action: () => setAutoRefreshSec(5) },
+                        { label: `每 10 秒刷新${autoRefreshSec === 10 ? " ✓" : ""}`, action: () => setAutoRefreshSec(10) },
+                        { label: `每 30 秒刷新${autoRefreshSec === 30 ? " ✓" : ""}`, action: () => setAutoRefreshSec(30) },
+                      ]}
+                    />
+                  </div>
                 )}
                 {results.length > 1 &&
                   results.map((_, i) => (
@@ -856,22 +1049,15 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             }
             toolsRight={
               <>
-                {!editor && !preview && (
-                  <div className="db-autorefresh-picker">
-                    <SelectField
-                      label="自动刷新间隔"
-                      disabled={changed}
-                      value={String(autoRefreshSec)}
-                      change={(v) => setAutoRefreshSec(Number(v))}
-                      options={[
-                        { value: "0", label: "手动刷新" },
-                        { value: "3", label: "每 3s" },
-                        { value: "5", label: "每 5s" },
-                        { value: "10", label: "每 10s" },
-                        { value: "30", label: "每 30s" },
-                      ]}
-                    />
-                  </div>
+                {!editor && !preview && kind === "table" && (
+                  <button
+                    type="button"
+                    className={"pill" + (infoOpen ? " primary" : "")}
+                    title="显示/隐藏表对象信息侧栏"
+                    onClick={() => setInfoOpen((v) => !v)}
+                  >
+                    <Info size={13} /> 对象信息
+                  </button>
                 )}
                 <button
                   className="pill db-export"
@@ -1170,6 +1356,12 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                 ? undefined
                 : {
                     disabled: busy || changed,
+                    count: sorts.length,
+                    order: (c) => sorts.findIndex((s) => s.col === c) + 1,
+                    clear: () => {
+                      setSorts([]);
+                      void load([tableSqlWithSort(where, [])], 0);
+                    },
                     direction: (c) => {
                       const hit = sorts.find((s) => s.col === c);
                       return hit ? (hit.dir === "ASC" ? "ascending" : "descending") : "none";
@@ -1212,8 +1404,32 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             }}
             reload={() => void load([result.sql], result.offset)}
           />
-        </>
-      )}
+          </div>
+          {infoOpen && !editor && !preview && kind === "table" && (
+            <aside className="db-obj-info-pane" aria-label="表对象信息">
+              <div className="db-obj-info-head">
+                <strong>{name}</strong>
+                <IconButton label="关闭对象信息" onClick={() => setInfoOpen(false)}>
+                  <X size={13} />
+                </IconButton>
+              </div>
+              <div className="db-obj-info-body">
+                {infoLoading ? (
+                  <p className="db-inspector-empty">正在读取表信息…</p>
+                ) : (
+                  tableInfo.map(([k, v]) => (
+                    <div key={k} className="db-obj-info-row">
+                      <span>{k}</span>
+                      <strong title={v}>{v}</strong>
+                    </div>
+                  ))
+                )}
+              </div>
+            </aside>
+          )}
+        </div>
+        );
+      })()}
       {pending && (() => {
         const isDanger = pending.some((s) => sqlAction(s).danger);
         const needProdGuard = p.colorTag === "prod" && isDanger;

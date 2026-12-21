@@ -114,6 +114,7 @@ export function DbSql({
   execute,
   onSaved,
   onCancel,
+  onOpenTable,
   busy,
   fail,
 }: {
@@ -125,6 +126,7 @@ export function DbSql({
   execute: (sql: string) => void;
   onSaved?: (saved: SavedQuery) => void;
   onCancel?: () => void;
+  onOpenTable?: (tableName: string, design?: boolean) => void;
   busy: boolean;
   fail: (e: string) => void;
 }) {
@@ -345,6 +347,8 @@ export function DbSql({
     : "";
   const schemaRef = useRef(mergedSchema);
   schemaRef.current = mergedSchema;
+  const openTableRef = useRef(onOpenTable);
+  openTableRef.current = onOpenTable;
 
   useEffect(() => {
     let cancelled = false;
@@ -378,6 +382,28 @@ export function DbSql({
               run: toggleLineComment,
             },
           ]),
+          EditorView.domEventHandlers({
+            mousedown: (event, editorView) => {
+              if (!(event.ctrlKey || event.metaKey) || event.button !== 0 || !openTableRef.current) return false;
+              const pos = editorView.posAtCoords({ x: event.clientX, y: event.clientY });
+              if (pos == null) return false;
+              const line = editorView.state.doc.lineAt(pos);
+              const rel = pos - line.from;
+              const text = line.text;
+              let start = rel;
+              let end = rel;
+              while (start > 0 && /[A-Za-z0-9_`]/.test(text[start - 1])) start--;
+              while (end < text.length && /[A-Za-z0-9_`]/.test(text[end])) end++;
+              const raw = text.slice(start, end).replace(/`/g, "").trim();
+              if (!raw) return false;
+              const known = Object.keys(schemaRef.current ?? {});
+              const matched = known.find((t) => t.toLowerCase() === raw.toLowerCase());
+              if (!matched) return false;
+              event.preventDefault();
+              openTableRef.current(matched, event.shiftKey);
+              return true;
+            },
+          }),
           EditorView.updateListener.of((u) => {
             if (u.selectionSet) {
               const sel = u.state.selection.main;
