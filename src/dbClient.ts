@@ -90,7 +90,7 @@ export async function discover(p: Target): Promise<Catalog> {
     : { path, objects: rows.map(([name, t]) => ({ name: name!, kind: t === "VIEW" ? "view" : "table" })) };
 }
 export type Structure = { fields: Page; indexes: Page; ddl: string; keys: string[]; foreign: string[] };
-export async function structure(p: Target, name: string, defer = false): Promise<Structure> {
+export async function structure(p: Target, name: string, defer = false, withDdl = true): Promise<Structure> {
   const table = ident(p, name);
   const local = p.engine === "SQLite",
     pg = driver(p.engine) === "PostgreSQL";
@@ -181,7 +181,7 @@ export async function structure(p: Target, name: string, defer = false): Promise
       1000,
     );
     ddl = definitions.rows.map(([definition]) => definition + ";").join("\n");
-  } else ddl = (await query(p, "SHOW CREATE TABLE " + table)).rows[0]?.[1] ?? "";
+  } else if (withDdl) ddl = (await query(p, "SHOW CREATE TABLE " + table)).rows[0]?.[1] ?? "";
   if (!keys.length) {
     if (local) {
       const unique = indexes.rows.find((r) => r[2] === "1" && r[4] === "0");
