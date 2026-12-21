@@ -1,19 +1,47 @@
-import { useEffect, useRef, useState } from "react";
-import { FileCode2, Minus, Plus, Save, Undo2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Columns3,
+  Copy,
+  FileCode2,
+  LayoutList,
+  Minus,
+  PanelRight,
+  Plus,
+  Save,
+  Search,
+  Undo2,
+  X,
+} from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { inserts } from "./dbDump";
 import { resultCsv } from "./resultCsv";
 import { ActionMenu, type MenuItem, IconButton, Modal } from "./ui";
 import { request } from "./data";
-import { targetLabel, wire, type Page, type Target } from "./dbClient";
+import { ident, quoteIdent, targetLabel, wire, type Page, type Target } from "./dbClient";
 
 type Values = Record<string, string | null>;
 type Edit = { kind: "insert" | "update" | "delete"; values: Values; keys: Values };
+
+function sqlLiteral(v: string | null) {
+  return v == null ? "NULL" : "'" + v.replaceAll("'", "''") + "'";
+}
+
+function nowTimestamp() {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 export function DbGrid({
   tools,
   belowTools,
   footer,
   sort,
+  onQuickFilter,
   page,
   offset,
   p,
@@ -29,8 +57,9 @@ export function DbGrid({
   sort?: {
     direction: (name: string) => "ascending" | "descending" | "none";
     disabled: boolean;
-    toggle: (name: string) => void;
+    toggle: (name: string, multi?: boolean) => void;
   };
+  onQuickFilter?: (column: string, operator: "equals" | "not_equals" | "is_null", value: string) => void;
   page: Page;
   offset?: number;
   p: Target;
@@ -45,6 +74,7 @@ export function DbGrid({
   const sequence = useRef(page.rows.length);
   const snapshot = useRef<Record<number, Edit>>({});
   const [cell, setCell] = useState<[number, number]>();
+  const [focusedCell, setFocusedCell] = useState<[number, number]>();
   const [detail, inspect] = useState<string>();
   const [preview, setPreview] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -52,9 +82,24 @@ export function DbGrid({
   const [dialog, setDialog] = useState<{ name: string; text: string; apply: (v: string) => void }>();
   const [formatError, showError] = useState("");
   const [selected, select] = useState<number>();
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorDraft, setInspectorDraft] = useState("");
+  const [inspectorError, setInspectorError] = useState("");
+  const [formView, setFormView] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findText, setFindText] = useState("");
+  const [findIdx, setFindIdx] = useState(0);
+  const [hiddenCols, setHiddenCols] = useState<Set<string>>(() => new Set());
+  const [colsModal, setColsModal] = useState(false);
   const { columns, rows } = page;
   const [widths, setWidths] = useState<number[]>();
   const columnSignature = columns.join("\0");
+
+  const visibleIndices = useMemo(
+    () => columns.map((_, idx) => idx).filter((idx) => !hiddenCols.has(columns[idx])),
+    [columns, hiddenCols],
+  );
+
   const estimate = (name: string, sample: (string | null)[]) => {
     const values = [name, ...sample.filter((v): v is string => typeof v === "string")];
     const longest = Math.max(...values.map((value) => value.split(/[\r\n]/)[0].length), 0);
@@ -64,9 +109,36 @@ export function DbGrid({
   };
   useEffect(() => {
     setWidths(columns.map((name, j) => estimate(name, rows.slice(0, 30).map((row) => row[j]))));
+    setHiddenCols(new Set());
   }, [columnSignature]);
+
   const width = (j: number) => widths?.[j] ?? 160;
   const ids = Object.keys(rows).map(Number).concat(extra);
+
+  function getCellValue(i: number, j: number): string | null {
+    const edit = edits[i];
+    const name = columns[j];
+    if (edit && Object.hasOwn(edit.values, name)) return edit.values[name];
+    return rows[i]?.[j] ?? null;
+  }
+
+  const matches = useMemo(() => {
+    const q = findText.trim().toLowerCase();
+    if (!findOpen || !q) return [] as [number, number][];
+    const list: [number, number][] = [];
+    for (const i of ids) {
+      for (const j of visibleIndices) {
+        const v = getCellValue(i, j);
+        if (v != null && v.toLowerCase().includes(q)) list.push([i, j]);
+      }
+    }
+    return list;
+  }, [findOpen, findText, ids.join(","), visibleIndices.join(","), edits, rows]);
+
+  useEffect(() => {
+    if (findIdx >= matches.length) setFindIdx(0);
+  }, [matches.length]);
+
   function update(next: Record<number, Edit>) {
     setEdits(next);
     changed(!!Object.keys(next).length);
@@ -75,13 +147,13 @@ export function DbGrid({
     const pk = Object.fromEntries(keys.map((k) => [k, rows[i][columns.indexOf(k)]]));
     return { kind: "update", values: {}, keys: pk };
   }
-  function insert() {
+  function insert(seedValues?: Values) {
     const i = sequence.current++;
     snapshot.current = edits;
     setExtra([...extra, i]);
     select(i);
     setCell([i, 0]);
-    update({ ...edits, [i]: { kind: "insert", values: {}, keys: {} } });
+    update({ ...edits, [i]: { kind: "insert", values: seedValues ? { ...seedValues } : {}, keys: {} } });
   }
   function remove(i: number) {
     const next = { ...edits };
@@ -126,6 +198,7 @@ export function DbGrid({
       setSaving(false);
     }
   }
+
   const editable =
     keys.length > 0 &&
     keys.every((k) => {
@@ -138,6 +211,40 @@ export function DbGrid({
         })
       );
     });
+
+  function setCellValue(i: number, j: number, v: string | null) {
+    const name = columns[j];
+    const edit = edits[i];
+    const raw = rows[i]?.[j];
+    const next = { ...edits };
+    const base = edit ?? original(i);
+    const values = { ...base.values, [name]: v };
+    if (base.kind === "update" && v === raw) delete values[name];
+    if (base.kind === "update" && !Object.keys(values).length) delete next[i];
+    else next[i] = { ...base, values };
+    update(next);
+  }
+
+  function isCellEditable(i: number, j: number) {
+    const edit = edits[i];
+    const raw = rows[i]?.[j];
+    const incomplete = raw != null && (raw.includes("\ufffd") || /^<BLOB \d+ bytes>$/.test(raw));
+    return Boolean(
+      !incomplete && !saving && table && (editable || edit?.kind === "insert") && edit?.kind !== "delete",
+    );
+  }
+
+  useEffect(() => {
+    if (!inspectorOpen || !focusedCell) return;
+    const [r, c] = focusedCell;
+    const val = getCellValue(r, c);
+    setInspectorDraft(val ?? "");
+    setInspectorError("");
+  }, [inspectorOpen, focusedCell?.[0], focusedCell?.[1], edits, rows]);
+
+  const activeFormRow = selected !== undefined && ids.includes(selected) ? selected : ids[0];
+  const activeFormPos = activeFormRow !== undefined ? ids.indexOf(activeFormRow) : -1;
+
   return (
     <section
       className="db-grid-wrap"
@@ -148,256 +255,539 @@ export function DbGrid({
           e.stopPropagation();
           if (!dialog && !preview) void save();
         }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          e.stopPropagation();
+          setFindOpen((v) => !v);
+        }
       }}
     >
       {tools && <div className="db-tools db-row-tools">{tools}</div>}
       {belowTools}
-      <div className="db-grid">
-        <table
-          style={{
-            tableLayout: "fixed",
-            width: 48 + columns.reduce((sum, _, j) => sum + width(j), 0),
-          }}
-        >
-          <colgroup>
-            <col style={{ width: 48 }} />
-            {columns.map((_, j) => (
-              <col key={j} style={{ width: width(j) }} />
-            ))}
-          </colgroup>
-          <thead>
-            <tr>
-              <th>#</th>
-              {columns.map((name, j) => (
-                <th key={j} aria-sort={sort?.direction(name)}>
-                  <div className="db-width">
-                    {sort ? (
-                      <button disabled={sort.disabled} title={name} onClick={() => sort.toggle(name)}>
-                        {name}
-                        {sort.direction(name) === "ascending"
-                          ? " ▲"
-                          : sort.direction(name) === "descending"
-                            ? " ▼"
-                            : ""}
-                      </button>
+      {findOpen && (
+        <div className="db-find-bar" role="search" aria-label="表内查找">
+          <Search size={14} />
+          <input
+            autoFocus
+            type="search"
+            aria-label="查找当前页单元格"
+            placeholder="在当前页查找内容，回车跳转下一个…"
+            value={findText}
+            onChange={(e) => {
+              setFindText(e.target.value);
+              setFindIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setFindOpen(false);
+              if (e.key === "Enter" && matches.length) {
+                e.preventDefault();
+                const next = e.shiftKey
+                  ? (findIdx - 1 + matches.length) % matches.length
+                  : (findIdx + 1) % matches.length;
+                setFindIdx(next);
+                select(matches[next][0]);
+                setFocusedCell(matches[next]);
+              }
+            }}
+          />
+          <span className="db-find-count">
+            {matches.length ? `${findIdx + 1} / ${matches.length}` : findText.trim() ? "0 匹配" : ""}
+          </span>
+          <IconButton
+            label="上一个匹配"
+            disabled={!matches.length}
+            onClick={() => {
+              const next = (findIdx - 1 + matches.length) % matches.length;
+              setFindIdx(next);
+              select(matches[next][0]);
+              setFocusedCell(matches[next]);
+            }}
+          >
+            <ChevronUp size={14} />
+          </IconButton>
+          <IconButton
+            label="下一个匹配"
+            disabled={!matches.length}
+            onClick={() => {
+              const next = (findIdx + 1) % matches.length;
+              setFindIdx(next);
+              select(matches[next][0]);
+              setFocusedCell(matches[next]);
+            }}
+          >
+            <ChevronDown size={14} />
+          </IconButton>
+          <IconButton label="关闭查找" onClick={() => setFindOpen(false)}>
+            <X size={14} />
+          </IconButton>
+        </div>
+      )}
+      <div className="db-grid-body">
+        {formView && activeFormRow !== undefined ? (
+          <div className="db-form-view">
+            <div className="db-form-nav">
+              <span>
+                第 {activeFormPos + 1} / {ids.length} 行
+                {edits[activeFormRow]?.kind === "insert" ? "（新增）" : ""}
+              </span>
+              <div>
+                <IconButton
+                  label="上一行"
+                  disabled={activeFormPos <= 0}
+                  onClick={() => select(ids[activeFormPos - 1])}
+                >
+                  <ChevronLeft size={14} />
+                </IconButton>
+                <IconButton
+                  label="下一行"
+                  disabled={activeFormPos >= ids.length - 1}
+                  onClick={() => select(ids[activeFormPos + 1])}
+                >
+                  <ChevronRight size={14} />
+                </IconButton>
+              </div>
+            </div>
+            <div className="db-form-fields">
+              {visibleIndices.map((j) => {
+                const name = columns[j];
+                const val = getCellValue(activeFormRow, j);
+                const canEdit = isCellEditable(activeFormRow, j);
+                const isLong = (val?.length ?? 0) > 80 || Boolean(val && /[\r\n]/.test(val));
+                return (
+                  <label key={j} className="db-form-field">
+                    <span>{name}</span>
+                    {isLong ? (
+                      <textarea
+                        rows={3}
+                        readOnly={!canEdit}
+                        value={val ?? ""}
+                        placeholder={val === null ? "NULL" : ""}
+                        onChange={(e) => canEdit && setCellValue(activeFormRow, j, e.target.value)}
+                      />
                     ) : (
-                      name
+                      <input
+                        readOnly={!canEdit}
+                        value={val ?? ""}
+                        placeholder={val === null ? "NULL" : ""}
+                        onChange={(e) => canEdit && setCellValue(activeFormRow, j, e.target.value)}
+                      />
                     )}
-                    <span
-                      className="db-col-grip"
-                      onPointerDown={(e) => {
-                        const grip = e.currentTarget;
-                        const start = e.clientX;
-                        const cells = grip.closest("tr")!.cells;
-                        // Freeze the distributed widths so only the dragged column changes.
-                        const measured = Array.from(cells, (col) => col.getBoundingClientRect().width).slice(1);
-                        const base = measured[j] || width(j);
-                        grip.setPointerCapture(e.pointerId);
-                        grip.onpointermove = (move) => {
-                          const size = Math.max(80, Math.min(Math.max(base, 1024), base + move.clientX - start));
-                          const next = measured.slice();
-                          next[j] = size;
-                          setWidths(next);
-                        };
-                        grip.onlostpointercapture = () => {
-                          grip.onpointermove = null;
-                        };
-                      }}
-                    />
-                  </div>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {ids.map((i) => {
-              const edit = edits[i];
-              return (
-                <tr key={i} aria-selected={selected === i} data-edit={edit?.kind} onClick={() => select(i)}>
-                  <td>{edit?.kind === "insert" ? "+" : (offset ?? 0) + i + 1}</td>
-                  {columns.map((name, j) => {
-                    const dirty = edit && Object.hasOwn(edit.values, name);
-                    const value = dirty ? edit.values[name] : (rows[i]?.[j] ?? null);
-                    const raw = rows[i]?.[j];
-                    const incomplete =
-                      raw != null && (raw.includes("\ufffd") || /^<BLOB \d+ bytes>$/.test(raw));
-                    const canEdit =
-                      !incomplete &&
-                      !saving &&
-                      table &&
-                      (editable || edit?.kind === "insert") &&
-                      edit?.kind !== "delete";
-                    function change(v: string | null) {
-                      const next = { ...edits };
-                      const base = edit ?? original(i);
-                      const values = { ...base.values, [name]: v };
-                      if (base.kind === "update" && v === raw) delete values[name];
-                      if (base.kind === "update" && !Object.keys(values).length) delete next[i];
-                      else next[i] = { ...base, values };
-                      update(next);
-                    }
-                    function expandCell() {
-                      showError("");
-                      setDialog({ name, text: value ?? "", apply: change });
-                    }
-                    function context(e: React.MouseEvent) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      select(i);
-                      const copy = (text: () => string) => {
-                        try {
-                          void writeText(text()).catch((e) => fail(String(e)));
-                        } catch (e) {
-                          fail(String(e));
-                        }
-                      };
-                      const row = columns.map((n, k) =>
-                        edit && Object.hasOwn(edit.values, n) ? edit.values[n] : (rows[i]?.[k] ?? null),
-                      );
-                      const single = { ...page, rows: [row] };
-                      const items: MenuItem[] = [
-                        {
-                          label: canEdit ? "编辑单元格" : "查看单元格",
-                          action: canEdit ? expandCell : activate,
-                        },
-                        { label: "设为 NULL", disabled: !canEdit, action: () => change(null) },
-                        { label: "复制单元格", separated: true, action: () => copy(() => value ?? "NULL") },
-                        {
-                          label: "复制整行",
-                          action: () => copy(() => row.map((v) => v ?? "NULL").join("\t")),
-                        },
-                        { label: "复制为 CSV", action: () => copy(() => resultCsv(single)) },
-                      ];
-                      if (table)
-                        items.push(
-                          { label: "复制为 INSERT", action: () => copy(() => inserts(p, table, single)) },
-                          {
-                            label: "删除行",
-                            separated: true,
-                            danger: true,
-                            disabled:
-                              saving || edit?.kind === "delete" || (!editable && edit?.kind !== "insert"),
-                            action: () => remove(i),
-                          },
-                        );
-                      setMenu({ x: e.clientX, y: e.clientY, items });
-                    }
-                    function activate() {
-                      snapshot.current = edits;
-                      if (canEdit && value && (value.length > 160 || /[\r\n]|^\s*[\[{]/.test(value)))
-                        expandCell();
-                      else if (canEdit) setCell([i, j]);
-                      else {
-                        let formatted = value ?? "NULL";
-                        try {
-                          formatted = JSON.stringify(JSON.parse(formatted), null, 2);
-                        } catch {}
-                        inspect(formatted);
-                      }
-                    }
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="db-grid">
+            <table
+              style={{
+                tableLayout: "fixed",
+                width: 48 + visibleIndices.reduce((sum, j) => sum + width(j), 0),
+              }}
+            >
+              <colgroup>
+                <col style={{ width: 48 }} />
+                {visibleIndices.map((j) => (
+                  <col key={j} style={{ width: width(j) }} />
+                ))}
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  {visibleIndices.map((j, visIdx) => {
+                    const name = columns[j];
                     return (
-                      <td
-                        key={j}
-                        tabIndex={j === 0 && i === (selected ?? ids[0]) ? 0 : -1}
-                        title={value ?? "NULL"}
-                        data-dirty={dirty}
-                        onContextMenu={context}
-                        onDoubleClick={activate}
-                        onFocus={() => select(i)}
-                        onKeyDown={(e) => {
-                          if (e.target !== e.currentTarget) return;
-                          if (e.key === "Enter" || e.key === "F2") {
-                            e.preventDefault();
-                            activate();
-                            return;
-                          }
-                          const dx = Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft");
-                          const dy = Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp");
-                          if (!dx && !dy) return;
-                          e.preventDefault();
-                          const tr = e.currentTarget.parentElement as HTMLTableRowElement;
-                          const next = (tr.parentElement as HTMLTableSectionElement).rows[
-                            tr.sectionRowIndex + dy
-                          ];
-                          if (j + dx >= 0) next?.cells[j + dx + 1]?.focus();
-                        }}
-                      >
-                        {cell?.[0] === i && cell[1] === j ? (
-                          <input
-                            autoFocus
-                            readOnly={saving}
-                            aria-label={name}
-                            value={value ?? ""}
-                            onBlur={() =>
-                              setCell((prev) => (prev?.[0] === i && prev[1] === j ? undefined : prev))
-                            }
-                            onChange={(e) => change(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (saving || e.nativeEvent.isComposing) return;
-                              if (e.key === "Enter" || e.key === "Tab") {
-                                const d = e.shiftKey ? -1 : 1;
-                                let idx =
-                                  ids.indexOf(i) * columns.length +
-                                  j +
-                                  d * (e.key === "Enter" ? columns.length : 1);
-                                while (idx >= 0 && idx < ids.length * columns.length) {
-                                  const r = ids[Math.floor(idx / columns.length)],
-                                    k = idx % columns.length;
-                                  const values = edits[r]?.values;
-                                  const next = (values && Object.hasOwn(values, columns[k])
-                                    ? values[columns[k]]
-                                    : rows[r]?.[k]) ?? "";
-                                  if (
-                                    edits[r]?.kind !== "delete" &&
-                                    (editable || edits[r]?.kind === "insert") &&
-                                    !next.includes("\ufffd") &&
-                                    !next.startsWith("<BLOB ")
-                                  ) {
-                                    e.preventDefault();
-                                    snapshot.current = edits;
-                                    select(r);
-                                    if (next.length > 160 || /[\r\n]/.test(next)) {
-                                      const tr = e.currentTarget.closest("tbody")?.rows[ids.indexOf(r)];
-                                      tr?.cells[k + 1]?.focus();
-                                      setCell(undefined);
-                                    } else setCell([r, k]);
-                                    return;
-                                  }
-                                  idx += d * (e.key === "Enter" ? columns.length : 1);
-                                }
-                              }
-                              if (e.key === "Escape") {
-                                e.stopPropagation();
-                                if (!snapshot.current[i] && edit?.kind === "insert")
-                                  setExtra(extra.filter((n) => n !== i));
-                                update(snapshot.current);
-                              }
-                              if (e.key === "Enter" || e.key === "Tab" || e.key === "Escape") {
-                                e.preventDefault();
-                                setCell(undefined);
-                                e.currentTarget.parentElement?.focus();
-                              }
-                              if (e.key === "Delete" && e.ctrlKey) change(null);
+                      <th key={j} aria-sort={sort?.direction(name)}>
+                        <div className="db-width">
+                          {sort ? (
+                            <button
+                              disabled={sort.disabled}
+                              title={name + "（按住 Shift 点击可多列排序）"}
+                              onClick={(e) => sort.toggle(name, e.shiftKey)}
+                            >
+                              {name}
+                              {sort.direction(name) === "ascending"
+                                ? " ▲"
+                                : sort.direction(name) === "descending"
+                                  ? " ▼"
+                                  : ""}
+                            </button>
+                          ) : (
+                            name
+                          )}
+                          <span
+                            className="db-col-grip"
+                            onPointerDown={(e) => {
+                              const grip = e.currentTarget;
+                              const start = e.clientX;
+                              const cells = grip.closest("tr")!.cells;
+                              const measured = Array.from(cells, (col) => col.getBoundingClientRect().width).slice(1);
+                              const base = measured[visIdx] || width(j);
+                              grip.setPointerCapture(e.pointerId);
+                              grip.onpointermove = (move) => {
+                                const size = Math.max(80, Math.min(Math.max(base, 1024), base + move.clientX - start));
+                                setWidths((old) => {
+                                  const next = (old ?? columns.map((_, idx) => width(idx))).slice();
+                                  next[j] = size;
+                                  return next;
+                                });
+                              };
+                              grip.onlostpointercapture = () => {
+                                grip.onpointermove = null;
+                              };
                             }}
                           />
-                        ) : (
-                          (value ?? <em>NULL</em>)
-                        )}
-                      </td>
+                        </div>
+                      </th>
                     );
                   })}
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {!ids.length && <p>{page.affected == null ? "无结果" : "影响 " + page.affected + " 行"}</p>}
+              </thead>
+              <tbody>
+                {ids.map((i) => {
+                  const edit = edits[i];
+                  return (
+                    <tr key={i} aria-selected={selected === i} data-edit={edit?.kind} onClick={() => select(i)}>
+                      <td>{edit?.kind === "insert" ? "+" : (offset ?? 0) + i + 1}</td>
+                      {visibleIndices.map((j, visIdx) => {
+                        const name = columns[j];
+                        const dirty = edit && Object.hasOwn(edit.values, name);
+                        const value = dirty ? edit.values[name] : (rows[i]?.[j] ?? null);
+                        const canEdit = isCellEditable(i, j);
+                        const isMatch =
+                          findOpen &&
+                          findText.trim().length > 0 &&
+                          value != null &&
+                          value.toLowerCase().includes(findText.trim().toLowerCase());
+                        const isCurrentMatch =
+                          isMatch && matches[findIdx]?.[0] === i && matches[findIdx]?.[1] === j;
+
+                        function change(v: string | null) {
+                          setCellValue(i, j, v);
+                        }
+                        function expandCell() {
+                          showError("");
+                          setDialog({ name, text: value ?? "", apply: change });
+                        }
+                        function context(e: React.MouseEvent) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          select(i);
+                          setFocusedCell([i, j]);
+                          const copy = (text: () => string) => {
+                            try {
+                              void writeText(text()).catch((e) => fail(String(e)));
+                            } catch (e) {
+                              fail(String(e));
+                            }
+                          };
+                          const row = columns.map((n, k) =>
+                            edit && Object.hasOwn(edit.values, n) ? edit.values[n] : (rows[i]?.[k] ?? null),
+                          );
+                          const single = { ...page, rows: [row] };
+                          const whereCond =
+                            value == null
+                              ? quoteIdent(p, name) + " IS NULL"
+                              : quoteIdent(p, name) + " = " + sqlLiteral(value);
+                          const items: MenuItem[] = [
+                            {
+                              label: canEdit ? "编辑单元格" : "查看单元格",
+                              action: canEdit ? expandCell : activate,
+                            },
+                            {
+                              label: "在值查看器中打开",
+                              action: () => {
+                                setFocusedCell([i, j]);
+                                setInspectorOpen(true);
+                              },
+                            },
+                            { label: "设为 NULL", disabled: !canEdit, action: () => change(null) },
+                            { label: "设为空字符串", disabled: !canEdit, action: () => change("") },
+                            {
+                              label: "设为当前时间",
+                              disabled: !canEdit,
+                              action: () => change(nowTimestamp()),
+                            },
+                          ];
+                          if (onQuickFilter) {
+                            items.push(
+                              value == null
+                                ? {
+                                    label: "以此值筛选 (IS NULL)",
+                                    separated: true,
+                                    action: () => onQuickFilter(name, "is_null", ""),
+                                  }
+                                : {
+                                    label: "以此值筛选 (=)",
+                                    separated: true,
+                                    action: () => onQuickFilter(name, "equals", value),
+                                  },
+                            );
+                            if (value != null) {
+                              items.push({
+                                label: "排除此值 (!=)",
+                                action: () => onQuickFilter(name, "not_equals", value),
+                              });
+                            }
+                          }
+                          items.push(
+                            { label: "复制单元格", separated: true, action: () => copy(() => value ?? "NULL") },
+                            {
+                              label: "复制整行",
+                              action: () => copy(() => row.map((v) => v ?? "NULL").join("\t")),
+                            },
+                            { label: "复制为 CSV", action: () => copy(() => resultCsv(single)) },
+                            {
+                              label: "复制为 JSON",
+                              action: () =>
+                                copy(() =>
+                                  JSON.stringify(
+                                    Object.fromEntries(columns.map((c, idx) => [c, row[idx]])),
+                                    null,
+                                    2,
+                                  ),
+                                ),
+                            },
+                            { label: "复制为 WHERE 条件", action: () => copy(() => whereCond) },
+                          );
+                          if (table) {
+                            const pkWhere = keys.length
+                              ? keys
+                                  .map((k) => {
+                                    const idx = columns.indexOf(k);
+                                    return quoteIdent(p, k) + " = " + sqlLiteral(row[idx] ?? null);
+                                  })
+                                  .join(" AND ")
+                              : whereCond;
+                            const updateSql = `UPDATE ${ident(p, table)} SET ${quoteIdent(p, name)} = ${sqlLiteral(value)} WHERE ${pkWhere};`;
+                            items.push(
+                              { label: "复制为 INSERT", action: () => copy(() => inserts(p, table, single)) },
+                              { label: "复制为 UPDATE", action: () => copy(() => updateSql) },
+                              {
+                                label: "克隆此行",
+                                separated: true,
+                                disabled: saving,
+                                action: () => {
+                                  const cloned: Values = {};
+                                  columns.forEach((col, idx) => {
+                                    if (!keys.includes(col)) cloned[col] = row[idx];
+                                  });
+                                  insert(cloned);
+                                },
+                              },
+                              {
+                                label: "删除行",
+                                danger: true,
+                                disabled:
+                                  saving || edit?.kind === "delete" || (!editable && edit?.kind !== "insert"),
+                                action: () => remove(i),
+                              },
+                            );
+                          }
+                          setMenu({ x: e.clientX, y: e.clientY, items });
+                        }
+                        function activate() {
+                          snapshot.current = edits;
+                          if (canEdit && value && (value.length > 160 || /[\r\n]|^\s*[\[{]/.test(value)))
+                            expandCell();
+                          else if (canEdit) setCell([i, j]);
+                          else {
+                            let formatted = value ?? "NULL";
+                            try {
+                              formatted = JSON.stringify(JSON.parse(formatted), null, 2);
+                            } catch {}
+                            inspect(formatted);
+                          }
+                        }
+                        return (
+                          <td
+                            key={j}
+                            tabIndex={visIdx === 0 && i === (selected ?? ids[0]) ? 0 : -1}
+                            title={value ?? "NULL"}
+                            data-dirty={dirty}
+                            data-match={isMatch || undefined}
+                            data-match-current={isCurrentMatch || undefined}
+                            onContextMenu={context}
+                            onClick={() => setFocusedCell([i, j])}
+                            onDoubleClick={activate}
+                            onFocus={() => {
+                              select(i);
+                              setFocusedCell([i, j]);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.target !== e.currentTarget) return;
+                              if (e.key === "Enter" || e.key === "F2") {
+                                e.preventDefault();
+                                activate();
+                                return;
+                              }
+                              const dx = Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft");
+                              const dy = Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp");
+                              if (!dx && !dy) return;
+                              e.preventDefault();
+                              const tr = e.currentTarget.parentElement as HTMLTableRowElement;
+                              const next = (tr.parentElement as HTMLTableSectionElement).rows[
+                                tr.sectionRowIndex + dy
+                              ];
+                              if (visIdx + dx >= 0) next?.cells[visIdx + dx + 1]?.focus();
+                            }}
+                          >
+                            {cell?.[0] === i && cell[1] === j ? (
+                              <input
+                                autoFocus
+                                readOnly={saving}
+                                aria-label={name}
+                                value={value ?? ""}
+                                onBlur={() =>
+                                  setCell((prev) => (prev?.[0] === i && prev[1] === j ? undefined : prev))
+                                }
+                                onChange={(e) => change(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (saving || e.nativeEvent.isComposing) return;
+                                  if (e.key === "Enter" || e.key === "Tab") {
+                                    const d = e.shiftKey ? -1 : 1;
+                                    let idx =
+                                      ids.indexOf(i) * columns.length +
+                                      j +
+                                      d * (e.key === "Enter" ? columns.length : 1);
+                                    while (idx >= 0 && idx < ids.length * columns.length) {
+                                      const r = ids[Math.floor(idx / columns.length)],
+                                        k = idx % columns.length;
+                                      const values = edits[r]?.values;
+                                      const next =
+                                        (values && Object.hasOwn(values, columns[k])
+                                          ? values[columns[k]]
+                                          : rows[r]?.[k]) ?? "";
+                                      if (
+                                        edits[r]?.kind !== "delete" &&
+                                        (editable || edits[r]?.kind === "insert") &&
+                                        !next.includes("\ufffd") &&
+                                        !next.startsWith("<BLOB ")
+                                      ) {
+                                        e.preventDefault();
+                                        snapshot.current = edits;
+                                        select(r);
+                                        if (next.length > 160 || /[\r\n]/.test(next)) {
+                                          const tr = e.currentTarget.closest("tbody")?.rows[ids.indexOf(r)];
+                                          tr?.cells[k + 1]?.focus();
+                                          setCell(undefined);
+                                        } else setCell([r, k]);
+                                        return;
+                                      }
+                                      idx += d * (e.key === "Enter" ? columns.length : 1);
+                                    }
+                                  }
+                                  if (e.key === "Escape") {
+                                    e.stopPropagation();
+                                    if (!snapshot.current[i] && edit?.kind === "insert")
+                                      setExtra(extra.filter((n) => n !== i));
+                                    update(snapshot.current);
+                                  }
+                                  if (e.key === "Enter" || e.key === "Tab" || e.key === "Escape") {
+                                    e.preventDefault();
+                                    setCell(undefined);
+                                    e.currentTarget.parentElement?.focus();
+                                  }
+                                  if (e.key === "Delete" && e.ctrlKey) change(null);
+                                }}
+                              />
+                            ) : (
+                              (value ?? <em>NULL</em>)
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {!ids.length && <p>{page.affected == null ? "无结果" : "影响 " + page.affected + " 行"}</p>}
+          </div>
+        )}
+        {inspectorOpen && (
+          <aside className="db-value-inspector" aria-label="值查看器">
+            <header className="db-inspector-head">
+              <strong>
+                {focusedCell ? columns[focusedCell[1]] : "值查看器"}
+              </strong>
+              <div>
+                <IconButton
+                  label="复制值"
+                  disabled={!focusedCell}
+                  onClick={() => void writeText(inspectorDraft).catch((e) => fail(String(e)))}
+                >
+                  <Copy size={13} />
+                </IconButton>
+                <IconButton label="关闭值查看器" onClick={() => setInspectorOpen(false)}>
+                  <X size={13} />
+                </IconButton>
+              </div>
+            </header>
+            {focusedCell ? (
+              <>
+                <div className="db-inspector-actions">
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={() => {
+                      try {
+                        setInspectorDraft(JSON.stringify(JSON.parse(inspectorDraft), null, 2));
+                        setInspectorError("");
+                      } catch {
+                        setInspectorError("非有效 JSON");
+                      }
+                    }}
+                  >
+                    格式化 JSON
+                  </button>
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={() => {
+                      try {
+                        setInspectorDraft(JSON.stringify(JSON.parse(inspectorDraft)));
+                        setInspectorError("");
+                      } catch {
+                        setInspectorError("非有效 JSON");
+                      }
+                    }}
+                  >
+                    压缩
+                  </button>
+                  {isCellEditable(focusedCell[0], focusedCell[1]) && (
+                    <button
+                      type="button"
+                      className="pill primary"
+                      onClick={() => {
+                        setCellValue(focusedCell[0], focusedCell[1], inspectorDraft);
+                        setInspectorError("");
+                      }}
+                    >
+                      写回单元格
+                    </button>
+                  )}
+                </div>
+                {inspectorError && <div className="db-inspector-err">{inspectorError}</div>}
+                <textarea
+                  className="db-inspector-text"
+                  spellCheck={false}
+                  readOnly={!isCellEditable(focusedCell[0], focusedCell[1])}
+                  value={inspectorDraft}
+                  onChange={(e) => setInspectorDraft(e.target.value)}
+                />
+              </>
+            ) : (
+              <p className="db-inspector-empty">点击任意单元格即可查看或格式化编辑完整内容</p>
+            )}
+          </aside>
+        )}
       </div>
-      {(table || footer) && (
+      {(table || footer || columns.length > 0) && (
         <footer className="db-grid-footer">
           {table && (
             <div className="db-edit-group">
-              <IconButton label="新增行" disabled={saving || !columns.length} onClick={insert}>
+              <IconButton label="新增行" disabled={saving || !columns.length} onClick={() => insert()}>
                 <Plus size={15} />
               </IconButton>
               <IconButton
@@ -429,6 +819,28 @@ export function DbGrid({
               {!!Object.keys(edits).length && <span>{Object.keys(edits).length} 行待提交</span>}
             </div>
           )}
+          {columns.length > 0 && (
+            <div className="db-view-group">
+              <IconButton label="表内查找 (Ctrl+F)" onClick={() => setFindOpen((v) => !v)}>
+                <Search size={14} />
+              </IconButton>
+              <IconButton label="列显示设置" onClick={() => setColsModal(true)}>
+                <Columns3 size={14} />
+              </IconButton>
+              <IconButton
+                label={formView ? "切换网格视图" : "切换表单视图"}
+                onClick={() => setFormView((v) => !v)}
+              >
+                <LayoutList size={14} />
+              </IconButton>
+              <IconButton
+                label="值查看器"
+                onClick={() => setInspectorOpen((v) => !v)}
+              >
+                <PanelRight size={14} />
+              </IconButton>
+            </div>
+          )}
           {footer}
         </footer>
       )}
@@ -439,6 +851,40 @@ export function DbGrid({
         items={menu?.items ?? []}
         onDismiss={() => setMenu(undefined)}
       />
+      {colsModal && (
+        <Modal title="列显示设置" dismiss={() => setColsModal(false)}>
+          <div className="dialog-content db-cols-list">
+            {columns.map((col) => {
+              const shown = !hiddenCols.has(col);
+              return (
+                <label key={col} className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={shown}
+                    onChange={(e) => {
+                      setHiddenCols((old) => {
+                        const next = new Set(old);
+                        if (e.target.checked) next.delete(col);
+                        else if (columns.length - next.size > 1) next.add(col);
+                        return next;
+                      });
+                    }}
+                  />
+                  <span>{col}</span>
+                </label>
+              );
+            })}
+          </div>
+          <footer className="dialog-actions">
+            <button type="button" className="pill" onClick={() => setHiddenCols(new Set())}>
+              全部显示
+            </button>
+            <button type="button" className="pill primary" onClick={() => setColsModal(false)}>
+              完成
+            </button>
+          </footer>
+        </Modal>
+      )}
       {dialog && (
         <Modal title={"编辑单元格 · " + dialog.name} dismiss={() => setDialog(undefined)}>
           <div className="dialog-content">

@@ -45,6 +45,13 @@ import {
   renameSavedQuery,
   type SavedQuery,
 } from "./savedQueries";
+import {
+  CreateTableModal,
+  FindInDbModal,
+  ImportDataModal,
+  ProcesslistModal,
+  RunSqlFileModal,
+} from "./DbToolsModal";
 const databaseCategories: Record<string, string[]> = {
   常用: ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
   兼容数据库: [
@@ -134,6 +141,14 @@ export function DatabaseWorkspace({
   const [menu, setMenu] = useState<Menu>();
   const [confirm, setConfirm] = useState<{ message: string; run: () => void }>();
   const [renamingQuery, setRenamingQuery] = useState<{ scopeKey: string; item: SavedQuery; draft: string }>();
+  const [toolModal, setToolModal] = useState<
+    | { kind: "createTable"; p: Target }
+    | { kind: "runSqlFile"; p: Target }
+    | { kind: "importData"; p: Target; table: string }
+    | { kind: "findInDb"; p: Target; tables: string[] }
+    | { kind: "processlist"; p: Target }
+    | { kind: "renameTable"; p: Target; table: string; draft: string }
+  >();
   const [, setQueryTick] = useState(0);
   useEffect(() => {
     const bump = () => setQueryTick((n) => n + 1);
@@ -472,7 +487,25 @@ export function DatabaseWorkspace({
           }),
       },
     ];
-    if (!previewOnly(p.engine)) actions.unshift({ label: "新建查询", action: () => open(p) });
+    if (!previewOnly(p.engine)) {
+      actions.unshift(
+        { label: "新建查询", action: () => open(p) },
+        { label: "新建表", action: () => setToolModal({ kind: "createTable", p }) },
+        { label: "运行 SQL 文件", action: () => setToolModal({ kind: "runSqlFile", p }) },
+        {
+          label: "在数据库中查找",
+          action: () =>
+            setToolModal({
+              kind: "findInDb",
+              p,
+              tables: catalog.objects.filter((o) => o.kind === "table").map((o) => o.name),
+            }),
+        },
+      );
+      if (p.engine !== "SQLite") {
+        actions.push({ label: "会话监控", action: () => setToolModal({ kind: "processlist", p }) });
+      }
+    }
     return (
       <>
         {catalog.schemas?.map((schema) => {
@@ -537,7 +570,27 @@ export function DatabaseWorkspace({
                         }),
                     },
                     ...(!previewOnly(db.engine)
-                      ? [{ label: "新建查询", action: () => open(db) }, ...dumpMenu(db)]
+                      ? [
+                          { label: "新建查询", action: () => open(db) },
+                          { label: "新建表", action: () => setToolModal({ kind: "createTable", p: db }) },
+                          { label: "运行 SQL 文件", action: () => setToolModal({ kind: "runSqlFile", p: db }) },
+                          {
+                            label: "在数据库中查找",
+                            action: () =>
+                              void task(async () => {
+                                const cat = nodes[scope(db)]?.catalog ?? (await fetchCatalog(db));
+                                setToolModal({
+                                  kind: "findInDb",
+                                  p: db,
+                                  tables: cat.objects.filter((o) => o.kind === "table").map((o) => o.name),
+                                });
+                              }),
+                          },
+                          ...(db.engine !== "SQLite"
+                            ? [{ label: "会话监控", action: () => setToolModal({ kind: "processlist", p: db }) }]
+                            : []),
+                          ...dumpMenu(db),
+                        ]
                       : []),
                   ])
                 }
@@ -590,6 +643,25 @@ export function DatabaseWorkspace({
                           ...(!previewOnly(p.engine) && kind === "table"
                             ? [
                                 { label: "设计表", action: () => open(p, "design", name) },
+                                {
+                                  label: "导入数据 (CSV/JSON)",
+                                  action: () => setToolModal({ kind: "importData", p, table: name }),
+                                },
+                                {
+                                  label: "重命名表",
+                                  action: () =>
+                                    setToolModal({ kind: "renameTable", p, table: name, draft: name }),
+                                },
+                                {
+                                  label: "截断表 (TRUNCATE) · " + name,
+                                  action: () =>
+                                    open(
+                                      p,
+                                      "query",
+                                      "截断表 · " + name,
+                                      (p.engine === "SQLite" ? "DELETE FROM " : "TRUNCATE TABLE ") + ident(p, name),
+                                    ),
+                                },
                                 {
                                   label: "清空表 · " + name,
                                   action: () =>
@@ -699,7 +771,20 @@ export function DatabaseWorkspace({
     );
   }
   return (
-    <section className="db-workspace" aria-label="数据库工作区">
+    <section
+      className="db-workspace"
+      aria-label="数据库工作区"
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q" && activeTab && !previewOnly(activeTab.p.engine)) {
+          e.preventDefault();
+          open(activeTab.p);
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "w" && activeTab) {
+          e.preventDefault();
+          guard([activeTab], () => closeTabs([activeTab]));
+        }
+      }}
+    >
       {sidebar &&
         createPortal(
           <aside onContextMenu={(e) => context(e, [{ label: "新建连接", action: openPicker }])}>
@@ -799,6 +884,7 @@ export function DatabaseWorkspace({
                         <DbIcon engine={p.engine} size={18} />
                       </span>
                       <span className="db-instance-name">{caption(p)}</span>
+                      {p.colorTag && <span className="db-color-dot" data-tag={p.colorTag} title={p.colorTag} />}
                       {pending.has(p.id) && <small role="status">连接中…</small>}
                     </summary>
                     {node && branch(node.p, node.catalog)}
@@ -963,11 +1049,31 @@ export function DatabaseWorkspace({
         {tabs.length > 0 && (
           <nav className="db-workspace-tabs">
             <div>
-              {tabs.map((t) => (
+              {tabs.map((t, tabIdx) => (
                 <div
                   key={t.id}
                   className="db-tab"
                   data-active={active === t.id}
+                  data-tag={t.p.colorTag || undefined}
+                  onContextMenu={(e) =>
+                    context(e, [
+                      { label: "关闭当前", action: () => guard([t], () => closeTabs([t])) },
+                      {
+                        label: "关闭其他",
+                        action: () => {
+                          const others = tabs.filter((x) => x.id !== t.id);
+                          guard(others, () => closeTabs(others));
+                        },
+                      },
+                      {
+                        label: "关闭右侧",
+                        action: () => {
+                          const right = tabs.slice(tabIdx + 1);
+                          guard(right, () => closeTabs(right));
+                        },
+                      },
+                    ])
+                  }
                   onAuxClick={(e) => {
                     if (e.button === 1) {
                       e.preventDefault();
@@ -1055,6 +1161,86 @@ export function DatabaseWorkspace({
                 </button>
                 <button type="submit" className="pill primary">
                   确定
+                </button>
+              </footer>
+            </form>
+          </Modal>
+        )}
+        {toolModal?.kind === "createTable" && (
+          <CreateTableModal
+            p={toolModal.p}
+            dismiss={() => setToolModal(undefined)}
+            created={async (tableName) => {
+              await fetchCatalog(toolModal.p);
+              open(toolModal.p, "table", tableName);
+            }}
+          />
+        )}
+        {toolModal?.kind === "runSqlFile" && (
+          <RunSqlFileModal
+            p={toolModal.p}
+            dismiss={() => setToolModal(undefined)}
+            done={async () => {
+              await fetchCatalog(toolModal.p);
+            }}
+          />
+        )}
+        {toolModal?.kind === "importData" && (
+          <ImportDataModal
+            p={toolModal.p}
+            table={toolModal.table}
+            dismiss={() => setToolModal(undefined)}
+            done={async () => {
+              await fetchCatalog(toolModal.p);
+            }}
+          />
+        )}
+        {toolModal?.kind === "findInDb" && (
+          <FindInDbModal
+            p={toolModal.p}
+            tables={toolModal.tables}
+            dismiss={() => setToolModal(undefined)}
+            openTable={(tbl, sql) => open(toolModal.p, "query", "查找 · " + tbl, sql)}
+          />
+        )}
+        {toolModal?.kind === "processlist" && (
+          <ProcesslistModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
+        )}
+        {toolModal?.kind === "renameTable" && (
+          <Modal title={`重命名表 · ${toolModal.table}`} dismiss={() => setToolModal(undefined)}>
+            <form
+              className="dialog-content"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const nextName = toolModal.draft.trim();
+                if (!nextName || nextName === toolModal.table) return setToolModal(undefined);
+                const { p: target, table: oldName } = toolModal;
+                setToolModal(undefined);
+                void task(async () => {
+                  const sql = `ALTER TABLE ${ident(target, oldName)} RENAME TO ${ident(target, nextName)}`;
+                  await query(target, sql, 0, 1, true);
+                  await fetchCatalog(target);
+                });
+              }}
+            >
+              <label className="field">
+                <span>新表名</span>
+                <input
+                  autoFocus
+                  value={toolModal.draft}
+                  onChange={(e) =>
+                    setToolModal((old) =>
+                      old && old.kind === "renameTable" ? { ...old, draft: e.target.value } : old,
+                    )
+                  }
+                />
+              </label>
+              <footer className="dialog-actions">
+                <button type="button" className="pill" onClick={() => setToolModal(undefined)}>
+                  取消
+                </button>
+                <button type="submit" className="pill primary">
+                  重命名
                 </button>
               </footer>
             </form>

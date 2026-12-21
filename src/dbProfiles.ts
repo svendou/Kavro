@@ -133,6 +133,7 @@ export function cleanProfiles(value: unknown) {
       proxyPort: Number.isInteger(p.proxyPort) ? p.proxyPort : 8080,
       proxyUser: text("proxyUser"),
       proxyPassword: "",
+      ...(text("colorTag") ? { colorTag: text("colorTag") } : {}),
     };
   });
 }

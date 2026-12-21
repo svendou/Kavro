@@ -3,10 +3,22 @@ import { EditorView, basicSetup } from "codemirror";
 import { Compartment } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { editorTheme, loadSqlLanguage } from "./codeEditor";
-import { IconButton, Modal } from "./ui";
-import { Pencil, Trash2, Check, History, Star, AlignLeft, Play, Save } from "lucide-react";
+import { ActionMenu, IconButton, Modal } from "./ui";
+import {
+  Pencil,
+  Trash2,
+  Check,
+  History,
+  Star,
+  AlignLeft,
+  Play,
+  Save,
+  Sparkles,
+  FileSearch,
+  TextSelect,
+} from "lucide-react";
 import { driver } from "./dbProfiles";
-import { scope, type Target } from "./dbClient";
+import { query, scope, type Target } from "./dbClient";
 import {
   deleteSavedQuery,
   listSavedQueries,
@@ -16,6 +28,47 @@ import {
 } from "./savedQueries";
 
 const recent = new Map<string, string[]>();
+const schemaCache = new Map<string, Record<string, string[]>>();
+
+const SQL_SNIPPETS: { label: string; sql: string }[] = [
+  { label: "分页查询", sql: "SELECT *\nFROM table_name\nORDER BY id DESC\nLIMIT 100 OFFSET 0;" },
+  {
+    label: "分组统计 Top 20",
+    sql: "SELECT column_name, COUNT(*) AS total\nFROM table_name\nGROUP BY column_name\nORDER BY total DESC\nLIMIT 20;",
+  },
+  {
+    label: "查看各表占用空间 (MySQL)",
+    sql: "SELECT table_name, table_rows, ROUND((data_length + index_length) / 1024 / 1024, 2) AS size_mb\nFROM information_schema.tables\nWHERE table_schema = DATABASE()\nORDER BY size_mb DESC;",
+  },
+  { label: "查看当前连接进程 (MySQL)", sql: "SHOW FULL PROCESSLIST;" },
+  {
+    label: "建表模板",
+    sql: "CREATE TABLE new_table (\n  id BIGINT PRIMARY KEY AUTO_INCREMENT,\n  name VARCHAR(128) NOT NULL DEFAULT '',\n  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP\n);",
+  },
+];
+
+function toggleLineComment(view: EditorView): boolean {
+  const { state } = view;
+  const sel = state.selection.main;
+  const fromLine = state.doc.lineAt(sel.from);
+  const toLine = state.doc.lineAt(sel.to);
+  const lines: { from: number; text: string }[] = [];
+  for (let n = fromLine.number; n <= toLine.number; n++) {
+    const line = state.doc.line(n);
+    lines.push({ from: line.from, text: line.text });
+  }
+  const allCommented = lines.every((l) => /^\s*--/.test(l.text));
+  const changes = lines.map((l) => {
+    if (allCommented) {
+      const m = l.text.match(/^(\s*)--\s?/);
+      return m ? { from: l.from + m[1].length, to: l.from + m[0].length, insert: "" } : { from: l.from, insert: "" };
+    }
+    return { from: l.from, insert: "-- " };
+  });
+  view.dispatch({ changes });
+  return true;
+}
+
 export function DbSql({
   p,
   tables,
@@ -45,7 +98,10 @@ export function DbSql({
     [title, setTitle] = useState(""),
     [savingPrompt, setSavingPrompt] = useState(false),
     [saveName, setSaveName] = useState(""),
-    [savedHint, setSavedHint] = useState(false);
+    [savedHint, setSavedHint] = useState(false),
+    [hasSelection, setHasSelection] = useState(false),
+    [snippetMenu, setSnippetMenu] = useState<{ x: number; y: number }>(),
+    [colSchema, setColSchema] = useState<Record<string, string[]> | undefined>(() => schemaCache.get(scope(p)));
   const [savedList, setSavedList] = useState<SavedQuery[]>();
   const [historyList, setHistoryList] = useState<string[]>();
   const identity = scope(p);
@@ -53,11 +109,14 @@ export function DbSql({
   function fullText() {
     return view.current?.state.doc.toString() ?? "";
   }
-  function selectedOrFullText() {
+  function selectedText() {
     const state = view.current?.state;
-    return state
-      ? (state.sliceDoc(state.selection.main.from, state.selection.main.to) || state.doc.toString()).trim()
-      : "";
+    if (!state) return "";
+    const { from, to } = state.selection.main;
+    return from < to ? state.sliceDoc(from, to).trim() : "";
+  }
+  function selectedOrFullText() {
+    return (selectedText() || fullText()).trim();
   }
   function flashSaved() {
     setSavedHint(true);
@@ -93,8 +152,7 @@ export function DbSql({
       fail(String(e));
     }
   }
-  function run() {
-    const sql = selectedOrFullText();
+  function runSql(sql: string) {
     if (!busy && sql) {
       recent.set(
         identity,
@@ -103,6 +161,27 @@ export function DbSql({
       execute(sql);
     }
   }
+  function run() {
+    runSql(selectedOrFullText());
+  }
+  function runSelected() {
+    const sel = selectedText();
+    if (sel) runSql(sel);
+  }
+  function runExplain() {
+    const sql = selectedOrFullText().replace(/;+\s*$/, "");
+    if (!sql) return;
+    const prefix = engine === "SQLite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN ";
+    runSql(prefix + sql);
+  }
+  function insertSnippet(snippet: string) {
+    const v = view.current;
+    if (!v) return;
+    const { from, to } = v.state.selection.main;
+    v.dispatch({ changes: { from, to, insert: snippet } });
+    v.focus();
+  }
+
   const currentRun = useRef(run);
   currentRun.current = run;
   const currentSave = useRef(triggerSave);
@@ -110,17 +189,65 @@ export function DbSql({
 
   const engine = driver(p.engine);
   const dialect = engine === "PostgreSQL" ? "postgresql" : engine === "SQLite" ? "sqlite" : "mysql";
-  const tableKey = (tables ?? []).join("\0");
-  const tablesRef = useRef(tables);
-  tablesRef.current = tables;
+
+  // Lazily fetch column names for the current database once so table.column autocomplete works out of the box
+  useEffect(() => {
+    const cached = schemaCache.get(identity);
+    if (cached) {
+      setColSchema(cached);
+      return;
+    }
+    if (engine === "SQLite" || (!p.database && !p.schema)) return;
+    let alive = true;
+    const dbEsc = (p.database || "").replaceAll("'", "''");
+    const schemaEsc = (p.schema || "public").replaceAll("'", "''");
+    const sql =
+      engine === "PostgreSQL"
+        ? `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = '${schemaEsc}' ORDER BY table_name, ordinal_position`
+        : `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '${dbEsc}' ORDER BY TABLE_NAME, ORDINAL_POSITION`;
+    void query(p, sql, 0, 5000, false)
+      .then((res) => {
+        if (!alive) return;
+        const map: Record<string, string[]> = {};
+        for (const row of res.rows) {
+          const tbl = row[0];
+          const col = row[1];
+          if (!tbl || !col) continue;
+          (map[tbl] ??= []).push(col);
+        }
+        if (Object.keys(map).length) {
+          schemaCache.set(identity, map);
+          setColSchema(map);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [identity, engine, p.database, p.schema]);
+
+  const mergedSchema = (() => {
+    const base: Record<string, string[]> = {};
+    for (const t of tables ?? []) base[t] = [];
+    if (colSchema) {
+      for (const [t, cols] of Object.entries(colSchema)) base[t] = cols;
+    }
+    return Object.keys(base).length ? base : undefined;
+  })();
+  const schemaSig = mergedSchema
+    ? Object.entries(mergedSchema)
+        .map(([k, v]) => k + ":" + v.length)
+        .join("\0")
+    : "";
+  const schemaRef = useRef(mergedSchema);
+  schemaRef.current = mergedSchema;
 
   useEffect(() => {
     let cancelled = false;
     const initial = view.current?.state.doc.toString() ?? seed ?? "";
-    const snapshot = tablesRef.current;
-    const initialKey = (snapshot ?? []).join("\0");
-    const schema = snapshot?.length ? Object.fromEntries(snapshot.map((t) => [t, [] as string[]])) : undefined;
-    void loadSqlLanguage(dialect, schema).then((language) => {
+    const snapshot = schemaRef.current;
+    const initialSig = schemaSig;
+    void loadSqlLanguage(dialect, snapshot).then((language) => {
       if (cancelled) return;
       const created = new EditorView({
         parent: root.current!,
@@ -141,7 +268,17 @@ export function DbSql({
                 return true;
               },
             },
+            {
+              key: "Mod-/",
+              run: toggleLineComment,
+            },
           ]),
+          EditorView.updateListener.of((u) => {
+            if (u.selectionSet) {
+              const sel = u.state.selection.main;
+              setHasSelection(sel.from < sel.to);
+            }
+          }),
           basicSetup,
           lang.current.of(language),
           EditorView.contentAttributes.of({ "aria-label": "SQL 编辑器" }),
@@ -149,10 +286,8 @@ export function DbSql({
         ],
       });
       view.current = created;
-      const latest = tablesRef.current;
-      if ((latest ?? []).join("\0") !== initialKey) {
-        const nextSchema = latest?.length ? Object.fromEntries(latest.map((t) => [t, [] as string[]])) : undefined;
-        void loadSqlLanguage(dialect, nextSchema).then((nextLang) => {
+      if (schemaRef.current && initialSig !== schemaSig) {
+        void loadSqlLanguage(dialect, schemaRef.current).then((nextLang) => {
           if (!cancelled && view.current === created) {
             created.dispatch({ effects: lang.current.reconfigure(nextLang) });
           }
@@ -170,8 +305,7 @@ export function DbSql({
     const v = view.current;
     if (!v) return;
     let cancelled = false;
-    const schema = tables?.length ? Object.fromEntries(tables.map((t) => [t, [] as string[]])) : undefined;
-    void loadSqlLanguage(dialect, schema).then((language) => {
+    void loadSqlLanguage(dialect, schemaRef.current).then((language) => {
       if (!cancelled && view.current === v) {
         v.dispatch({ effects: lang.current.reconfigure(language) });
       }
@@ -179,7 +313,7 @@ export function DbSql({
     return () => {
       cancelled = true;
     };
-  }, [dialect, tableKey]);
+  }, [dialect, schemaSig]);
 
   function replace(sql: string) {
     const v = view.current;
@@ -213,10 +347,43 @@ export function DbSql({
           <Play size={14} />
           运行
         </button>
+        <button
+          className="pill"
+          title="仅运行当前选中的 SQL 文本"
+          disabled={busy || !hasSelection}
+          onClick={runSelected}
+        >
+          <TextSelect size={14} />
+          运行选中
+        </button>
+        <button className="pill" title="EXPLAIN 查看执行计划" disabled={busy} onClick={runExplain}>
+          <FileSearch size={14} />
+          EXPLAIN
+        </button>
         <button className="pill" title="Ctrl+S" disabled={busy} onClick={triggerSave}>
           <Save size={14} />
           {savedHint ? "已保存" : "保存"}
         </button>
+        <button
+          className="pill"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setSnippetMenu({ x: r.left, y: r.bottom });
+          }}
+        >
+          <Sparkles size={14} />
+          片段 ▾
+        </button>
+        <ActionMenu
+          label="SQL 常用片段"
+          contextOnly
+          context={snippetMenu}
+          onDismiss={() => setSnippetMenu(undefined)}
+          items={SQL_SNIPPETS.map((s) => ({
+            label: s.label,
+            action: () => insertSnippet(s.sql),
+          }))}
+        />
         <IconButton label="格式化 SQL" onClick={formatSql}>
           <AlignLeft size={15} />
         </IconButton>
@@ -237,7 +404,11 @@ export function DbSql({
             const sql = selectedOrFullText();
             try {
               if (sql) {
-                const created = saveQuery(identity, { id: queryId, name: queryName && queryName !== "查询" ? queryName : undefined, sql });
+                const created = saveQuery(identity, {
+                  id: queryId,
+                  name: queryName && queryName !== "查询" ? queryName : undefined,
+                  sql,
+                });
                 onSaved?.(created);
               }
               isHistory(false);

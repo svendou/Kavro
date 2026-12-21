@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
+  ChevronsRight,
   RefreshCw,
   TableProperties,
   Filter,
@@ -28,6 +29,17 @@ import type { SavedQuery } from "./savedQueries";
 const Sql = lazy(() => import("./DbSql").then((m) => ({ default: m.DbSql })));
 type Kind = "query" | "design" | "table" | "view";
 type Result = { page: Page; offset: number; sql: string; write: boolean };
+type ExecLog = {
+  id: string;
+  time: string;
+  sql: string;
+  ok: boolean;
+  elapsedMs?: number;
+  affected?: number;
+  rows?: number;
+  error?: string;
+};
+type SortSpec = { col: string; dir: "ASC" | "DESC" };
 type FilterOp =
   | "contains"
   | "not_contains"
@@ -99,7 +111,12 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     [pending, confirm] = useState<string[]>();
   const [schema, setSchema] = useState<Structure>();
   const [results, setResults] = useState<Result[]>([]),
-    [index, choose] = useState(0);
+    [index, choose] = useState(0),
+    [showMessages, setShowMessages] = useState(false),
+    [execLogs, setExecLogs] = useState<ExecLog[]>([]),
+    [sorts, setSorts] = useState<SortSpec[]>([]),
+    [totalCount, setTotalCount] = useState<number | null>(null),
+    [counting, setCounting] = useState(false);
   const [error, fail] = useState(""),
     [where, setWhere] = useState(""),
     [whereCount, setWhereCount] = useState(0),
@@ -124,7 +141,11 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     if (/[;\0]/.test(text)) throw Error("WHERE 条件不能包含分号或空字符");
     return sql + " WHERE " + text;
   }
-  const baseTableSql = tableSql();
+  function tableSqlWithSort(condition = where, nextSorts = sorts) {
+    const base = tableSql(condition);
+    if (!nextSorts.length) return base;
+    return base + " ORDER BY " + nextSorts.map((s) => quoteIdent(p, s.col) + " " + s.dir).join(", ");
+  }
   const engines = targets.filter((v) => !previewOnly(v.engine));
   const filterFields = page?.columns ?? schema?.fields.columns ?? [];
   function ruleClause(rule: FilterRule) {
@@ -159,23 +180,25 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
   }
   function applyWhereDraft() {
     const condition = whereDraft.trim().replace(/^where\s+/i, "");
+    setTotalCount(null);
     if (!condition) {
       setWhere("");
       setWhereCount(0);
-      void load([sql], 0);
+      void load([tableSqlWithSort("", sorts)], 0);
       return;
     }
     setWhere(condition);
     setWhereCount(1);
-    void load([tableSql(condition)], 0);
+    void load([tableSqlWithSort(condition, sorts)], 0);
   }
   function applyFilter() {
     try {
       if (filterAdvanced) return void applyWhereDraft();
       const { condition, count } = buildVisualWhere();
+      setTotalCount(null);
       setWhere(condition);
       setWhereCount(count);
-      void load([tableSql(condition)], 0);
+      void load([tableSqlWithSort(condition, sorts)], 0);
     } catch (e) {
       fail(String(e));
     }
@@ -184,8 +207,47 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     setWhere("");
     setWhereCount(0);
     setWhereDraft("");
+    setTotalCount(null);
     setFilterRules(filterFields.length ? [makeRule(filterFields[0])] : []);
-    void load([sql], 0);
+    void load([tableSqlWithSort("", sorts)], 0);
+  }
+  function applyQuickFilter(column: string, operator: "equals" | "not_equals" | "is_null", value: string) {
+    const rule: FilterRule = {
+      id: crypto.randomUUID(),
+      enabled: true,
+      logic: "AND",
+      field: column,
+      operator,
+      value,
+    };
+    const nextRules = [rule];
+    setFilterAdvanced(false);
+    setFilterOpen(true);
+    setFilterRules(nextRules);
+    try {
+      const clause = ruleClause(rule);
+      setTotalCount(null);
+      setWhere(clause);
+      setWhereCount(1);
+      void load([tableSqlWithSort(clause, sorts)], 0);
+    } catch (e) {
+      fail(String(e));
+    }
+  }
+  async function fetchTotalCount() {
+    if (counting || busy || preview || editor) return;
+    setCounting(true);
+    try {
+      const text = where.trim().replace(/^where\s+/i, "");
+      const countSql = "SELECT COUNT(*) AS cnt FROM " + quoted + (text ? " WHERE " + text : "");
+      const res = await query(p, countSql, 0, 1, false);
+      const n = Number(res.rows[0]?.[0]);
+      if (Number.isFinite(n)) setTotalCount(n);
+    } catch (e) {
+      fail("统计总数失败 · " + String(e));
+    } finally {
+      setCounting(false);
+    }
   }
   function updateRule(id: string, patch: Partial<FilterRule>) {
     setFilterRules((old) => old.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -226,7 +288,23 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       const next: Result[] = [];
       if (writing && atomic(items)) {
         const pages = await request<Page[]>("database_batch", { profile: wire(p), path: p.path, items });
+        const nowStr = new Date().toLocaleTimeString();
         setResults(pages.map((page, i) => ({ page, offset: 0, sql: items[i], write: true })));
+        if (editor) {
+          setExecLogs((old) => [
+            ...pages.map((pg, i) => ({
+              id: crypto.randomUUID(),
+              time: nowStr,
+              sql: items[i],
+              ok: true,
+              elapsedMs: pg.elapsedMs,
+              affected: pg.affected ?? undefined,
+              rows: pg.rows.length,
+            })),
+            ...old,
+          ].slice(0, 100));
+          setShowMessages(false);
+        }
         choose(0);
         return;
       }
@@ -236,6 +314,20 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
         if (kind === "table" && !page.columns.length && metadata)
           page.columns = metadata.fields.rows.map((r) => r[p.engine === "SQLite" ? 1 : 0]!);
         next.push({ page, sql: statement, offset, write: mutate });
+        if (editor) {
+          setExecLogs((old) => [
+            {
+              id: crypto.randomUUID(),
+              time: new Date().toLocaleTimeString(),
+              sql: statement,
+              ok: true,
+              elapsedMs: page.elapsedMs,
+              affected: page.affected ?? undefined,
+              rows: page.rows.length,
+            },
+            ...old,
+          ].slice(0, 100));
+        }
         completed++;
         if (items.length > 1) {
           choose(0);
@@ -250,16 +342,33 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       } else {
         setResults(next);
         choose(0);
+        if (editor) setShowMessages(false);
+      }
+      if (!editor && next[0] && !next[0].page.hasMore) {
+        setTotalCount(offset + next[0].page.rows.length);
       }
       if (writing) {
         window.dispatchEvent(new CustomEvent("kavro-db-ddl", { detail: scope(p) }));
         await refresh();
       }
     } catch (e) {
-      fail(
+      const msg =
         (items.length > 1 ? "已执行 " + completed + " / " + items.length + " 条，已提交的更改仍生效。" : "") +
-          String(e),
-      );
+        String(e);
+      fail(msg);
+      if (editor) {
+        setExecLogs((old) => [
+          {
+            id: crypto.randomUUID(),
+            time: new Date().toLocaleTimeString(),
+            sql: items[completed] ?? items[0] ?? "",
+            ok: false,
+            error: msg,
+          },
+          ...old,
+        ].slice(0, 100));
+        setShowMessages(true);
+      }
     } finally {
       wait(false);
     }
@@ -468,7 +577,57 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           )}
         </>
       )}
-      {page && (
+      {editor && (results.length > 0 || execLogs.length > 0) && (
+        <div className="db-result-tabs" role="tablist" aria-label="查询输出">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={showMessages}
+            className={"db-result-tab" + (showMessages ? " active" : "")}
+            onClick={() => setShowMessages(true)}
+          >
+            消息 ({execLogs.length})
+          </button>
+          {results.map((r, i) => (
+            <button
+              type="button"
+              key={i}
+              role="tab"
+              aria-selected={!showMessages && index === i}
+              className={"db-result-tab" + (!showMessages && index === i ? " active" : "")}
+              onClick={() => {
+                setShowMessages(false);
+                choose(i);
+              }}
+            >
+              结果 {i + 1}
+              {r.write ? ` (${r.page.affected ?? 0})` : ` (${r.page.rows.length})`}
+            </button>
+          ))}
+        </div>
+      )}
+      {editor && showMessages && (
+        <div className="db-exec-log">
+          {execLogs.length ? (
+            execLogs.map((entry) => (
+              <div key={entry.id} className="db-exec-log-item" data-ok={entry.ok}>
+                <div className="db-exec-log-head">
+                  <span>{entry.time}</span>
+                  <strong>{entry.ok ? "OK" : "ERROR"}</strong>
+                  {entry.elapsedMs != null && <span>{entry.elapsedMs} ms</span>}
+                  {entry.affected != null && <span>影响 {entry.affected} 行</span>}
+                  {entry.ok && entry.affected == null && entry.rows != null && <span>返回 {entry.rows} 行</span>}
+                </div>
+                <code>{entry.sql}</code>
+                {entry.error && <div className="db-exec-log-err">{entry.error}</div>}
+              </div>
+            ))
+          ) : (
+            <p className="db-inspector-empty">暂无执行记录</p>
+          )}
+        </div>
+      )}
+      {page && !(editor && showMessages) && (
         <>
           <DbGrid
             tools={
@@ -688,10 +847,20 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                         : shown.rows.length
                           ? "第 " + (result.offset + 1) + "–" + (result.offset + shown.rows.length) + " 行"
                           : "0 行") +
+                      (totalCount != null && !editor && !result.write ? " / 共 " + totalCount + " 条" : "") +
                       " · " +
                       page.elapsedMs +
-                      " ms" +
-                      (page.hasMore ? " · 还有更多" : "")}
+                      " ms"}
+                  {!busy && !editor && !preview && !result.write && page.hasMore && totalCount == null && (
+                    <button
+                      type="button"
+                      className="db-count-btn"
+                      disabled={counting}
+                      onClick={() => void fetchTotalCount()}
+                    >
+                      {counting ? "统计中…" : "统计总数"}
+                    </button>
+                  )}
                 </span>
                 {!preview && !result.write && (
                   <div className="db-page-controls">
@@ -736,7 +905,11 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                           }
                         }}
                       />
-                      <span>页</span>
+                      <span>
+                        {totalCount != null
+                          ? "/ " + Math.max(1, Math.ceil(totalCount / Math.max(1, page.pageSize))) + " 页"
+                          : "页"}
+                      </span>
                     </label>
                     <IconButton
                       label="下一页"
@@ -745,30 +918,51 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                     >
                       <ChevronRight size={15} />
                     </IconButton>
+                    {!editor && totalCount != null && (
+                      <IconButton
+                        label="末页"
+                        disabled={
+                          busy ||
+                          changed ||
+                          currentPage >= Math.max(1, Math.ceil(totalCount / Math.max(1, page.pageSize)))
+                        }
+                        onClick={() => {
+                          const totalPages = Math.max(1, Math.ceil(totalCount / Math.max(1, page.pageSize)));
+                          void load([result.sql], (totalPages - 1) * page.pageSize);
+                        }}
+                      >
+                        <ChevronsRight size={15} />
+                      </IconButton>
+                    )}
                   </div>
                 )}
               </>
             }
+            onQuickFilter={kind === "table" && !preview ? applyQuickFilter : undefined}
             sort={
               editor || preview
                 ? undefined
                 : {
                     disabled: busy || changed,
-                    direction: (c) =>
-                        result.sql === baseTableSql + " ORDER BY " + quoteIdent(p, c) + " ASC"
-                        ? "ascending"
-                        : result.sql === baseTableSql + " ORDER BY " + quoteIdent(p, c) + " DESC"
-                          ? "descending"
-                          : "none",
-                    toggle: (c) => {
-                      const order = baseTableSql + " ORDER BY " + quoteIdent(p, c);
-                      void load([
-                        result.sql === order + " ASC"
-                          ? order + " DESC"
-                          : result.sql === order + " DESC"
-                            ? baseTableSql
-                            : order + " ASC",
-                      ]);
+                    direction: (c) => {
+                      const hit = sorts.find((s) => s.col === c);
+                      return hit ? (hit.dir === "ASC" ? "ascending" : "descending") : "none";
+                    },
+                    toggle: (c, multi) => {
+                      const existing = sorts.find((s) => s.col === c);
+                      let next: SortSpec[];
+                      if (multi) {
+                        if (!existing) next = [...sorts, { col: c, dir: "ASC" }];
+                        else if (existing.dir === "ASC")
+                          next = sorts.map((s) => (s.col === c ? { ...s, dir: "DESC" } : s));
+                        else next = sorts.filter((s) => s.col !== c);
+                      } else {
+                        if (!existing) next = [{ col: c, dir: "ASC" }];
+                        else if (existing.dir === "ASC") next = [{ col: c, dir: "DESC" }];
+                        else next = [];
+                      }
+                      setSorts(next);
+                      void load([tableSqlWithSort(where, next)], 0);
                     },
                   }
             }

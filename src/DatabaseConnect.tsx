@@ -24,7 +24,7 @@ export const initial = {
   proxyUser: "",
   proxyPassword: "",
 };
-export type Profile = typeof initial;
+export type Profile = typeof initial & { colorTag?: string };
 export type Credentials = Profile & {
   password: string;
   session?: string;
@@ -305,6 +305,29 @@ export function DatabaseConnect({
                   value={form.name}
                   onChange={(e) => change({ name: e.target.value })}
                 />
+              </label>
+              <label>
+                环境颜色
+                <div className="db-color-tags" role="radiogroup" aria-label="环境颜色">
+                  {[
+                    { value: "", label: "默认" },
+                    { value: "prod", label: "生产" },
+                    { value: "staging", label: "预发" },
+                    { value: "test", label: "测试" },
+                    { value: "dev", label: "开发" },
+                  ].map((tag) => (
+                    <button
+                      key={tag.value || "none"}
+                      type="button"
+                      className={"db-color-chip" + ((form.colorTag || "") === tag.value ? " active" : "")}
+                      data-tag={tag.value || "none"}
+                      onClick={() => change({ colorTag: tag.value })}
+                    >
+                      <span className="db-color-dot" data-tag={tag.value || "none"} />
+                      {tag.label}
+                    </button>
+                  ))}
+                </div>
               </label>
               {local ? (
                 <div className="db-file">
