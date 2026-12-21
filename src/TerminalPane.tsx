@@ -524,7 +524,7 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
           return false;
         }
       }
-      if (event.type === "keydown" && (event.key === "ArrowRight" || event.key === "Tab") && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && currentPreferences.current.suggest && predictionVisible && suggestion) {
+      if (event.type === "keydown" && (event.key === "ArrowRight" || event.key === "Tab") && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && currentPreferences.current.suggest && suggestion) {
         event.preventDefault();
         terminal.input(suggestion, true);
         return false;
