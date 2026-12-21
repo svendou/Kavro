@@ -671,7 +671,7 @@ dialog.modal[open]:has(.db-picker) {
   list-style: none;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 .db-instance > summary::-webkit-details-marker {
   display: none;
@@ -1370,12 +1370,20 @@ dialog.modal[open]:has(.db-picker) {
   color: var(--text);
   background: var(--surface-selected);
 }
+.db-tree span.db-color-dot,
 .db-color-dot {
   width: 8px;
+  min-width: 8px;
+  max-width: 8px;
   height: 8px;
-  border-radius: 50%;
-  flex: none;
+  border-radius: 999px;
+  flex: 0 0 8px;
   background: var(--muted);
+}
+.db-brand {
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
 }
 .db-color-dot[data-tag="prod"] { background: #ef4444; }
 .db-color-dot[data-tag="staging"] { background: #3b82f6; }

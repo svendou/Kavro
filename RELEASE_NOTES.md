@@ -1,4 +1,4 @@
-# Kavro v0.7.28
+# Kavro v0.7.29
 
-- 修复 Redis 大体积（>64KB）Gzip / Zlib 压缩缓存解压流死锁问题，现可秒级自动解压并高亮展示完整 JSON。
-- 将 Redis 字符串值读取上限提升至 2 MB，并补充大体积 Gzip 自动解压回归测试。
+- 重绘全部数据库引擎图标为统一圆角微色底徽章风格（MySQL/Redis/PostgreSQL/MariaDB/SQLite/MongoDB/SQL Server/Oracle/ClickHouse/Elasticsearch/OpenSearch/CockroachDB/TiDB），移除小尺寸下模糊失真的 MySQL 轮廓线并对齐连接名称间距。
+- 修复左侧连接树中环境颜色圆点（`.db-color-dot`）受通用 `flex: 1` 规则影响被拉成长椭圆的显示异常，恢复为 8×8 正圆指示点。
