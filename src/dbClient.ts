@@ -32,7 +32,10 @@ export function ident(p: Target, name: string) {
     ? quoteIdent(p, p.schema) + "." + table
     : table;
 }
-export function query(
+const TRANSIENT_NET_ERR =
+  /connection (?:closed|reset|lost|refused|aborted)|broken pipe|unexpected eof|eof|timed out|gone away|server has gone/i;
+
+export async function query(
   p: Target,
   sql: string,
   offset = 0,
@@ -40,22 +43,32 @@ export function query(
   write = false,
   object?: string,
   catalog = false,
-) {
-  if (p.engine === "SQLite")
-    return request<Page>("database_query", {
-      request: { path: p.path, readOnly: !write },
-      sql,
-      offset,
-      limit: size,
-    });
-  return request<Page>(write ? "remote_execute" : "remote_read", {
-    profile: wire(p),
-    sql,
-    offset,
-    pageSize: size,
-    object,
-    catalog,
-  });
+): Promise<Page> {
+  const exec = () =>
+    p.engine === "SQLite"
+      ? request<Page>("database_query", {
+          request: { path: p.path, readOnly: !write },
+          sql,
+          offset,
+          limit: size,
+        })
+      : request<Page>(write ? "remote_execute" : "remote_read", {
+          profile: wire(p),
+          sql,
+          offset,
+          pageSize: size,
+          object,
+          catalog,
+        });
+  try {
+    return await exec();
+  } catch (e) {
+    if (!write && p.engine !== "SQLite" && TRANSIENT_NET_ERR.test(String(e))) {
+      await new Promise((r) => setTimeout(r, 250));
+      return await exec();
+    }
+    throw e;
+  }
 }
 export async function discover(p: Target): Promise<Catalog> {
   if (p.engine === "SQLite")

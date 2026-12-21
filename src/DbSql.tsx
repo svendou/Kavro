@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
-import { Compartment } from "@codemirror/state";
+import type { CompletionContext } from "@codemirror/autocomplete";
+import { Compartment, EditorState } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { editorTheme, loadSqlLanguage } from "./codeEditor";
 import { ActionMenu, IconButton, Modal } from "./ui";
@@ -46,6 +47,21 @@ const SQL_SNIPPETS: { label: string; sql: string }[] = [
     sql: "CREATE TABLE new_table (\n  id BIGINT PRIMARY KEY AUTO_INCREMENT,\n  name VARCHAR(128) NOT NULL DEFAULT '',\n  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP\n);",
   },
 ];
+
+function extractAliases(doc: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  const rx = /\b(?:from|join)\s+[`"\[]?([a-zA-Z0-9_]+)[`"\]]?(?:\s+(?:as\s+)?([a-zA-Z0-9_]+))?/gi;
+  const skip = new Set(["where", "on", "set", "left", "right", "inner", "outer", "cross", "join", "group", "order", "limit", "union", "having", "values"]);
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(doc))) {
+    const tbl = m[1];
+    const alias = m[2];
+    if (alias && !skip.has(alias.toLowerCase())) {
+      map[alias.toLowerCase()] = tbl;
+    }
+  }
+  return map;
+}
 
 function toggleLineComment(view: EditorView): boolean {
   const { state } = view;
@@ -100,6 +116,7 @@ export function DbSql({
     [saveName, setSaveName] = useState(""),
     [savedHint, setSavedHint] = useState(false),
     [hasSelection, setHasSelection] = useState(false),
+    [manualTx, setManualTx] = useState(false),
     [snippetMenu, setSnippetMenu] = useState<{ x: number; y: number }>(),
     [colSchema, setColSchema] = useState<Record<string, string[]> | undefined>(() => schemaCache.get(scope(p)));
   const [savedList, setSavedList] = useState<SavedQuery[]>();
@@ -280,6 +297,31 @@ export function DbSql({
             }
           }),
           basicSetup,
+          EditorState.languageData.of(() => [
+            {
+              autocomplete: (ctx: CompletionContext) => {
+                const match = ctx.matchBefore(/[a-zA-Z0-9_]+\.[a-zA-Z0-9_]*/);
+                if (!match) return null;
+                const dot = match.text.indexOf(".");
+                const prefix = match.text.slice(0, dot).toLowerCase();
+                const schema = schemaRef.current;
+                if (!schema) return null;
+                const aliases = extractAliases(ctx.state.doc.toString());
+                const targetTable =
+                  aliases[prefix] ??
+                  Object.keys(schema).find((t) => t.toLowerCase() === prefix);
+                if (!targetTable) return null;
+                const cols =
+                  schema[targetTable] ??
+                  schema[Object.keys(schema).find((t) => t.toLowerCase() === targetTable.toLowerCase()) ?? ""];
+                if (!cols?.length) return null;
+                return {
+                  from: match.from + dot + 1,
+                  options: cols.map((c) => ({ label: c, type: "property", detail: targetTable })),
+                };
+              },
+            },
+          ]),
           lang.current.of(language),
           EditorView.contentAttributes.of({ "aria-label": "SQL 编辑器" }),
           editorTheme(),
@@ -360,6 +402,26 @@ export function DbSql({
           <FileSearch size={14} />
           EXPLAIN
         </button>
+        <button
+          className={"pill" + (manualTx ? " primary" : "")}
+          title="切换手动事务控制 (BEGIN / COMMIT / ROLLBACK)"
+          onClick={() => setManualTx((v) => !v)}
+        >
+          {manualTx ? "事务: 手动" : "事务: 自动"}
+        </button>
+        {manualTx && (
+          <>
+            <button className="pill" disabled={busy} onClick={() => runSql("BEGIN")}>
+              BEGIN
+            </button>
+            <button className="pill primary" disabled={busy} onClick={() => runSql("COMMIT")}>
+              COMMIT
+            </button>
+            <button className="pill danger" disabled={busy} onClick={() => runSql("ROLLBACK")}>
+              ROLLBACK
+            </button>
+          </>
+        )}
         <button className="pill" title="Ctrl+S" disabled={busy} onClick={triggerSave}>
           <Save size={14} />
           {savedHint ? "已保存" : "保存"}

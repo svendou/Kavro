@@ -137,6 +137,10 @@ try {
   await page.getByLabel("服务端 WHERE").press("Enter");
   await page.waitForFunction(() => window.calls.at(-1)?.sql.includes("WHERE id = 1"));
   await page.locator(".db-filter-toggle").click();
+  assert.equal(await page.getByLabel("当前页码").inputValue(), "1");
+  await btn("值查看器").click();
+  await page.locator(".db-value-inspector").waitFor();
+  await btn("关闭值查看器").click();
   const header = page.locator(".db-width button").last();
   for (const state of ["ascending", "descending", "none"]) {
     await header.click();

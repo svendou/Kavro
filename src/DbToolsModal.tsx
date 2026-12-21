@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Minus, Plus, RefreshCw, Search, Trash2, Upload } from "lucide-react";
-import { IconButton, Modal } from "./ui";
-import { ident, query, quoteIdent, structure, type Target } from "./dbClient";
+import { Copy, Minus, Plus, RefreshCw, Search, Trash2, Upload } from "lucide-react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { IconButton, Modal, SelectField } from "./ui";
+import { discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, type Target } from "./dbClient";
 import { driver } from "./dbProfiles";
 import { statements } from "./sqlBatch";
 
@@ -658,6 +659,300 @@ export function ProcesslistModal({ p, dismiss }: { p: Target; dismiss: () => voi
       </div>
       <footer className="dialog-actions">
         <button type="button" className="pill" onClick={dismiss}>
+          关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function SchemaDiffModal({
+  source,
+  targets,
+  dismiss,
+  openSql,
+}: {
+  source: Target;
+  targets: Target[];
+  dismiss: () => void;
+  openSql: (target: Target, sql: string) => void;
+}) {
+  const candidates = targets.filter((t) => t.engine !== "SQLite" || t.path);
+  const [srcKey, setSrcKey] = useState(scope(source));
+  const [dstKey, setDstKey] = useState(
+    () => scope(candidates.find((t) => scope(t) !== scope(source)) ?? source),
+  );
+  const [busy, setBusy] = useState(false);
+  const [summary, setSummary] = useState<string[]>([]);
+  const [diffSql, setDiffSql] = useState("");
+  const [error, setError] = useState("");
+
+  async function loadCols(t: Target) {
+    const cat = await discover(t);
+    const tables = cat.objects.filter((o) => o.kind === "table").map((o) => o.name);
+    const map: Record<string, Record<string, { type: string; nullable: boolean }>> = {};
+    for (const tbl of tables) {
+      try {
+        const meta = await structure(t, tbl, false, false);
+        const sqlite = t.engine === "SQLite";
+        const pg = driver(t.engine) === "PostgreSQL";
+        const cols: Record<string, { type: string; nullable: boolean }> = {};
+        for (const r of meta.fields.rows) {
+          const name = String(r[sqlite ? 1 : 0] ?? "");
+          const type = String(r[sqlite ? 2 : 1] ?? "");
+          const nullable = sqlite ? r[3] !== "1" : pg ? r[2] !== "t" : r[3] === "YES";
+          if (name) cols[name] = { type, nullable };
+        }
+        map[tbl] = cols;
+      } catch {
+        // skip
+      }
+    }
+    return map;
+  }
+
+  async function runCompare() {
+    const src = candidates.find((t) => scope(t) === srcKey);
+    const dst = candidates.find((t) => scope(t) === dstKey);
+    if (!src || !dst) return;
+    if (scope(src) === scope(dst)) return setError("请选择两个不同的目标数据库进行对比");
+    setBusy(true);
+    setError("");
+    setSummary([]);
+    setDiffSql("");
+    try {
+      const [srcMap, dstMap] = await Promise.all([loadCols(src), loadCols(dst)]);
+      const notes: string[] = [];
+      const sqls: string[] = [];
+      const dstPg = driver(dst.engine) === "PostgreSQL";
+      for (const [tbl, srcCols] of Object.entries(srcMap)) {
+        if (!dstMap[tbl]) {
+          notes.push(`+ 新增表：${tbl}`);
+          try {
+            const st = await structure(src, tbl, false, true);
+            sqls.push(st.ddl.endsWith(";") ? st.ddl : st.ddl + ";");
+          } catch {
+            sqls.push(`-- 需要创建表 ${ident(dst, tbl)}`);
+          }
+          continue;
+        }
+        const dstCols = dstMap[tbl];
+        for (const [col, spec] of Object.entries(srcCols)) {
+          if (!dstCols[col]) {
+            notes.push(`+ ${tbl}.${col} (${spec.type})`);
+            sqls.push(
+              `ALTER TABLE ${ident(dst, tbl)} ADD COLUMN ${quoteIdent(dst, col)} ${spec.type}${spec.nullable ? " NULL" : " NOT NULL"};`,
+            );
+          } else if (
+            dstCols[col].type.toLowerCase() !== spec.type.toLowerCase() ||
+            dstCols[col].nullable !== spec.nullable
+          ) {
+            notes.push(`~ ${tbl}.${col}: ${dstCols[col].type} -> ${spec.type}`);
+            sqls.push(
+              dstPg
+                ? `ALTER TABLE ${ident(dst, tbl)} ALTER COLUMN ${quoteIdent(dst, col)} TYPE ${spec.type};`
+                : `ALTER TABLE ${ident(dst, tbl)} MODIFY COLUMN ${quoteIdent(dst, col)} ${spec.type}${spec.nullable ? " NULL" : " NOT NULL"};`,
+            );
+          }
+        }
+        for (const col of Object.keys(dstCols)) {
+          if (!srcCols[col]) {
+            notes.push(`- 目标库多余字段：${tbl}.${col}`);
+            sqls.push(`-- ALTER TABLE ${ident(dst, tbl)} DROP COLUMN ${quoteIdent(dst, col)};`);
+          }
+        }
+      }
+      for (const tbl of Object.keys(dstMap)) {
+        if (!srcMap[tbl]) {
+          notes.push(`- 目标库多余表：${tbl}`);
+          sqls.push(`-- DROP TABLE ${ident(dst, tbl)};`);
+        }
+      }
+      setSummary(notes.length ? notes : ["两个数据库表结构完全一致"]);
+      setDiffSql(sqls.join("\n"));
+    } catch (e) {
+      setError("对比失败：" + String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="结构对比 (Schema Diff)" dismiss={() => !busy && dismiss()}>
+      <div className="dialog-content db-proc-modal">
+        <div className="db-diff-pickers">
+          <SelectField
+            label="源数据库 (基准)"
+            value={srcKey}
+            change={setSrcKey}
+            options={candidates.map((t) => ({ value: scope(t), label: shortTargetLabel(t) }))}
+          />
+          <SelectField
+            label="目标数据库 (待同步)"
+            value={dstKey}
+            change={setDstKey}
+            options={candidates.map((t) => ({ value: scope(t), label: shortTargetLabel(t) }))}
+          />
+          <button type="button" className="pill primary" disabled={busy} onClick={() => void runCompare()}>
+            {busy ? "对比中…" : "开始对比"}
+          </button>
+        </div>
+        {error && <div className="warning-box">{error}</div>}
+        {summary.length > 0 && (
+          <div className="db-diff-summary">
+            {summary.map((line, i) => (
+              <div key={i}>{line}</div>
+            ))}
+          </div>
+        )}
+        {diffSql && <pre className="command-output db-ddl-preview">{diffSql}</pre>}
+      </div>
+      <footer className="dialog-actions">
+        {diffSql && (
+          <>
+            <button
+              type="button"
+              className="pill"
+              onClick={() => void writeText(diffSql).catch(() => {})}
+            >
+              <Copy size={13} /> 复制差异 SQL
+            </button>
+            <button
+              type="button"
+              className="pill primary"
+              onClick={() => {
+                const dst = candidates.find((t) => scope(t) === dstKey);
+                if (dst) openSql(dst, diffSql);
+                dismiss();
+              }}
+            >
+              在查询中打开
+            </button>
+          </>
+        )}
+        <button type="button" className="pill" disabled={busy} onClick={dismiss}>
+          关闭
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function ObjectInfoModal({
+  p,
+  table,
+  dismiss,
+}: {
+  p: Target;
+  table?: string;
+  dismiss: () => void;
+}) {
+  const [info, setInfo] = useState<[string, string][]>([]);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const eng = driver(p.engine);
+
+  useEffect(() => {
+    let alive = true;
+    async function loadInfo() {
+      setBusy(true);
+      setError("");
+      try {
+        const items: [string, string][] = [
+          ["引擎类型", p.engine],
+          ["数据库", p.database || p.path || "-"],
+        ];
+        if (table) items.push(["表名", table]);
+        if (p.engine !== "SQLite" && eng !== "PostgreSQL" && p.database) {
+          const dbEsc = p.database.replaceAll("'", "''");
+          if (table) {
+            const tblEsc = table.replaceAll("'", "''");
+            const res = await query(
+              p,
+              `SELECT ENGINE, TABLE_ROWS, ROUND(DATA_LENGTH/1024, 1), ROUND(INDEX_LENGTH/1024, 1), AUTO_INCREMENT, TABLE_COLLATION, CREATE_TIME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${dbEsc}' AND TABLE_NAME = '${tblEsc}'`,
+              0,
+              1,
+              false,
+            );
+            const r = res.rows[0];
+            if (r) {
+              items.push(
+                ["存储引擎", r[0] ?? "-"],
+                ["估算行数", r[1] ?? "-"],
+                ["数据大小", (r[2] ?? "0") + " KB"],
+                ["索引大小", (r[3] ?? "0") + " KB"],
+                ["自增当前值", r[4] ?? "-"],
+                ["排序规则", r[5] ?? "-"],
+                ["创建时间", r[6] ?? "-"],
+                ["表注释", r[7] || "-"],
+              );
+            }
+          } else {
+            const res = await query(
+              p,
+              `SELECT COUNT(*), IFNULL(ROUND(SUM(DATA_LENGTH)/1024/1024, 2), 0), IFNULL(ROUND(SUM(INDEX_LENGTH)/1024/1024, 2), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${dbEsc}'`,
+              0,
+              1,
+              false,
+            );
+            const r = res.rows[0];
+            if (r) {
+              items.push(
+                ["表数量", r[0] ?? "0"],
+                ["总数据大小", (r[1] ?? "0") + " MB"],
+                ["总索引大小", (r[2] ?? "0") + " MB"],
+              );
+            }
+          }
+        } else if (eng === "PostgreSQL" && table) {
+          const tblEsc = ident(p, table).replaceAll("'", "''");
+          const res = await query(
+            p,
+            `SELECT pg_size_pretty(pg_total_relation_size('${tblEsc}')), pg_size_pretty(pg_relation_size('${tblEsc}')), pg_size_pretty(pg_indexes_size('${tblEsc}'))`,
+            0,
+            1,
+            false,
+          );
+          const r = res.rows[0];
+          if (r) {
+            items.push(
+              ["总占用空间", r[0] ?? "-"],
+              ["表数据大小", r[1] ?? "-"],
+              ["索引大小", r[2] ?? "-"],
+            );
+          }
+        }
+        if (alive) setInfo(items);
+      } catch (e) {
+        if (alive) setError(String(e));
+      } finally {
+        if (alive) setBusy(false);
+      }
+    }
+    void loadInfo();
+    return () => {
+      alive = false;
+    };
+  }, [p.id, p.database, table]);
+
+  return (
+    <Modal title={`对象信息 · ${table || p.database || p.name}`} dismiss={dismiss}>
+      <div className="dialog-content">
+        {busy && <p className="muted">正在读取元数据…</p>}
+        {error && <div className="warning-box">{error}</div>}
+        {!busy && info.length > 0 && (
+          <dl className="db-info-grid">
+            {info.map(([k, v]) => (
+              <div key={k} className="db-info-row">
+                <dt>{k}</dt>
+                <dd>{v}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
+      <footer className="dialog-actions">
+        <button type="button" className="pill primary" onClick={dismiss}>
           关闭
         </button>
       </footer>

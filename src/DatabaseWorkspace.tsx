@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Copy,
   Trash2,
@@ -45,13 +45,27 @@ import {
   renameSavedQuery,
   type SavedQuery,
 } from "./savedQueries";
-import {
-  CreateTableModal,
-  FindInDbModal,
-  ImportDataModal,
-  ProcesslistModal,
-  RunSqlFileModal,
-} from "./DbToolsModal";
+const CreateTableModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.CreateTableModal })),
+);
+const RunSqlFileModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.RunSqlFileModal })),
+);
+const ImportDataModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.ImportDataModal })),
+);
+const FindInDbModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.FindInDbModal })),
+);
+const ProcesslistModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.ProcesslistModal })),
+);
+const SchemaDiffModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.SchemaDiffModal })),
+);
+const ObjectInfoModal = lazy(() =>
+  import("./DbToolsModal").then((m) => ({ default: m.ObjectInfoModal })),
+);
 const databaseCategories: Record<string, string[]> = {
   常用: ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
   兼容数据库: [
@@ -147,8 +161,11 @@ export function DatabaseWorkspace({
     | { kind: "importData"; p: Target; table: string }
     | { kind: "findInDb"; p: Target; tables: string[] }
     | { kind: "processlist"; p: Target }
+    | { kind: "schemaDiff"; p: Target }
+    | { kind: "objectInfo"; p: Target; table?: string }
     | { kind: "renameTable"; p: Target; table: string; draft: string }
   >();
+  const [routines, setRoutines] = useState<Record<string, { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[]>>({});
   const [, setQueryTick] = useState(0);
   useEffect(() => {
     const bump = () => setQueryTick((n) => n + 1);
@@ -503,7 +520,11 @@ export function DatabaseWorkspace({
         },
       );
       if (p.engine !== "SQLite") {
-        actions.push({ label: "会话监控", action: () => setToolModal({ kind: "processlist", p }) });
+        actions.push(
+          { label: "结构对比 (Schema Diff)", action: () => setToolModal({ kind: "schemaDiff", p }) },
+          { label: "对象信息", action: () => setToolModal({ kind: "objectInfo", p }) },
+          { label: "会话监控", action: () => setToolModal({ kind: "processlist", p }) },
+        );
       }
     }
     return (
@@ -587,7 +608,11 @@ export function DatabaseWorkspace({
                               }),
                           },
                           ...(db.engine !== "SQLite"
-                            ? [{ label: "会话监控", action: () => setToolModal({ kind: "processlist", p: db }) }]
+                            ? [
+                                { label: "结构对比 (Schema Diff)", action: () => setToolModal({ kind: "schemaDiff", p: db }) },
+                                { label: "对象信息", action: () => setToolModal({ kind: "objectInfo", p: db }) },
+                                { label: "会话监控", action: () => setToolModal({ kind: "processlist", p: db }) },
+                              ]
                             : []),
                           ...dumpMenu(db),
                         ]
@@ -643,6 +668,10 @@ export function DatabaseWorkspace({
                           ...(!previewOnly(p.engine) && kind === "table"
                             ? [
                                 { label: "设计表", action: () => open(p, "design", name) },
+                                {
+                                  label: "对象信息",
+                                  action: () => setToolModal({ kind: "objectInfo", p, table: name }),
+                                },
                                 {
                                   label: "导入数据 (CSV/JSON)",
                                   action: () => setToolModal({ kind: "importData", p, table: name }),
@@ -759,6 +788,97 @@ export function DatabaseWorkspace({
             </details>
           );
         })()}
+        {!previewOnly(p.engine) &&
+          p.engine !== "SQLite" &&
+          !catalog.databases?.length &&
+          !catalog.schemas?.length && (() => {
+            const sk = scope(p);
+            const list = routines[sk];
+            async function loadRoutines() {
+              if (list) return;
+              const eng = driver(p.engine);
+              const collected: { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[] = [];
+              try {
+                if (eng === "PostgreSQL") {
+                  const sc = (p.schema || "public").replaceAll("'", "''");
+                  const rRes = await query(
+                    p,
+                    `SELECT routine_name, routine_definition FROM information_schema.routines WHERE specific_schema = '${sc}' ORDER BY routine_name`,
+                    0,
+                    200,
+                    false,
+                  );
+                  rRes.rows.forEach((r) => {
+                    if (r[0]) collected.push({ name: r[0], kind: "ROUTINE", body: r[1] || `-- ${r[0]}` });
+                  });
+                  const tRes = await query(
+                    p,
+                    `SELECT trigger_name, action_statement FROM information_schema.triggers WHERE trigger_schema = '${sc}' ORDER BY trigger_name`,
+                    0,
+                    200,
+                    false,
+                  );
+                  tRes.rows.forEach((r) => {
+                    if (r[0]) collected.push({ name: r[0], kind: "TRIGGER", body: r[1] || `-- ${r[0]}` });
+                  });
+                } else if (p.database) {
+                  const dbEsc = p.database.replaceAll("'", "''");
+                  const rRes = await query(
+                    p,
+                    `SELECT ROUTINE_NAME, ROUTINE_DEFINITION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '${dbEsc}' ORDER BY ROUTINE_NAME`,
+                    0,
+                    200,
+                    false,
+                  );
+                  rRes.rows.forEach((r) => {
+                    if (r[0]) collected.push({ name: r[0], kind: "ROUTINE", body: r[1] || `-- ${r[0]}` });
+                  });
+                  const tRes = await query(
+                    p,
+                    `SELECT TRIGGER_NAME, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '${dbEsc}' ORDER BY TRIGGER_NAME`,
+                    0,
+                    200,
+                    false,
+                  );
+                  tRes.rows.forEach((r) => {
+                    if (r[0]) collected.push({ name: r[0], kind: "TRIGGER", body: r[1] || `-- ${r[0]}` });
+                  });
+                }
+              } catch {
+                // ignore permission errors
+              }
+              setRoutines((old) => ({ ...old, [sk]: collected }));
+            }
+            return (
+              <details
+                key="routines"
+                onToggle={(e) => {
+                  if (e.currentTarget.open) void loadRoutines();
+                }}
+              >
+                <summary>函数与触发器{list ? ` (${list.length})` : ""}</summary>
+                {list ? (
+                  list.length ? (
+                    list.map((item) => (
+                      <div key={item.kind + ":" + item.name}>
+                        <button
+                          title={item.name}
+                          onDoubleClick={() => open(p, "query", item.name, item.body)}
+                        >
+                          <Braces size={13} />
+                          <span>{item.name}</span>
+                        </button>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="db-tree-empty">暂无函数或触发器</div>
+                  )
+                ) : (
+                  <div className="db-tree-empty">加载中…</div>
+                )}
+              </details>
+            );
+          })()}
         {driver(p.engine) === "Redis" && (
           <div>
             <button onClick={() => open(p, "view", "Redis 命令")}>
@@ -1166,46 +1286,63 @@ export function DatabaseWorkspace({
             </form>
           </Modal>
         )}
-        {toolModal?.kind === "createTable" && (
-          <CreateTableModal
-            p={toolModal.p}
-            dismiss={() => setToolModal(undefined)}
-            created={async (tableName) => {
-              await fetchCatalog(toolModal.p);
-              open(toolModal.p, "table", tableName);
-            }}
-          />
-        )}
-        {toolModal?.kind === "runSqlFile" && (
-          <RunSqlFileModal
-            p={toolModal.p}
-            dismiss={() => setToolModal(undefined)}
-            done={async () => {
-              await fetchCatalog(toolModal.p);
-            }}
-          />
-        )}
-        {toolModal?.kind === "importData" && (
-          <ImportDataModal
-            p={toolModal.p}
-            table={toolModal.table}
-            dismiss={() => setToolModal(undefined)}
-            done={async () => {
-              await fetchCatalog(toolModal.p);
-            }}
-          />
-        )}
-        {toolModal?.kind === "findInDb" && (
-          <FindInDbModal
-            p={toolModal.p}
-            tables={toolModal.tables}
-            dismiss={() => setToolModal(undefined)}
-            openTable={(tbl, sql) => open(toolModal.p, "query", "查找 · " + tbl, sql)}
-          />
-        )}
-        {toolModal?.kind === "processlist" && (
-          <ProcesslistModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
-        )}
+        <Suspense>
+          {toolModal?.kind === "createTable" && (
+            <CreateTableModal
+              p={toolModal.p}
+              dismiss={() => setToolModal(undefined)}
+              created={async (tableName) => {
+                await fetchCatalog(toolModal.p);
+                open(toolModal.p, "table", tableName);
+              }}
+            />
+          )}
+          {toolModal?.kind === "runSqlFile" && (
+            <RunSqlFileModal
+              p={toolModal.p}
+              dismiss={() => setToolModal(undefined)}
+              done={async () => {
+                await fetchCatalog(toolModal.p);
+              }}
+            />
+          )}
+          {toolModal?.kind === "importData" && (
+            <ImportDataModal
+              p={toolModal.p}
+              table={toolModal.table}
+              dismiss={() => setToolModal(undefined)}
+              done={async () => {
+                await fetchCatalog(toolModal.p);
+              }}
+            />
+          )}
+          {toolModal?.kind === "findInDb" && (
+            <FindInDbModal
+              p={toolModal.p}
+              tables={toolModal.tables}
+              dismiss={() => setToolModal(undefined)}
+              openTable={(tbl, sql) => open(toolModal.p, "query", "查找 · " + tbl, sql)}
+            />
+          )}
+          {toolModal?.kind === "processlist" && (
+            <ProcesslistModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
+          )}
+          {toolModal?.kind === "schemaDiff" && (
+            <SchemaDiffModal
+              source={toolModal.p}
+              targets={targets.filter((t) => !previewOnly(t.engine) && (t.database || t.schema || t.engine === "SQLite"))}
+              dismiss={() => setToolModal(undefined)}
+              openSql={(dst, sql) => open(dst, "query", "结构同步 SQL", sql)}
+            />
+          )}
+          {toolModal?.kind === "objectInfo" && (
+            <ObjectInfoModal
+              p={toolModal.p}
+              table={toolModal.table}
+              dismiss={() => setToolModal(undefined)}
+            />
+          )}
+        </Suspense>
         {toolModal?.kind === "renameTable" && (
           <Modal title={`重命名表 · ${toolModal.table}`} dismiss={() => setToolModal(undefined)}>
             <form

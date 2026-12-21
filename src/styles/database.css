@@ -1470,6 +1470,98 @@ dialog.modal[open]:has(.db-picker) {
   align-items: center;
   justify-content: space-between;
 }
+.db-inline-designer {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  overflow: auto;
+}
+.db-designer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.db-designer-bar .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.db-designer-table-wrap {
+  max-height: none;
+  flex: 1;
+  min-height: 180px;
+}
+.db-design-grid tr[data-deleted="true"] {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.db-design-grid tr[data-new="true"] {
+  background: var(--accent-soft);
+}
+.db-designer-sql {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.db-designer-sql small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.db-diff-pickers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.db-diff-pickers .select-field {
+  flex: 1;
+  min-width: 180px;
+}
+.db-diff-summary {
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--edge);
+  border-radius: var(--control-radius);
+  background: var(--recess);
+  font-family: var(--font-code);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.db-info-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+  margin: 0;
+}
+.db-info-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--control-radius);
+  background: var(--recess);
+  font-size: 12px;
+}
+.db-info-row dt {
+  color: var(--muted);
+}
+.db-info-row dd {
+  margin: 0;
+  color: var(--text);
+  word-break: break-all;
+}
+.db-tree-empty {
+  padding: 4px 24px;
+  font-size: 11px;
+  color: var(--muted);
+}
 .db-grid-wrap .db-row-tools {
   min-height: 36px;
   height: auto;

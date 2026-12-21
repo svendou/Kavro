@@ -27,6 +27,7 @@ import { atomic, statements, sqlAction } from "./sqlBatch";
 import { resultCsv } from "./resultCsv";
 import type { SavedQuery } from "./savedQueries";
 const Sql = lazy(() => import("./DbSql").then((m) => ({ default: m.DbSql })));
+const DesignGrid = lazy(() => import("./DbDesignGrid").then((m) => ({ default: m.DbDesignGrid })));
 type Kind = "query" | "design" | "table" | "view";
 type Result = { page: Page; offset: number; sql: string; write: boolean };
 type ExecLog = {
@@ -106,9 +107,11 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     editor = kind === "query",
     design = kind === "design";
   const [exports, setExports] = useState<{ x: number; y: number }>();
-  const [locked, lock] = useState(false),
+  const [exporting, setExporting] = useState("");
+  const [locked, lock] = useState(() => p.colorTag === "prod"),
     [busy, wait] = useState(false),
-    [pending, confirm] = useState<string[]>();
+    [pending, confirm] = useState<string[]>(),
+    [prodConfirmText, setProdConfirmText] = useState("");
   const [schema, setSchema] = useState<Structure>();
   const [results, setResults] = useState<Result[]>([]),
     [index, choose] = useState(0),
@@ -420,18 +423,18 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       fail(String(e));
     }
   }
-  function exportAs(format: "csv" | "json" | "sql") {
-    if (!shown) return;
+  function exportAs(format: "csv" | "json" | "sql", data: Page | undefined = shown) {
+    if (!data) return;
     try {
       const text =
         format === "csv"
-          ? resultCsv(shown)
+          ? resultCsv(data)
           : format === "json"
-            ? JSON.stringify({ columns: shown.columns, rows: shown.rows }, null, 2)
+            ? JSON.stringify({ columns: data.columns, rows: data.rows }, null, 2)
             : inserts(
                 p,
                 name,
-                shown,
+                data,
                 schema?.fields.rows
                   .filter((r) =>
                     driver(p.engine) === "PostgreSQL"
@@ -443,6 +446,31 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       download(text, name + "." + format);
     } catch (e) {
       fail(String(e));
+    }
+  }
+  async function exportAll(format: "csv" | "json" | "sql") {
+    if (!result || exporting) return;
+    setExporting("正在准备导出…");
+    fail("");
+    try {
+      const allRows: Page["rows"] = [];
+      let cols = result.page.columns;
+      let offset = 0;
+      const chunk = 1000;
+      const maxRows = 100000;
+      while (allRows.length < maxRows) {
+        const batch = await query(p, result.sql, offset, chunk, false);
+        if (!cols.length) cols = batch.columns;
+        allRows.push(...batch.rows);
+        setExporting(`导出中 ${allRows.length} 行…`);
+        if (!batch.hasMore || !batch.rows.length) break;
+        offset += batch.rows.length;
+      }
+      exportAs(format, { ...result.page, columns: cols, rows: allRows });
+    } catch (e) {
+      fail("全量导出失败 · " + String(e));
+    } finally {
+      setExporting("");
     }
   }
   const shown = page;
@@ -458,10 +486,11 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                 value={scope(p)}
                 options={engines.map((v) => ({ value: scope(v), label: shortTargetLabel(v) }))}
                 change={(id) => {
-                  retarget(engines.find((v) => scope(v) === id)!);
+                  const nextTarget = engines.find((v) => scope(v) === id)!;
+                  retarget(nextTarget);
                   setResults([]);
                   choose(0);
-                  lock(false);
+                  lock(nextTarget.colorTag === "prod");
                 }}
               />
               <label className="checkbox">
@@ -564,10 +593,36 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           </div>
           {index === 2 ? (
             <pre className="command-output">{schema.ddl}</pre>
+          ) : index === 0 ? (
+            <Suspense fallback={<p className="db-inspector-empty">正在加载设计器…</p>}>
+              <DesignGrid
+                schema={schema}
+                p={p}
+                name={name}
+                execute={async (ddl) => {
+                  const batch = statements(ddl, driver(p.engine));
+                  let done = 0;
+                  try {
+                    for (const statement of batch) {
+                      await query(p, statement, 0, 100, true);
+                      done++;
+                    }
+                  } catch (e) {
+                    throw Error((done ? "已执行 " + done + " 条，部分变更已生效。" : "") + String(e));
+                  }
+                  try {
+                    setSchema(await structure(p, name));
+                    await refresh();
+                  } catch (e) {
+                    fail("结构已变更，刷新失败 · " + String(e));
+                  }
+                }}
+              />
+            </Suspense>
           ) : (
             <DbGrid
               key={index}
-              page={index ? schema.indexes : schema.fields}
+              page={schema.indexes}
               p={p}
               keys={[]}
               changed={() => {}}
@@ -679,12 +734,13 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                 )}
                 <button
                   className="pill db-export"
+                  disabled={Boolean(exporting)}
                   onClick={(e) => {
                     const r = e.currentTarget.getBoundingClientRect();
                     setExports({ x: r.left, y: r.bottom });
                   }}
                 >
-                  导出 / 复制 ▾
+                  {exporting || "导出 / 复制 ▾"}
                 </button>
                 <ActionMenu
                   label="导出 / 复制"
@@ -703,10 +759,19 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                       label: "复制 CSV",
                       action: () => void writeText(resultCsv(shown)).catch((e) => fail(String(e))),
                     },
-                    { label: "导出 CSV", action: () => exportAs("csv") },
-                    { label: "导出 JSON", action: () => exportAs("json") },
+                    { label: "导出当前页 CSV", separated: true, action: () => exportAs("csv") },
+                    { label: "导出当前页 JSON", action: () => exportAs("json") },
                     ...(kind === "table" && !preview
-                      ? [{ label: "导出 SQL", action: () => exportAs("sql") }]
+                      ? [{ label: "导出当前页 SQL", action: () => exportAs("sql") }]
+                      : []),
+                    ...(!preview && !result.write
+                      ? [
+                          { label: "导出全量 CSV", separated: true, action: () => void exportAll("csv") },
+                          { label: "导出全量 JSON", action: () => void exportAll("json") },
+                          ...(kind === "table"
+                            ? [{ label: "导出全量 SQL", action: () => void exportAll("sql") }]
+                            : []),
+                        ]
                       : []),
                   ]}
                 />
@@ -980,38 +1045,69 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           />
         </>
       )}
-      {pending && (
-        <Modal title="确认执行写入" dismiss={() => confirm(undefined)}>
-          <div className="dialog-content">
-            <strong>{targetLabel(p)}</strong>
-            {pending.length > 1 && (
-              <p>
-                {atomic(pending)
-                  ? "在同一事务中执行，回滚需要表引擎支持。"
-                  : "本批包含非事务语句，将逐条提交，出错前的更改可能保留。"}
-              </p>
-            )}
-            {pending.some((s) => sqlAction(s).danger) && (
-              <div className="warning-box">包含删除对象或没有 WHERE 条件的整表操作。</div>
-            )}
-            <pre className="command-output">{pending.join(";\n")}</pre>
-          </div>
-          <footer className="dialog-actions">
-            <button className="pill" data-modal-focus onClick={() => confirm(undefined)}>
-              取消
-            </button>
-            <button
-              className="pill danger"
-              onClick={() => {
-                confirm(undefined);
-                void load(pending, 0, size, true);
-              }}
-            >
-              确认执行
-            </button>
-          </footer>
-        </Modal>
-      )}
+      {pending && (() => {
+        const isDanger = pending.some((s) => sqlAction(s).danger);
+        const needProdGuard = p.colorTag === "prod" && isDanger;
+        const guardToken = p.database || "CONFIRM";
+        return (
+          <Modal
+            title={needProdGuard ? "生产环境高危写入确认" : "确认执行写入"}
+            dismiss={() => {
+              setProdConfirmText("");
+              confirm(undefined);
+            }}
+          >
+            <div className="dialog-content">
+              <strong>{targetLabel(p)}</strong>
+              {pending.length > 1 && (
+                <p>
+                  {atomic(pending)
+                    ? "在同一事务中执行，回滚需要表引擎支持。"
+                    : "本批包含非事务语句，将逐条提交，出错前的更改可能保留。"}
+                </p>
+              )}
+              {isDanger && (
+                <div className="warning-box">包含删除对象或没有 WHERE 条件的整表操作。</div>
+              )}
+              <pre className="command-output">{pending.join(";\n")}</pre>
+              {needProdGuard && (
+                <label className="field">
+                  <span>生产库保护：请输入 <code>{guardToken}</code> 以解锁执行</span>
+                  <input
+                    autoFocus
+                    value={prodConfirmText}
+                    onChange={(e) => setProdConfirmText(e.target.value)}
+                    placeholder={guardToken}
+                  />
+                </label>
+              )}
+            </div>
+            <footer className="dialog-actions">
+              <button
+                className="pill"
+                data-modal-focus
+                onClick={() => {
+                  setProdConfirmText("");
+                  confirm(undefined);
+                }}
+              >
+                取消
+              </button>
+              <button
+                className="pill danger"
+                disabled={needProdGuard && prodConfirmText.trim() !== guardToken}
+                onClick={() => {
+                  setProdConfirmText("");
+                  confirm(undefined);
+                  void load(pending, 0, size, true);
+                }}
+              >
+                确认执行
+              </button>
+            </footer>
+          </Modal>
+        );
+      })()}
     </>
   );
 }
