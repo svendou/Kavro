@@ -1291,7 +1291,18 @@ function App() {
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
                       onReconnected={() => reconnectAttempts.current.delete(entry.id)}
                       reconnect={entry.host && !entry.container ? (automatic) => reconnect(entry, undefined, pane.id, automatic) : undefined}
-                      jumpHosts={entry.host && !entry.container ? jumpHostCandidates(entry.host.id, hosts) : undefined}
+                      jumpHosts={entry.host && !entry.container ? (() => {
+                        const order = new Map<string, number>();
+                        assetTree.descendants().forEach(({ id: gid }, idx) => order.set(gid, idx));
+                        return jumpHostCandidates(entry.host.id, hosts)
+                          .slice()
+                          .sort((a, b) => (order.get(a.group) ?? 9999) - (order.get(b.group) ?? 9999))
+                          .map((h) => ({
+                            id: h.id,
+                            label: h.name === h.hostname ? h.name : `${h.name} (${h.hostname})`,
+                            group: (h.group && assetTree.label(h.group)) || "未分组",
+                          }));
+                      })() : undefined}
                       reconnectViaJump={entry.host && !entry.container ? (jumpHostId) => {
                         const base = hosts.find((item) => item.id === entry.host?.id) ?? entry.host;
                         if (base) reconnect(entry, { ...base, jumpHost: jumpHostId }, pane.id, false);

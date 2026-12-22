@@ -59,7 +59,7 @@ type Props = {
   retry: number;
   onReconnected: () => void;
   reconnect?: (automatic?: boolean) => void;
-  jumpHosts?: Host[];
+  jumpHosts?: { id: string; label: string; group: string }[];
   reconnectViaJump?: (jumpHostId: string) => void;
   registerBroadcastReceiver: (id: string, receive: (input: BroadcastInput) => void) => () => void;
   forwardTerminalInput: (source: string, input: BroadcastInput) => boolean;
@@ -1218,7 +1218,8 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
                   fitOptions
                   options={jumpHosts.map((h) => ({
                     value: h.id,
-                    label: h.name === h.hostname ? h.name : `${h.name} (${h.hostname})`,
+                    label: h.label,
+                    group: h.group,
                   }))}
                   change={(chosen) => {
                     if (!chosen) return;
