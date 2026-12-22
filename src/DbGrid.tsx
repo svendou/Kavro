@@ -31,6 +31,8 @@ import { ActionMenu, type MenuItem, IconButton, Modal, SelectField } from "./ui"
 import { DbGridColsModal } from "./DbGridColsModal";
 import { DbGridFindBar } from "./DbGridFindBar";
 import { DbGridDialogs } from "./DbGridDialogs";
+import { DbGridFormView } from "./DbGridFormView";
+import { DbGridBatchBar } from "./DbGridBatchBar";
 import { DbErrorBanner } from "./DbModalFeedback";
 import { computeVirtualWindow } from "./dbVirtualWindow";
 import {
@@ -628,48 +630,20 @@ export function DbGrid({
       )}
       {belowTools}
       {selectedRows.size > 1 && (
-        <div className="db-batch-bar">
-          <span>已多选 {selectedRows.size} 行</span>
-          <button type="button" className="pill" onClick={() => copySelectedRows("csv")}>
-            复制 CSV
-          </button>
-          <button type="button" className="pill" onClick={() => copySelectedRows("json")}>
-            复制 JSON
-          </button>
-          {table && (
-            <>
-              <button type="button" className="pill" onClick={() => copySelectedRows("sql")}>
-                复制 INSERT
-              </button>
-              <div className="db-batch-col-picker">
-                <SelectField
-                  label="批量赋值列"
-                  value={batchCol || columns[0] || ""}
-                  change={setBatchCol}
-                  options={columns.map((c) => ({ value: c, label: c }))}
-                />
-              </div>
-              <input
-                className="db-batch-input"
-                placeholder="批量赋值内容"
-                value={batchVal}
-                onChange={(e) => setBatchVal(e.target.value)}
-              />
-              <button type="button" className="pill primary" disabled={saving} onClick={() => batchFillSelected(batchVal)}>
-                批量填充
-              </button>
-              <button type="button" className="pill" disabled={saving} onClick={() => batchFillSelected(null)}>
-                批量 NULL
-              </button>
-              <button type="button" className="pill danger" disabled={saving} onClick={batchDeleteSelected}>
-                批量删除
-              </button>
-            </>
-          )}
-          <button type="button" className="pill" onClick={() => setSelectedRows(new Set())}>
-            取消多选
-          </button>
-        </div>
+        <DbGridBatchBar
+          selectedCount={selectedRows.size}
+          table={table}
+          columns={columns}
+          batchCol={batchCol}
+          setBatchCol={setBatchCol}
+          batchVal={batchVal}
+          setBatchVal={setBatchVal}
+          saving={saving}
+          onCopy={copySelectedRows}
+          onFill={batchFillSelected}
+          onDelete={batchDeleteSelected}
+          onClearSelection={() => setSelectedRows(new Set())}
+        />
       )}
       {findOpen && (
         <DbGridFindBar
@@ -693,175 +667,47 @@ export function DbGrid({
             <ChartView columns={columns} rows={ids.map((i) => columns.map((_, j) => getCellValue(i, j)))} />
           </Suspense>
         ) : formView && activeFormRow !== undefined ? (
-          (() => {
-            const rowObj: Record<string, unknown> = {};
-            for (const j of visibleIndices) {
-              const colName = columns[j];
-              const raw = getCellValue(activeFormRow, j);
-              if (raw === null) {
-                rowObj[colName] = null;
-              } else if (jsonExpandNested) {
-                const trimmed = raw.trim();
-                if (
-                  (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-                  (trimmed.startsWith("[") && trimmed.endsWith("]"))
-                ) {
-                  try {
-                    rowObj[colName] = JSON.parse(trimmed);
-                    continue;
-                  } catch {
-                    // keep as string
-                  }
+          <DbGridFormView
+            activeFormRow={activeFormRow}
+            activeFormPos={activeFormPos}
+            ids={ids}
+            columns={columns}
+            visibleIndices={visibleIndices}
+            isInsertRow={edits[activeFormRow]?.kind === "insert"}
+            canEditRow={Boolean(table && (editable || edits[activeFormRow]?.kind === "insert"))}
+            getCellValue={getCellValue}
+            isCellEditable={isCellEditable}
+            onSelectRow={select}
+            onApplyParsed={(parsed) => {
+              const next = { ...edits };
+              const base = edits[activeFormRow] ?? original(activeFormRow);
+              const values = { ...base.values };
+              let touched = false;
+              for (const j of visibleIndices) {
+                const colName = columns[j];
+                if (!Object.hasOwn(parsed, colName) || !isCellEditable(activeFormRow, j)) continue;
+                const nextVal = parsed[colName];
+                const serialized =
+                  nextVal === null || nextVal === undefined
+                    ? null
+                    : typeof nextVal === "object"
+                      ? JSON.stringify(nextVal)
+                      : String(nextVal);
+                if (serialized !== getCellValue(activeFormRow, j)) {
+                  touched = true;
+                  const raw = rows[activeFormRow]?.[j];
+                  values[colName] = serialized;
+                  if (base.kind === "update" && serialized === raw) delete values[colName];
                 }
-                rowObj[colName] = raw;
-              } else {
-                rowObj[colName] = raw;
               }
-            }
-            const formatted = JSON.stringify(rowObj, null, jsonCompact ? 0 : 2);
-            const displayJson = jsonDraft ?? formatted;
-            const canEditRow = Boolean(table && (editable || edits[activeFormRow]?.kind === "insert"));
-            const applyJsonToRow = () => {
-              setJsonErr("");
-              try {
-                const parsed = JSON.parse(displayJson);
-                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-                  setJsonErr("根节点必须是 JSON 对象（{ ... }）");
-                  return;
-                }
-                const next = { ...edits };
-                const base = edits[activeFormRow] ?? original(activeFormRow);
-                const values = { ...base.values };
-                let touched = false;
-                for (const j of visibleIndices) {
-                  const colName = columns[j];
-                  if (!Object.hasOwn(parsed, colName) || !isCellEditable(activeFormRow, j)) continue;
-                  const nextVal = (parsed as Record<string, unknown>)[colName];
-                  const serialized =
-                    nextVal === null || nextVal === undefined
-                      ? null
-                      : typeof nextVal === "object"
-                        ? JSON.stringify(nextVal)
-                        : String(nextVal);
-                  if (serialized !== getCellValue(activeFormRow, j)) {
-                    touched = true;
-                    const raw = rows[activeFormRow]?.[j];
-                    values[colName] = serialized;
-                    if (base.kind === "update" && serialized === raw) delete values[colName];
-                  }
-                }
-                if (touched) {
-                  if (base.kind === "update" && !Object.keys(values).length) delete next[activeFormRow];
-                  else next[activeFormRow] = { ...base, values };
-                  update(next);
-                }
-                setJsonDraft(null);
-              } catch (e) {
-                setJsonErr("JSON 格式错误：" + String(e));
+              if (touched) {
+                if (base.kind === "update" && !Object.keys(values).length) delete next[activeFormRow];
+                else next[activeFormRow] = { ...base, values };
+                update(next);
               }
-            };
-            return (
-              <div className="db-form-view db-json-row-view">
-                <div className="db-form-nav">
-                  <div className="db-json-row-nav-left">
-                    <span>
-                      第 {activeFormPos + 1} / {ids.length} 行
-                      {edits[activeFormRow]?.kind === "insert" ? "（新增）" : ""}
-                    </span>
-                    <IconButton
-                      label="上一行"
-                      disabled={activeFormPos <= 0}
-                      onClick={() => {
-                        setJsonDraft(null);
-                        setJsonErr("");
-                        select(ids[activeFormPos - 1]);
-                      }}
-                    >
-                      <ChevronLeft size={14} />
-                    </IconButton>
-                    <IconButton
-                      label="下一行"
-                      disabled={activeFormPos >= ids.length - 1}
-                      onClick={() => {
-                        setJsonDraft(null);
-                        setJsonErr("");
-                        select(ids[activeFormPos + 1]);
-                      }}
-                    >
-                      <ChevronRight size={14} />
-                    </IconButton>
-                  </div>
-                  <div className="db-json-row-actions">
-                    <button
-                      type="button"
-                      className={"pill" + (jsonExpandNested ? " primary" : "")}
-                      title="自动解析字符串形式的嵌套 JSON 字段"
-                      onClick={() => {
-                        setJsonDraft(null);
-                        setJsonExpandNested((v) => !v);
-                      }}
-                    >
-                      {jsonExpandNested ? "已展开嵌套 JSON" : "展开嵌套 JSON"}
-                    </button>
-                    <button
-                      type="button"
-                      className="pill"
-                      onClick={() => {
-                        setJsonDraft(null);
-                        setJsonCompact((v) => !v);
-                      }}
-                    >
-                      {jsonCompact ? "格式化" : "压缩"}
-                    </button>
-                    <button
-                      type="button"
-                      className="pill"
-                      onClick={() => {
-                        void writeText(displayJson)
-                          .then(() => {
-                            setJsonCopied(true);
-                            setTimeout(() => setJsonCopied(false), 1200);
-                          })
-                          .catch((e) => fail(String(e)));
-                      }}
-                    >
-                      <Copy size={13} /> {jsonCopied ? "已复制" : "复制 JSON"}
-                    </button>
-                    {canEditRow && jsonDraft !== null && (
-                      <>
-                        <button
-                          type="button"
-                          className="pill"
-                          onClick={() => {
-                            setJsonDraft(null);
-                            setJsonErr("");
-                          }}
-                        >
-                          重置
-                        </button>
-                        <button type="button" className="pill primary" onClick={applyJsonToRow}>
-                          应用到当前行
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <DbErrorBanner message={jsonErr} />
-                <div className="db-json-row-editor">
-                  <Suspense fallback={<pre className="db-json-fallback">{displayJson}</pre>}>
-                    <JsonEditor
-                      value={displayJson}
-                      readOnly={!canEditRow}
-                      onChange={(next) => {
-                        setJsonErr("");
-                        setJsonDraft(next);
-                      }}
-                    />
-                  </Suspense>
-                </div>
-              </div>
-            );
-          })()
+            }}
+            onError={fail}
+          />
         ) : (
           <div
             ref={gridScrollRef}

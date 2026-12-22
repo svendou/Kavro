@@ -41,6 +41,8 @@ import { DbErrorBanner } from "./DbModalFeedback";
 import { clearProfileCaches } from "./useDbMetadataCache";
 import type { DbToolModalState } from "./dbWorkspaceTypes";
 import { DbWorkspaceModals } from "./DbWorkspaceModals";
+import { DbWorkspaceInlineModals } from "./DbWorkspaceInlineModals";
+import { DbEnginePickerModal } from "./DbEnginePickerModal";
 import { updateConfig } from "./settings";
 import { dump, download } from "./dbDump";
 import { targetLabel } from "./dbClient";
@@ -1505,89 +1507,29 @@ export function DatabaseWorkspace({
         />
       )}
       {picker && (
-        <Modal title="新建连接" dismiss={() => setPicker(false)}>
-          <div className="db-picker">
-            <div className="db-picker-toolbar">
-              <button aria-label="宫格" title="宫格" aria-pressed={!listMode} onClick={() => list(false)}>
-                <Grid2x2 size={15} />
-              </button>
-              <button aria-label="列表" title="列表" aria-pressed={listMode} onClick={() => list(true)}>
-                <List size={15} />
-              </button>
-              <Search size={15} />
-              <input
-                type="search"
-                autoFocus
-                aria-label="搜索数据库类型"
-                placeholder="搜索数据库类型"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-            <div className="db-picker-body">
-              <nav className="db-picker-categories" aria-label="数据库分类">
-                {["全部", ...Object.keys(databaseCategories)].map((category) => (
-                  <button
-                    type="button"
-                    key={category}
-                    aria-pressed={databaseCategory === category}
-                    onClick={() => {
-                      setSearch("");
-                      setDatabaseCategory(category);
-                    }}
-                  >
-                    {category}
-                  </button>
-                ))}
-              </nav>
-              <section className="db-picker-content">
-                <div className="db-picker-grid" data-list={listMode}>
-                  {(search.trim() || databaseCategory === "全部"
-                    ? Object.values(databaseCategories).flat()
-                    : databaseCategories[databaseCategory]
-                  )
-                    .filter((engine) => engine.toLowerCase().includes(search.trim().toLowerCase()))
-                    .map((engine) => {
-                      const port = ports[engine];
-
-                      return (
-                        <button
-                          type="button"
-                          className="db-engine-card"
-                          title={port ? "默认端口 " + port : "本地文件"}
-                          key={engine}
-                          onClick={() => {
-                            setPicker(false);
-                            setEditing({
-                              ...initial,
-                              engine,
-                              port,
-                              database:
-                                driver(engine) === "PostgreSQL"
-                                  ? "postgres"
-                                  : driver(engine) === "Redis"
-                                    ? "0"
-                                    : "",
-                            });
-                          }}
-                        >
-                          <DbIcon engine={engine} size={listMode ? 22 : 34} />
-                          <strong>{engine}</strong>
-                        </button>
-                      );
-                    })}
-                  {!(
-                    search.trim() || databaseCategory === "全部"
-                      ? Object.values(databaseCategories).flat()
-                      : databaseCategories[databaseCategory]
-                  ).some((engine) => engine.toLowerCase().includes(search.trim().toLowerCase())) && (
-                    <p className="db-picker-empty">没有匹配的数据库类型</p>
-                  )}
-                </div>
-              </section>
-            </div>
-          </div>
-        </Modal>
+        <DbEnginePickerModal
+          listMode={listMode}
+          setListMode={list}
+          search={search}
+          setSearch={setSearch}
+          databaseCategory={databaseCategory}
+          setDatabaseCategory={setDatabaseCategory}
+          onClose={() => setPicker(false)}
+          onPick={(engine, port) => {
+            setPicker(false);
+            setEditing({
+              ...initial,
+              engine,
+              port,
+              database:
+                driver(engine) === "PostgreSQL"
+                  ? "postgres"
+                  : driver(engine) === "Redis"
+                    ? "0"
+                    : "",
+            });
+          }}
+        />
       )}
       <div className="db-panel">
         {tabs.length > 0 && (
@@ -1724,247 +1666,23 @@ export function DatabaseWorkspace({
           dump={dump}
           report={report}
         />
-        {toolModal?.kind === "redisScan" && (
-          <Modal title="按通配符 SCAN 扫描 Redis 键" dismiss={() => setToolModal(undefined)}>
-            <form
-              className="dialog-content"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const pat = toolModal.pattern.trim() || "*";
-                const target = toolModal.p;
-                setToolModal(undefined);
-                void task(async () => {
-                  const res = await request<{ rows: (string | null)[][] }>("database_document", {
-                    profile: wire(target),
-                    object: "",
-                    action: "match",
-                    value: pat,
-                  });
-                  const keys = res.rows.map((r) => r[0]).filter((k): k is string => Boolean(k));
-                  setNodes((old) => {
-                    const existing = old[scope(target)];
-                    if (!existing) return old;
-                    return {
-                      ...old,
-                      [scope(target)]: {
-                        ...existing,
-                        catalog: {
-                          ...existing.catalog,
-                          objects: keys.map((name) => ({ name, kind: "table" })),
-                        },
-                      },
-                    };
-                  });
-                });
-              }}
-            >
-              <label className="field">
-                <span>匹配模式 (MATCH)</span>
-                <input
-                  autoFocus
-                  value={toolModal.pattern}
-                  onChange={(e) =>
-                    setToolModal((o) => (o && o.kind === "redisScan" ? { ...o, pattern: e.target.value } : o))
-                  }
-                  placeholder="例如：spider-swarm:* 或 *session*"
-                />
-              </label>
-              <footer className="dialog-actions">
-                <button type="button" className="pill" onClick={() => setToolModal(undefined)}>
-                  取消
-                </button>
-                <button type="submit" className="pill primary">
-                  扫描
-                </button>
-              </footer>
-            </form>
-          </Modal>
-        )}
-        {quickJumpOpen && (() => {
-          const q = quickJumpQuery.trim().toLowerCase();
-          const allItems: { key: string; label: string; sub: string; run: () => void }[] = [];
-          for (const node of Object.values(nodes)) {
-            for (const o of node.catalog.objects) {
-              if (!q || o.name.toLowerCase().includes(q)) {
-                allItems.push({
-                  key: scope(node.p) + ":" + o.kind + ":" + o.name,
-                  label: o.name,
-                  sub: [caption(node.p), node.p.database, node.p.schema].filter(Boolean).join(" / "),
-                  run: () => open(node.p, o.kind === "view" ? "view" : "table", o.name),
-                });
-              }
-            }
-            if (!previewOnly(node.p.engine)) {
-              for (const sq of listSavedQueries(scope(node.p))) {
-                if (!q || sq.name.toLowerCase().includes(q)) {
-                  allItems.push({
-                    key: "q:" + sq.id,
-                    label: "查询 · " + sq.name,
-                    sub: [caption(node.p), node.p.database].filter(Boolean).join(" / "),
-                    run: () => open(node.p, "query", sq.name, sq.sql, sq.id),
-                  });
-                }
-              }
-            }
-          }
-          const visible = allItems.slice(0, 40);
-          return (
-            <Modal title="快速跳转到对象 (Ctrl+P)" dismiss={() => setQuickJumpOpen(false)}>
-              <div className="dialog-content">
-                <input
-                  autoFocus
-                  type="search"
-                  className="db-history-search"
-                  placeholder="输入表名、视图名、Redis Key 或已保存查询名…"
-                  value={quickJumpQuery}
-                  onChange={(e) => {
-                    setQuickJumpQuery(e.target.value);
-                    setQuickJumpIdx(0);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowDown" && visible.length) {
-                      e.preventDefault();
-                      setQuickJumpIdx((i) => (i + 1) % visible.length);
-                    } else if (e.key === "ArrowUp" && visible.length) {
-                      e.preventDefault();
-                      setQuickJumpIdx((i) => (i - 1 + visible.length) % visible.length);
-                    } else if (e.key === "Enter" && visible[quickJumpIdx]) {
-                      e.preventDefault();
-                      visible[quickJumpIdx].run();
-                      setQuickJumpOpen(false);
-                    }
-                  }}
-                />
-                <div className="db-find-db-results">
-                  {visible.map((item, idx) => (
-                    <div
-                      key={item.key}
-                      className="db-saved-row"
-                      data-selected={idx === quickJumpIdx || undefined}
-                    >
-                      <button
-                        className="db-saved-item"
-                        onClick={() => {
-                          item.run();
-                          setQuickJumpOpen(false);
-                        }}
-                      >
-                        <strong>{item.label}</strong>
-                        <code>{item.sub}</code>
-                      </button>
-                    </div>
-                  ))}
-                  {!visible.length && <p className="muted">没有匹配的已加载对象</p>}
-                </div>
-              </div>
-            </Modal>
-          );
-        })()}
-        {toolModal?.kind === "renameTable" && (
-          <Modal title={`重命名表 · ${toolModal.table}`} dismiss={() => setToolModal(undefined)}>
-            <form
-              className="dialog-content"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const nextName = toolModal.draft.trim();
-                if (!nextName || nextName === toolModal.table) return setToolModal(undefined);
-                const { p: target, table: oldName } = toolModal;
-                setToolModal(undefined);
-                void task(async () => {
-                  const sql = `ALTER TABLE ${ident(target, oldName)} RENAME TO ${ident(target, nextName)}`;
-                  await query(target, sql, 0, 1, true);
-                  await fetchCatalog(target);
-                });
-              }}
-            >
-              <label className="field">
-                <span>新表名</span>
-                <input
-                  autoFocus
-                  value={toolModal.draft}
-                  onChange={(e) =>
-                    setToolModal((old) =>
-                      old && old.kind === "renameTable" ? { ...old, draft: e.target.value } : old,
-                    )
-                  }
-                />
-              </label>
-              <footer className="dialog-actions">
-                <button type="button" className="pill" onClick={() => setToolModal(undefined)}>
-                  取消
-                </button>
-                <button type="submit" className="pill primary">
-                  重命名
-                </button>
-              </footer>
-            </form>
-          </Modal>
-        )}
-        {redisTtlModal && (
-          <Modal
-            title={`批量设置 TTL · ${redisTtlModal.prefix}:*`}
-            dismiss={() => setRedisTtlModal(undefined)}
-          >
-            <form
-              className="db-alter-dialog"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const rawTtl = redisTtlModal.ttl.trim();
-                const ttlVal = Number(rawTtl);
-                if (!rawTtl || !Number.isInteger(ttlVal) || ttlVal < -1 || ttlVal === 0) {
-                  setRedisTtlModal((old) =>
-                    old ? { ...old, err: "TTL 必须是正整数，或 -1（永不过期 PERSIST）" } : old,
-                  );
-                  return;
-                }
-                const { p: target, keys } = redisTtlModal;
-                setRedisTtlModal(undefined);
-                void task(async () => {
-                  for (const k of keys) {
-                    const q =
-                      '"' +
-                      k.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\r", "\\r").replaceAll("\n", "\\n") +
-                      '"';
-                    const cmd = ttlVal === -1 ? `PERSIST ${q}` : `EXPIRE ${q} ${ttlVal}`;
-                    await request("database_document", {
-                      profile: wire(target),
-                      object: k,
-                      action: "command",
-                      value: cmd,
-                    });
-                  }
-                });
-              }}
-            >
-              <div className="dialog-content">
-                <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
-                  将对前缀 <code>{redisTtlModal.prefix}:*</code> 下的 <strong>{redisTtlModal.keys.length}</strong> 个键批量设置过期时间（秒），输入 <code>-1</code> 表示移除过期时间（PERSIST）。
-                </p>
-                <label className="db-alter-field">
-                  <span>TTL（秒）</span>
-                  <input
-                    autoFocus
-                    required
-                    value={redisTtlModal.ttl}
-                    onChange={(e) =>
-                      setRedisTtlModal((old) => (old ? { ...old, ttl: e.target.value, err: undefined } : old))
-                    }
-                    placeholder="例如 3600 或 -1"
-                  />
-                </label>
-                <DbErrorBanner message={redisTtlModal.err} />
-              </div>
-              <footer className="dialog-actions">
-                <button type="button" className="pill" onClick={() => setRedisTtlModal(undefined)}>
-                  取消
-                </button>
-                <button type="submit" className="pill primary">
-                  应用到 {redisTtlModal.keys.length} 个键
-                </button>
-              </footer>
-            </form>
-          </Modal>
-        )}
+        <DbWorkspaceInlineModals
+          toolModal={toolModal}
+          setToolModal={setToolModal}
+          quickJumpOpen={quickJumpOpen}
+          setQuickJumpOpen={setQuickJumpOpen}
+          quickJumpQuery={quickJumpQuery}
+          setQuickJumpQuery={setQuickJumpQuery}
+          quickJumpIdx={quickJumpIdx}
+          setQuickJumpIdx={setQuickJumpIdx}
+          redisTtlModal={redisTtlModal}
+          setRedisTtlModal={setRedisTtlModal}
+          nodes={nodes}
+          setNodes={setNodes}
+          open={open}
+          task={task}
+          fetchCatalog={fetchCatalog}
+        />
         {!tabs.length && (
           <div className="db-idle">
             <Database size={24} />

@@ -30,6 +30,18 @@ import { DbDesign } from "./DbDesign";
 import { DbObjects } from "./DbObjects";
 import { driver } from "./dbProfiles";
 import { DbObjectInfoPane } from "./DbObjectInfoPane";
+import { DbWriteConfirmModal } from "./DbWriteConfirmModal";
+import { DbFilterPanel } from "./DbFilterPanel";
+import { analyzeExplainRisks } from "./dbExplainUtils";
+import {
+  buildRuleClause,
+  buildWhereFromRules,
+  FILTER_OP_OPTIONS,
+  makeRule,
+  NO_VALUE_OPS,
+  type FilterOp,
+  type FilterRule,
+} from "./dbFilterUtils";
 import { atomic, statements, sqlAction } from "./sqlBatch";
 import { resultCsv } from "./resultCsv";
 import { resultMarkdown, resultTsv, singleTableFromSelect } from "./dbExtraUtils";
@@ -52,56 +64,6 @@ type ExecLog = {
   error?: string;
 };
 type SortSpec = { col: string; dir: "ASC" | "DESC" };
-type FilterOp =
-  | "contains"
-  | "not_contains"
-  | "equals"
-  | "not_equals"
-  | "greater"
-  | "greater_eq"
-  | "less"
-  | "less_eq"
-  | "starts_with"
-  | "ends_with"
-  | "empty"
-  | "not_empty"
-  | "is_null"
-  | "not_null";
-type FilterRule = {
-  id: string;
-  enabled: boolean;
-  logic: "AND" | "OR";
-  field: string;
-  operator: FilterOp;
-  value: string;
-};
-const NO_VALUE_OPS = new Set<FilterOp>(["empty", "not_empty", "is_null", "not_null"]);
-const FILTER_OP_OPTIONS: { value: FilterOp; label: string }[] = [
-  { value: "contains", label: "包含" },
-  { value: "not_contains", label: "不包含" },
-  { value: "equals", label: "等于" },
-  { value: "not_equals", label: "不等于" },
-  { value: "greater", label: "大于" },
-  { value: "greater_eq", label: "大于等于" },
-  { value: "less", label: "小于" },
-  { value: "less_eq", label: "小于等于" },
-  { value: "starts_with", label: "开头是" },
-  { value: "ends_with", label: "结尾是" },
-  { value: "empty", label: "为空" },
-  { value: "not_empty", label: "非空" },
-  { value: "is_null", label: "IS NULL" },
-  { value: "not_null", label: "IS NOT NULL" },
-];
-function makeRule(field = ""): FilterRule {
-  return {
-    id: crypto.randomUUID(),
-    enabled: true,
-    logic: "AND",
-    field,
-    operator: "contains",
-    value: "",
-  };
-}
 type Props = {
   tab: { p: Target; kind: Kind; name: string; seed?: string; queryId?: string };
   targets: Target[];
@@ -256,35 +218,8 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
   }
   const engines = targets.filter((v) => !previewOnly(v.engine));
   const filterFields = page?.columns ?? schema?.fields.columns ?? [];
-  function ruleClause(rule: FilterRule) {
-    if (!rule.field) throw Error("请选择筛选字段");
-    const field = quoteIdent(p, rule.field);
-    if (rule.operator === "empty") return "(" + field + " IS NULL OR " + field + " = '')";
-    if (rule.operator === "not_empty") return "(" + field + " IS NOT NULL AND " + field + " <> '')";
-    if (rule.operator === "is_null") return field + " IS NULL";
-    if (rule.operator === "not_null") return field + " IS NOT NULL";
-    const value = rule.value.replaceAll("'", "''");
-    if (!rule.value) throw Error("请输入筛选值");
-    if (rule.operator === "contains") return field + " LIKE '%" + value + "%'";
-    if (rule.operator === "not_contains") return field + " NOT LIKE '%" + value + "%'";
-    if (rule.operator === "starts_with") return field + " LIKE '" + value + "%'";
-    if (rule.operator === "ends_with") return field + " LIKE '%" + value + "'";
-    if (rule.operator === "equals") return field + " = '" + value + "'";
-    if (rule.operator === "not_equals") return field + " <> '" + value + "'";
-    if (rule.operator === "greater") return field + " > '" + value + "'";
-    if (rule.operator === "greater_eq") return field + " >= '" + value + "'";
-    if (rule.operator === "less") return field + " < '" + value + "'";
-    return field + " <= '" + value + "'";
-  }
   function buildVisualWhere() {
-    const active = filterRules.filter((r) => r.enabled);
-    if (!active.length) return { condition: "", count: 0 };
-    const parts: string[] = [];
-    active.forEach((rule, idx) => {
-      const clause = ruleClause(rule);
-      parts.push(idx === 0 ? clause : rule.logic + " " + clause);
-    });
-    return { condition: parts.join(" "), count: active.length };
+    return buildWhereFromRules(filterRules, (col) => quoteIdent(p, col));
   }
   function applyWhereDraft() {
     const condition = whereDraft.trim().replace(/^where\s+/i, "");
@@ -333,7 +268,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     setFilterOpen(true);
     setFilterRules(nextRules);
     try {
-      const clause = ruleClause(rule);
+      const clause = buildRuleClause(rule, (col) => quoteIdent(p, col));
       setTotalCount(null);
       setWhere(clause);
       setWhereCount(1);
@@ -953,32 +888,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
         </div>
       )}
       {page && !isRedisKeyView && !(editor && (showMessages || showResultDiff)) && (() => {
-        const explainRisks: { level: "high" | "warn"; text: string }[] = [];
-        if (/^\s*EXPLAIN\b/i.test(result.sql) && page.rows.length) {
-          const colsLower = page.columns.map((c) => c.toLowerCase());
-          const typeIdx = colsLower.indexOf("type");
-          const extraIdx = colsLower.indexOf("extra");
-          const rowsIdx = colsLower.indexOf("rows");
-          const tblIdx = colsLower.indexOf("table");
-          for (const r of page.rows) {
-            const tblName = tblIdx >= 0 && r[tblIdx] ? `表 ${r[tblIdx]}` : "某步骤";
-            if (typeIdx >= 0 && r[typeIdx]?.toUpperCase() === "ALL") {
-              explainRisks.push({ level: "high", text: `${tblName} 发生全表扫描 (type=ALL)，建议检查 WHERE/JOIN 索引` });
-            }
-            if (extraIdx >= 0 && r[extraIdx]) {
-              if (/using temporary/i.test(r[extraIdx]!)) {
-                explainRisks.push({ level: "warn", text: `${tblName} 使用临时表 (Using temporary)` });
-              }
-              if (/using filesort/i.test(r[extraIdx]!)) {
-                explainRisks.push({ level: "warn", text: `${tblName} 触发文件排序 (Using filesort)，可考虑联合索引` });
-              }
-            }
-            const estRows = rowsIdx >= 0 ? Number(r[rowsIdx]) : 0;
-            if (Number.isFinite(estRows) && estRows >= 10000) {
-              explainRisks.push({ level: "warn", text: `${tblName} 预估扫描 ${estRows.toLocaleString()} 行` });
-            }
-          }
-        }
+        const explainRisks = analyzeExplainRisks(result.sql, page.columns, page.rows);
         return (
         <div className="db-grid-stage">
           <div className="db-grid-main">
@@ -1148,120 +1058,22 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               kind === "table" &&
               !preview &&
               filterOpen && (
-                <div className="db-filter-panel" role="search" aria-label="表格筛选">
-                  {!filterAdvanced ? (
-                    <div className="db-filter-rows">
-                      {filterRules.map((rule, idx) => {
-                        const noVal = NO_VALUE_OPS.has(rule.operator);
-                        return (
-                          <div className="db-filter-row" key={rule.id}>
-                            <label className="db-filter-check">
-                              <input
-                                type="checkbox"
-                                checked={rule.enabled}
-                                aria-label={"启用条件 " + (idx + 1)}
-                                onChange={(e) => updateRule(rule.id, { enabled: e.target.checked })}
-                              />
-                            </label>
-                            {idx === 0 ? (
-                              <span className="db-filter-logic-tag">WHERE</span>
-                            ) : (
-                              <div className="db-filter-logic">
-                                <SelectField
-                                  label="逻辑关系"
-                                  value={rule.logic}
-                                  change={(v) => updateRule(rule.id, { logic: v as "AND" | "OR" })}
-                                  options={[
-                                    { value: "AND", label: "AND" },
-                                    { value: "OR", label: "OR" },
-                                  ]}
-                                />
-                              </div>
-                            )}
-                            <SelectField
-                              label="筛选字段"
-                              value={rule.field}
-                              change={(v) => updateRule(rule.id, { field: v })}
-                              options={[
-                                { value: "", label: "选择字段" },
-                                ...filterFields.map((field) => ({ value: field, label: field })),
-                              ]}
-                            />
-                            <SelectField
-                              label="筛选运算符"
-                              value={rule.operator}
-                              change={(v) => updateRule(rule.id, { operator: v as FilterOp })}
-                              options={FILTER_OP_OPTIONS}
-                            />
-                            <input
-                              type="search"
-                              aria-label="筛选值"
-                              value={rule.value}
-                              disabled={noVal}
-                              placeholder={noVal ? "无需输入" : "输入值，回车筛选"}
-                              onChange={(e) => updateRule(rule.id, { value: e.target.value })}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  applyFilter();
-                                }
-                              }}
-                            />
-                            <IconButton
-                              label="删除条件"
-                              onClick={() => removeRule(rule.id)}
-                            >
-                              <Minus size={14} />
-                            </IconButton>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="db-filter-row">
-                      <span className="db-filter-logic-tag">WHERE</span>
-                      <input
-                        className="db-filter-advanced"
-                        type="search"
-                        aria-label="服务端 WHERE"
-                        value={whereDraft}
-                        placeholder="输入 WHERE 条件，例如 id > 10 AND enabled = 1"
-                        onChange={(e) => setWhereDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            applyFilter();
-                          }
-                        }}
-                      />
-                    </div>
-                  )}
-                  <div className="db-filter-actions">
-                    {!filterAdvanced && (
-                      <button type="button" className="pill" onClick={addRule}>
-                        <Plus size={13} /> 添加条件
-                      </button>
-                    )}
-                    <button type="button" className="pill primary" disabled={busy || changed} onClick={applyFilter}>
-                      应用
-                    </button>
-                    <button
-                      type="button"
-                      className="pill"
-                      disabled={busy || changed || !where}
-                      onClick={clearFilter}
-                    >
-                      清除
-                    </button>
-                    <button
-                      type="button"
-                      className="pill db-filter-mode"
-                      onClick={() => setFilterAdvanced((advanced) => !advanced)}
-                    >
-                      {filterAdvanced ? "可视化筛选" : "手写 WHERE"}
-                    </button>
-                  </div>
-                </div>
+                <DbFilterPanel
+                  filterAdvanced={filterAdvanced}
+                  setFilterAdvanced={setFilterAdvanced}
+                  filterRules={filterRules}
+                  filterFields={filterFields}
+                  whereDraft={whereDraft}
+                  setWhereDraft={setWhereDraft}
+                  where={where}
+                  busy={busy}
+                  changed={changed}
+                  updateRule={updateRule}
+                  removeRule={removeRule}
+                  addRule={addRule}
+                  applyFilter={applyFilter}
+                  clearFilter={clearFilter}
+                />
               )
             }
             footer={
@@ -1455,69 +1267,23 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
         </div>
         );
       })()}
-      {pending && (() => {
-        const isDanger = pending.some((s) => sqlAction(s).danger);
-        const needProdGuard = p.colorTag === "prod" && isDanger;
-        const guardToken = p.database || "CONFIRM";
-        return (
-          <Modal
-            title={needProdGuard ? "生产环境高危写入确认" : "确认执行写入"}
-            dismiss={() => {
-              setProdConfirmText("");
-              confirm(undefined);
-            }}
-          >
-            <div className="dialog-content">
-              <strong>{targetLabel(p)}</strong>
-              {pending.length > 1 && (
-                <p>
-                  {atomic(pending)
-                    ? "在同一事务中执行，回滚需要表引擎支持。"
-                    : "本批包含非事务语句，将逐条提交，出错前的更改可能保留。"}
-                </p>
-              )}
-              {isDanger && (
-                <div className="warning-box" role="alert">包含删除对象或没有 WHERE 条件的整表操作。</div>
-              )}
-              <pre className="command-output">{pending.join(";\n")}</pre>
-              {needProdGuard && (
-                <label className="field">
-                  <span>生产库保护：请输入 <code>{guardToken}</code> 以解锁执行</span>
-                  <input
-                    autoFocus
-                    value={prodConfirmText}
-                    onChange={(e) => setProdConfirmText(e.target.value)}
-                    placeholder={guardToken}
-                  />
-                </label>
-              )}
-            </div>
-            <footer className="dialog-actions">
-              <button
-                className="pill"
-                data-modal-focus
-                onClick={() => {
-                  setProdConfirmText("");
-                  confirm(undefined);
-                }}
-              >
-                取消
-              </button>
-              <button
-                className="pill danger"
-                disabled={needProdGuard && prodConfirmText.trim() !== guardToken}
-                onClick={() => {
-                  setProdConfirmText("");
-                  confirm(undefined);
-                  void load(pending, 0, size, true);
-                }}
-              >
-                确认执行
-              </button>
-            </footer>
-          </Modal>
-        );
-      })()}
+      {pending && (
+        <DbWriteConfirmModal
+          p={p}
+          pending={pending}
+          prodConfirmText={prodConfirmText}
+          setProdConfirmText={setProdConfirmText}
+          onCancel={() => {
+            setProdConfirmText("");
+            confirm(undefined);
+          }}
+          onConfirm={() => {
+            setProdConfirmText("");
+            confirm(undefined);
+            void load(pending, 0, size, true);
+          }}
+        />
+      )}
     </>
   );
 }
