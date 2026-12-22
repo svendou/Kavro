@@ -81,7 +81,13 @@
   background: transparent;
   box-shadow: none;
   opacity: 1;
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--good) 55%, transparent));
 }
+.asset-connected-icon {
+  color: var(--good);
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--good) 50%, transparent));
+}
+.host-env-dot { flex: none; margin-inline-end: 2px; }
 .asset-row.host:hover .host-badge { opacity: 1; color: var(--text); }
 .asset-row.host:hover .host-badge.connected { color: var(--good); }
 .host-meta { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
@@ -236,3 +242,35 @@
 }
 
 .app-header.custom-title { padding-right: 0; }
+
+.host-dialog-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 16px 0;
+  border-bottom: 1px solid var(--edge);
+}
+.host-dialog-tabs > button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.host-dialog-tabs > button:hover { color: var(--text); }
+.host-dialog-tabs > button.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.host-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}

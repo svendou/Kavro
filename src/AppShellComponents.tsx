@@ -37,6 +37,21 @@ import { localCalendarDate, rollExpiry, type ExpiryRenewal } from "./expiry";
 import { AssetsOverview } from "./AssetsOverview";
 import { jumpHostCandidates, jumpHostLabel } from "./sshJump";
 
+const ENV_COLOR_TAGS = [
+  { value: "", label: "默认" },
+  { value: "prod", label: "生产" },
+  { value: "staging", label: "预发" },
+  { value: "test", label: "测试" },
+  { value: "dev", label: "开发" },
+] as const;
+
+const ENV_COLOR_LABELS: Record<string, string> = {
+  prod: "生产环境",
+  staging: "预发环境",
+  test: "测试环境",
+  dev: "开发环境",
+};
+
 export function HostDialog({ initial, group, folders, hosts, ssh, dismiss, save, test }: {
   initial: Host | null; group?: string; folders: Folder[]; hosts: Host[]; ssh: Preferences["ssh"]; dismiss: () => void; save: (host: Host) => void;
   test: (host: Connection) => Promise<string | undefined>;
@@ -55,6 +70,8 @@ export function HostDialog({ initial, group, folders, hosts, ssh, dismiss, save,
   const [success, setSuccess] = useState<number>();
   const [profile] = useState(() => initial?.id ?? id());
   const [selectedJump, setSelectedJump] = useState(initial?.jumpHost ?? "");
+  const [colorTag, setColorTag] = useState(initial?.colorTag ?? "");
+  const [dialogTab, setDialogTab] = useState<"connect" | "more">("connect");
   const jumpOptions = [
     { value: "", label: "直连（不使用跳板机）" },
     ...jumpHostCandidates(profile, hosts).map((h) => ({
@@ -88,6 +105,7 @@ export function HostDialog({ initial, group, folders, hosts, ssh, dismiss, save,
       fingerprint: verified.current?.hostname === hostname && verified.current.port === port ? verified.current.fingerprint
         : initial?.hostname === hostname && initial.port === port ? initial.fingerprint : undefined,
       jumpHost: selectedJump && jumpOptions.some((o) => o.value === selectedJump) ? selectedJump : undefined,
+      colorTag: colorTag || undefined,
     };
     const secret = String(data.get("secret") ?? "") || undefined;
     setPending(true);
@@ -112,8 +130,17 @@ export function HostDialog({ initial, group, folders, hosts, ssh, dismiss, save,
   }
   return <Modal title={initial ? "SSH 主机" : "添加 SSH 主机"} dismiss={() => { if (!pending) dismiss(); }}>
     <form className="host-form fixed-form" autoComplete="off" onSubmit={(event) => { event.preventDefault(); void submit(event.currentTarget); }} onChange={() => { setError(undefined); setSuccess(undefined); }}>
+      <div className="host-dialog-tabs" role="tablist" aria-label="主机配置分页">
+        <button type="button" role="tab" aria-selected={dialogTab === "connect"} className={dialogTab === "connect" ? "active" : undefined} onClick={() => setDialogTab("connect")}>
+          连接与认证
+        </button>
+        <button type="button" role="tab" aria-selected={dialogTab === "more"} className={dialogTab === "more" ? "active" : undefined} onClick={() => setDialogTab("more")}>
+          跳板与信息
+          {(selectedJump || expiresAt || colorTag) && <i className="host-tab-dot" aria-hidden="true" />}
+        </button>
+      </div>
       <div className="form-contents">
-      <fieldset className="form-grid" disabled={pending}>
+      <fieldset className="form-grid" disabled={pending} hidden={dialogTab !== "connect"}>
         <label>名称<input name="name" defaultValue={initial?.name} placeholder="例如 开发服务器" data-modal-focus /></label>
         <div className="auth-field"><span>分组</span><SelectField label="分组" value={selectedGroup}
           options={groupOptions} change={setSelectedGroup} /></div>
@@ -136,25 +163,38 @@ export function HostDialog({ initial, group, folders, hosts, ssh, dismiss, save,
               .catch((failure) => setError(message(failure)))}>浏览…</button>
           </div></div>}
         {auth !== "agent" && <PasswordInput key={auth} label={auth === "key" ? "私钥密码（可选）" : "密码"} host={!initial?.agent && auth === (initial?.keyFile ? "key" : "password") ? initial : null} />}
-        <details className="form-wide host-metadata" open={initial?.note || initial?.expiresAt || initial?.jumpHost ? true : undefined}>
-          <summary>跳板机、备注与到期时间</summary>
-          <div>
-            <label>到期时间<input type="date" value={expiresAt} onChange={(event) => {
-              setExpiresAt(event.target.value);
-              if (!event.target.value) setExpiryPeriod("off");
-            }} /></label>
-            <div className="auth-field"><span>到期日自动顺延</span>
-              <SelectField label="到期日自动顺延" value={expiryPeriod} disabled={!expiresAt} change={setExpiryPeriod}
-                options={[{ value: "off", label: "关闭" }, { value: "monthly", label: "每月" }, { value: "yearly", label: "每年" }]} />
-            </div>
-            <div className="auth-field form-wide"><span>跳板机（ProxyJump）</span>
-              <SelectField label="跳板机" value={selectedJump} options={jumpOptions} change={setSelectedJump} />
-            </div>
-            <label className="form-wide">备注<input name="note" maxLength={240} defaultValue={initial?.note} /></label>
-          </div>
-        </details>
       </fieldset>
-      {auth !== "agent" && <label className="checkbox form-note"><input type="checkbox" name="remember" defaultChecked disabled={pending} />将输入的凭据保存到系统凭据库</label>}
+      {auth !== "agent" && <label className="checkbox form-note" hidden={dialogTab !== "connect"}><input type="checkbox" name="remember" defaultChecked disabled={pending} />将输入的凭据保存到系统凭据库</label>}
+      <fieldset className="form-grid" disabled={pending} hidden={dialogTab !== "more"}>
+        <div className="auth-field form-wide"><span>环境颜色</span>
+          <div className="db-color-tags" role="radiogroup" aria-label="环境颜色">
+            {ENV_COLOR_TAGS.map((tag) => (
+              <button
+                key={tag.value || "none"}
+                type="button"
+                className={"db-color-chip" + (colorTag === tag.value ? " active" : "")}
+                data-tag={tag.value || "none"}
+                onClick={() => setColorTag(tag.value)}
+              >
+                <span className="db-color-dot" data-tag={tag.value || "none"} />
+                {tag.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="auth-field form-wide"><span>跳板机（ProxyJump）</span>
+          <SelectField label="跳板机" value={selectedJump} options={jumpOptions} change={setSelectedJump} />
+        </div>
+        <label>到期时间<input type="date" value={expiresAt} onChange={(event) => {
+          setExpiresAt(event.target.value);
+          if (!event.target.value) setExpiryPeriod("off");
+        }} /></label>
+        <div className="auth-field"><span>到期日自动顺延</span>
+          <SelectField label="到期日自动顺延" value={expiryPeriod} disabled={!expiresAt} change={setExpiryPeriod}
+            options={[{ value: "off", label: "关闭" }, { value: "monthly", label: "每月" }, { value: "yearly", label: "每年" }]} />
+        </div>
+        <label className="form-wide">备注<input name="note" maxLength={240} defaultValue={initial?.note} /></label>
+      </fieldset>
       {error && <p role="alert" className="connection-feedback inline-error">{error}</p>}
       </div>
       <footer className="dialog-actions host-actions">
@@ -246,12 +286,22 @@ export function Assets({ hosts, folders, selected, connectedCounts, transferring
           )}
         </span>
         {transferring.has(host.id) && <Files size={12} className="transfer-active" role="img" aria-label="传输中" />}
-        {isConnected && <span className="host-live" role="img" aria-label={`已连接 ${sessionCount} 个会话`} title={`已连接 ${sessionCount} 个会话`}>
-          <i className="status-dot connected" aria-hidden="true" />
-          {sessionCount > 1 && <span className="mono">{sessionCount}</span>}
-        </span>}
+        {isConnected && sessionCount > 1 && (
+          <span className="host-live" role="img" aria-label={`已连接 ${sessionCount} 个会话`} title={`已连接 ${sessionCount} 个会话`}>
+            <span className="mono">{sessionCount}</span>
+          </span>
+        )}
+        {host.colorTag && (
+          <span
+            className="db-color-dot host-env-dot"
+            data-tag={host.colorTag}
+            role="img"
+            aria-label={ENV_COLOR_LABELS[host.colorTag] ?? host.colorTag}
+            title={ENV_COLOR_LABELS[host.colorTag] ?? host.colorTag}
+          />
+        )}
       </button>
-      <button type="button" className="icon host-copy" aria-label={"复制 " + host.hostname} title={"复制地址 " + host.hostname}
+      <button type="button" className="icon host-copy" aria-label={`复制 ${host.username}@${host.hostname}:${host.port}`} title={`复制 ${host.username}@${host.hostname}:${host.port}`}
         onClick={(event) => { event.stopPropagation(); onCopyHost(host); }}><Copy size={13} /></button>
       <ActionMenu label={host.name + " 操作"} context={context?.id === host.id ? context : undefined}
         restoreFocus={() => context?.opener?.focus()}

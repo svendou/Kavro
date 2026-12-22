@@ -213,9 +213,11 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
   }
   function hostName(host: Host) {
     const jumpLabel = jumpHostLabel(host, hosts);
-    return context(host.id, <><Server size={15} /><span>{host.name}</span>
+    const isConnected = connected.has(host.id);
+    const envNames: Record<string, string> = { prod: "生产环境", staging: "预发环境", test: "测试环境", dev: "开发环境" };
+    return context(host.id, <><Server size={15} className={isConnected ? "asset-connected-icon" : undefined} /><span>{host.name}</span>
       {jumpLabel && <small className="asset-jump-badge" title={jumpLabel}>↗ {jumpLabel.replace(/^经由\s*/, "")}</small>}
-      {connected.has(host.id) && <i className="status-dot connected" role="img" aria-label="已有连接" title="已有连接" />}</>,
+      {host.colorTag && <span className="db-color-dot" data-tag={host.colorTag} role="img" aria-label={envNames[host.colorTag] ?? host.colorTag} title={envNames[host.colorTag] ?? host.colorTag} />}</>,
       () => connect(host), actions(host), host.name, hostDragType);
   }
   function sortHeader(key: SortKey, label: string, className?: string) {

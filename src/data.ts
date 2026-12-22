@@ -21,6 +21,7 @@ export type Host = {
   agent?: boolean;
   fingerprint?: string;
   jumpHost?: string;
+  colorTag?: string;
 };
 
 export type Auth = { secret: string; remember: boolean };

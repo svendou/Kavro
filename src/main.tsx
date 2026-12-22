@@ -1203,7 +1203,11 @@ function App() {
         {showLeftPane && workspaceView !== "commands" && page === "database" && <div className="island db-sidebar" ref={setDatabaseSidebar}/>}
         {showLeftPane && workspaceView !== "commands" && page !== "database" && <Assets hosts={hosts} folders={folders} selected={home ? undefined : fileTab?.host?.id} connectedCounts={connectedCounts} transferring={transferring}
           expandedFolders={expandedAssetFolders} setExpandedFolders={setExpandedAssetFolders} onPick={pickHost}
-          onCopyHost={(host) => void writeText(host.hostname).then(() => notify("已复制地址 " + host.hostname)).catch((error) => notify(message(error)))}
+          onCopyHost={(host) => {
+            const addr = host.hostname.includes(":") && !host.hostname.startsWith("[") ? "[" + host.hostname + "]" : host.hostname;
+            const endpoint = host.username + "@" + addr + ":" + host.port;
+            void writeText(endpoint).then(() => notify("已复制 " + endpoint)).catch((error) => notify(message(error)));
+          }}
           actions={hostActions}
           add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder}
           moveHost={moveHost} collapse={() => setShowLeftPane(false)} openSync={() => setSettingsOpen("sync")} />}
