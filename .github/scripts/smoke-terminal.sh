@@ -122,12 +122,12 @@ echo 'Packaged application executed a command over SSH.'
 sleep .5
 type_text 'dock'
 sleep .5
-xdotool key --clearmodifiers Tab
+xdotool key --clearmodifiers Right
 sleep .3
 type_text ' > docker-marker'
 xdotool key Return
 wait_for_output KAVRO-DOCKER-PS "$fixture_home/work/docker-marker"
-echo 'Tab accepted the full docker ps suggestion over SSH.'
+echo 'Right arrow accepted the full docker ps suggestion over SSH.'
 
 sleep .5
 type_text 'cat ./kavro-native-'
