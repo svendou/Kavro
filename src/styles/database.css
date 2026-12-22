@@ -2164,6 +2164,10 @@ dialog.modal[open]:has(.db-picker) {
 .db-ddl-str { color: #4ade80; }
 .db-ddl-ident { color: #facc15; }
 .db-ddl-comment { color: #64748b; font-style: italic; }
+[data-theme="light"] .db-ddl-kw { color: #0369a1; }
+[data-theme="light"] .db-ddl-str { color: #15803d; }
+[data-theme="light"] .db-ddl-ident { color: #b45309; }
+[data-theme="light"] .db-ddl-comment { color: #64748b; }
 .db-obj-info-head {
   display: flex;
   align-items: center;

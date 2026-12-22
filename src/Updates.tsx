@@ -285,9 +285,19 @@ export function UpdateNotice({ updates, connected }: { updates: UpdateState; con
       onPointerMove={(e) => {
         const s = dragStart.current;
         if (!s) return;
-        setDragPos({ x: s.ox + (e.clientX - s.px), y: s.oy + (e.clientY - s.py) });
+        const maxX = Math.max(0, window.innerWidth - 120);
+        const maxY = Math.max(0, window.innerHeight - 60);
+        const x = Math.min(maxX, Math.max(-maxX, s.ox + (e.clientX - s.px)));
+        const y = Math.min(maxY, Math.max(-maxY, s.oy + (e.clientY - s.py)));
+        setDragPos({ x, y });
       }}
       onPointerUp={(e) => {
+        dragStart.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      }}
+      onPointerCancel={(e) => {
         dragStart.current = null;
         if (e.currentTarget.hasPointerCapture(e.pointerId)) {
           e.currentTarget.releasePointerCapture(e.pointerId);

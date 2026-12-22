@@ -4,6 +4,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { request } from "./data";
 
 import { advancedDefaults, driver, type SshSessionOption } from "./dbProfiles";
+import { buildDatabaseUrl, parseDatabaseUrl } from "./dbUrl";
 import { Modal, SelectField, IconButton } from "./ui";
 export const initial = {
   ...advancedDefaults,
@@ -57,156 +58,6 @@ export const remote = (profile: Credentials, sql: string, offset = 0, mode: "que
     catalog: mode === "catalog",
   });
 
-const DEFAULT_PORTS: Record<string, number> = {
-  MySQL: 3306,
-  MariaDB: 3306,
-  TiDB: 4000,
-  PostgreSQL: 5432,
-  CockroachDB: 26257,
-  Redis: 6379,
-  MongoDB: 27017,
-  "SQL Server": 1433,
-  Oracle: 1521,
-  ClickHouse: 8123,
-  Elasticsearch: 9200,
-  OpenSearch: 9200,
-};
-
-function schemeToEngine(scheme: string): string | undefined {
-  const base = scheme.toLowerCase().split("+")[0];
-  if (base === "mysql") return "MySQL";
-  if (base === "mariadb") return "MariaDB";
-  if (base === "tidb") return "TiDB";
-  if (base === "postgres" || base === "postgresql") return "PostgreSQL";
-  if (base === "redis" || base === "rediss") return "Redis";
-  if (base === "mongodb") return "MongoDB";
-  if (base === "mssql" || base === "sqlserver") return "SQL Server";
-  if (base === "oracle") return "Oracle";
-  if (base === "clickhouse") return "ClickHouse";
-  if (base === "elasticsearch") return "Elasticsearch";
-  if (base === "opensearch") return "OpenSearch";
-  if (base === "sqlite") return "SQLite";
-  return undefined;
-}
-
-function parseDatabaseUrl(
-  rawInput: string,
-  currentEngine: string,
-): { values: Partial<Credentials>; detectedEngine?: string; warning?: string } {
-  const raw = rawInput.trim();
-  if (!raw) throw Error("请先粘贴数据库连接 URL");
-  const match = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/);
-  if (!match) throw Error("URL 格式无效，示例：mysql+aiomysql://user:pass@host:3306/db?charset=utf8mb4");
-  const scheme = match[1].toLowerCase();
-  const baseScheme = scheme.split("+")[0];
-  const rest = match[2];
-  const detectedEngine = schemeToEngine(scheme);
-
-  if (baseScheme === "sqlite") {
-    const filePath = decodeURIComponent(rest.replace(/^\/+/, "/").split("?")[0]);
-    if (!filePath) throw Error("SQLite URL 中缺少文件路径");
-    return { values: { path: filePath }, detectedEngine: "SQLite" };
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL("http://" + rest);
-  } catch {
-    throw Error("无法解析该连接 URL，请检查主机、端口或特殊字符是否已转义");
-  }
-  if (!parsed.hostname) throw Error("连接 URL 中缺少主机名");
-
-  const values: Partial<Credentials> = {
-    host: parsed.hostname.replace(/^\[|\]$/g, ""),
-  };
-  const portNum = parsed.port ? Number(parsed.port) : DEFAULT_PORTS[detectedEngine || currentEngine];
-  if (portNum && Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535) {
-    values.port = portNum;
-  }
-  if (parsed.username) {
-    try {
-      values.user = decodeURIComponent(parsed.username);
-    } catch {
-      values.user = parsed.username;
-    }
-  }
-  if (parsed.password) {
-    try {
-      values.password = decodeURIComponent(parsed.password);
-    } catch {
-      values.password = parsed.password;
-    }
-  }
-  const dbPath = parsed.pathname.replace(/^\/+/, "");
-  if (dbPath) {
-    try {
-      values.database = decodeURIComponent(dbPath.split("/")[0]);
-    } catch {
-      values.database = dbPath.split("/")[0];
-    }
-  }
-
-  const params = parsed.searchParams;
-  const charset = params.get("charset");
-  if (charset) values.charset = charset;
-  const authSource = params.get("authSource") || params.get("authsource");
-  if (authSource) values.authSource = authSource;
-
-  const sslParam = (params.get("ssl") || params.get("tls") || "").toLowerCase();
-  const sslMode = (params.get("sslmode") || params.get("ssl-mode") || "").toLowerCase();
-  if (
-    baseScheme === "rediss" ||
-    scheme === "mongodb+srv" ||
-    scheme.endsWith("+tls") ||
-    scheme.endsWith("+ssl") ||
-    sslParam === "true" ||
-    sslParam === "1" ||
-    ["require", "verify-ca", "verify-full"].includes(sslMode)
-  ) {
-    values.disableTls = false;
-  } else if (sslParam === "false" || sslParam === "0" || sslMode === "disable") {
-    values.disableTls = true;
-  }
-
-  let warning: string | undefined;
-  const curFamily = driver(currentEngine);
-  if (detectedEngine && driver(detectedEngine) !== curFamily) {
-    warning = `已识别为 ${detectedEngine} 协议，当前选择的是 ${currentEngine}；已自动填充连接参数，请核对类型。`;
-  }
-  return { values, detectedEngine, warning };
-}
-
-function buildDatabaseUrl(form: Credentials, includePassword: boolean): string {
-  const eng = driver(form.engine);
-  if (eng === "SQLite") return `sqlite:///${form.path.replace(/^\/+/, "")}`;
-  const scheme =
-    eng === "PostgreSQL"
-      ? "postgresql"
-      : eng === "Redis"
-        ? form.disableTls
-          ? "redis"
-          : "rediss"
-        : eng === "MongoDB"
-          ? "mongodb"
-          : eng === "SQL Server"
-            ? "mssql"
-            : eng.toLowerCase().replace(/\s+/g, "");
-  const hasAuth = Boolean(form.user || form.password);
-  const authUser = form.user ? encodeURIComponent(form.user) : "";
-  const authPass = form.password
-    ? ":" + (includePassword ? encodeURIComponent(form.password) : "***")
-    : "";
-  const auth = hasAuth ? `${authUser}${authPass}@` : "";
-  const host = form.host.includes(":") && !form.host.startsWith("[") ? `[${form.host}]` : form.host;
-  const db = form.database ? "/" + encodeURIComponent(form.database) : "";
-  const qs = new URLSearchParams();
-  if (form.charset && ["MySQL", "MariaDB", "TiDB"].includes(eng)) qs.set("charset", form.charset);
-  if (form.authSource && eng === "MongoDB") qs.set("authSource", form.authSource);
-  if (!form.disableTls && eng !== "Redis") qs.set("ssl", "true");
-  const queryStr = qs.toString();
-  return `${scheme}://${auth}${host}:${form.port}${db}${queryStr ? "?" + queryStr : ""}`;
-}
-
 export function DatabaseConnect({
   profile,
   busy,
@@ -248,11 +99,13 @@ export function DatabaseConnect({
       .then((secret) => {
         if (mounted && secret && !passwordDirty.current) setForm((value) => ({ ...value, password: secret }));
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("read_db_credential failed:", err);
+      });
     return () => {
       mounted = false;
     };
-  }, [profile.id]);
+  }, [profile.id, profile.rememberPassword, profile.engine]);
   function hide() {
     setVisible(false);
   }
@@ -276,7 +129,7 @@ export function DatabaseConnect({
   const tunnel = ["MySQL", "TiDB", "MariaDB", "PostgreSQL", "Redis", "SQL Server"].includes(engine);
   function applyParsedUrl() {
     try {
-      const { values, warning } = parseDatabaseUrl(urlDraft, form.engine);
+      const { values, warning } = parseDatabaseUrl(urlDraft, form.engine, driver);
       if ("password" in values) passwordDirty.current = true;
       setForm((current) => ({ ...current, ...values }));
       setFailed(false);
@@ -289,7 +142,7 @@ export function DatabaseConnect({
   }
   async function copyUrl(includePassword: boolean) {
     try {
-      const built = buildDatabaseUrl(form, includePassword);
+      const built = buildDatabaseUrl(form, includePassword, driver);
       await writeText(built);
       setCopyStatus(includePassword ? "完整 URL（含密码）已复制" : "URL（已脱敏）已复制 · Shift+点击含密码");
     } catch {

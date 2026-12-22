@@ -188,7 +188,7 @@ export function DbGrid({
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState("");
   const [findIdx, setFindIdx] = useState(0);
-  const [hiddenCols, setHiddenCols] = useState<Set<string>>(() => new Set());
+  const [hiddenCols, setHiddenCols] = useState<Set<number>>(() => new Set());
   const [viewMenu, setViewMenu] = useState<{ x: number; y: number }>();
   const [colsModal, setColsModal] = useState(false);
   const { columns, rows } = page;
@@ -196,9 +196,12 @@ export function DbGrid({
   const columnSignature = columns.join("\0");
 
   const visibleIndices = useMemo(
-    () => columns.map((_, idx) => idx).filter((idx) => !hiddenCols.has(columns[idx])),
+    () => columns.map((_, idx) => idx).filter((idx) => !hiddenCols.has(idx)),
     [columns, hiddenCols],
   );
+  useEffect(() => {
+    setFrozenCount((n) => Math.min(n, visibleIndices.length));
+  }, [visibleIndices.length]);
 
   const estimate = (name: string, sample: (string | null)[]) => {
     const values = [name, ...sample.filter((v): v is string => typeof v === "string")];
@@ -977,13 +980,14 @@ export function DbGrid({
                                 action: () =>
                                   setHiddenCols((old) => {
                                     const next = new Set(old);
-                                    if (columns.length - next.size > 1) next.add(name);
+                                    if (columns.length - next.size > 1) next.add(j);
                                     return next;
                                   }),
                               },
                               {
                                 label: "仅显示此列",
-                                action: () => setHiddenCols(new Set(columns.filter((c) => c !== name))),
+                                action: () =>
+                                  setHiddenCols(new Set(columns.map((_, idx) => idx).filter((idx) => idx !== j))),
                               },
                               ...(hiddenCols.size > 0
                                 ? [{ label: "显示全部列", action: () => setHiddenCols(new Set()) }]
@@ -1577,18 +1581,18 @@ export function DbGrid({
       {colsModal && (
         <Modal title="列显示设置" dismiss={() => setColsModal(false)}>
           <div className="dialog-content db-cols-list">
-            {columns.map((col) => {
-              const shown = !hiddenCols.has(col);
+            {columns.map((col, idx) => {
+              const shown = !hiddenCols.has(idx);
               return (
-                <label key={col} className="checkbox">
+                <label key={idx} className="checkbox">
                   <input
                     type="checkbox"
                     checked={shown}
                     onChange={(e) => {
                       setHiddenCols((old) => {
                         const next = new Set(old);
-                        if (e.target.checked) next.delete(col);
-                        else if (columns.length - next.size > 1) next.add(col);
+                        if (e.target.checked) next.delete(idx);
+                        else if (columns.length - next.size > 1) next.add(idx);
                         return next;
                       });
                     }}
