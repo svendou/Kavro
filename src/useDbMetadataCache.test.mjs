@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createMetadataCache } from "./useDbMetadataCache.ts";
+import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache.ts";
 
 test("createMetadataCache returns hit before TTL and expires after TTL", () => {
   let clock = 1000;
@@ -23,4 +23,9 @@ test("createMetadataCache supports invalidate and clear", () => {
   assert.equal(cache.get("b"), 2);
   cache.clear();
   assert.equal(cache.size(), 0);
+});
+
+test("buildMetaCacheKey produces deterministic pipe-delimited keys", () => {
+  assert.equal(buildMetaCacheKey("p1", "app", "public", "users"), "p1|app|public|users");
+  assert.equal(buildMetaCacheKey("p1"), "p1|||");
 });

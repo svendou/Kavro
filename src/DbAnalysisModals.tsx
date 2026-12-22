@@ -8,7 +8,7 @@ import { driver } from "./dbProfiles";
 import { download } from "./dbDump";
 import { generateMockValue } from "./dbExtraUtils";
 import { sqlLit } from "./dbSqlHelpers";
-import { createMetadataCache } from "./useDbMetadataCache";
+import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
 
 type ErNode = { name: string; cols: { name: string; type: string; pk: boolean }[] };
 type ErEdge = { from: string; fromCol: string; to: string; toCol: string };
@@ -31,7 +31,7 @@ export function ErDiagramModal({
   const [refreshTick, setRefreshTick] = useState(0);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
-  const cacheKey = `${p.id}|${p.database ?? ""}|${p.schema ?? ""}|${tables.slice(0, 24).join(",")}`;
+  const cacheKey = buildMetaCacheKey(p.id, p.database, p.schema, tables.slice(0, 24).join(","));
 
   useEffect(() => {
     let alive = true;

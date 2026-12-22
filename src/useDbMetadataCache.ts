@@ -29,3 +29,12 @@ export function createMetadataCache<T>(ttlMs = 60_000, now: () => number = () =>
     },
   };
 }
+
+export function buildMetaCacheKey(
+  profileId: string,
+  database?: string,
+  schema?: string,
+  extra?: string,
+): string {
+  return [profileId, database ?? "", schema ?? "", extra ?? ""].join("|");
+}

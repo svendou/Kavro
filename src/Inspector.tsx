@@ -446,7 +446,7 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
           <strong>以下容器引用了该镜像</strong><p className="mono">{selected.refs?.join("、")}</p>
           <p>停止的容器也会计入引用。</p>
         </div>}
-        {selected.key === "remove" && selected.running && <div className="warning-box">容器正在运行。强制删除会停止容器。</div>}
+        {selected.key === "remove" && selected.running && <div className="warning-box" role="alert">容器正在运行。强制删除会停止容器。</div>}
         {canForce && <label className="checkbox"><input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />强制删除</label>}
         {selected.key === "remove" && <label className="checkbox"><input type="checkbox" checked={volumes} onChange={(event) => setVolumes(event.target.checked)} />同时删除关联的匿名卷</label>}
       </div>

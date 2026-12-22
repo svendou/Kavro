@@ -1,3 +1,4 @@
+import { DbErrorBanner } from "./DbModalFeedback";
 import { useState } from "react";
 import { Sparkles } from "lucide-react";
 import { Modal } from "./ui";
@@ -198,7 +199,7 @@ export function DbAiModal({
                 <Sparkles size={13} /> {busy ? "思考中…" : tab === "gen" ? "生成 SQL" : "开始诊断优化"}
               </button>
             </div>
-            {error && <div className="warning-box">{error}</div>}
+            <DbErrorBanner message={error} />
             {answer && <pre className="command-output db-ddl-preview">{answer}</pre>}
           </>
         )}

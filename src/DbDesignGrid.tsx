@@ -1,3 +1,4 @@
+import { DbErrorBanner } from "./DbModalFeedback";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Minus, Plus, Save, Undo2 } from "lucide-react";
 import { IconButton, SelectField } from "./ui";
@@ -490,7 +491,7 @@ export function DbIndexDesigner({
           <Undo2 size={13} /> 放弃改动
         </button>
       </div>
-      {error && <div className="warning-box">{error}</div>}
+      <DbErrorBanner message={error} />
       <div className="db-design-grid-wrap db-designer-table-wrap">
         <table className="db-design-grid">
           <thead>
@@ -683,7 +684,7 @@ export function DbTableOptions({
             <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="表说明" />
           </label>
         </div>
-        {error && <div className="warning-box">{error}</div>}
+        <DbErrorBanner message={error} />
         {ddl && <pre className="command-output">{ddl}</pre>}
         <div className="db-options-actions">
           <button
@@ -759,7 +760,7 @@ export function DbForeignKeys({
 
   return (
     <div className="db-inline-designer">
-      {error && <div className="warning-box">{error}</div>}
+      <DbErrorBanner message={error} />
       <div className="db-design-grid-wrap">
         <table className="db-design-grid">
           <thead>
