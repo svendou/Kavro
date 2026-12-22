@@ -191,11 +191,12 @@ function buildDatabaseUrl(form: Credentials, includePassword: boolean): string {
           : eng === "SQL Server"
             ? "mssql"
             : eng.toLowerCase().replace(/\s+/g, "");
-  const auth = form.user
-    ? encodeURIComponent(form.user) +
-      (includePassword && form.password ? ":" + encodeURIComponent(form.password) : form.password ? ":***" : "") +
-      "@"
+  const hasAuth = Boolean(form.user || form.password);
+  const authUser = form.user ? encodeURIComponent(form.user) : "";
+  const authPass = form.password
+    ? ":" + (includePassword ? encodeURIComponent(form.password) : "***")
     : "";
+  const auth = hasAuth ? `${authUser}${authPass}@` : "";
   const host = form.host.includes(":") && !form.host.startsWith("[") ? `[${form.host}]` : form.host;
   const db = form.database ? "/" + encodeURIComponent(form.database) : "";
   const qs = new URLSearchParams();

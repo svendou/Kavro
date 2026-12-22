@@ -111,6 +111,29 @@ type Props = {
   retarget: (p: Target) => void;
   onQuerySaved?: (saved: SavedQuery) => void;
 };
+const DDL_KEYWORDS = new Set([
+  "CREATE", "TABLE", "IF", "NOT", "EXISTS", "PRIMARY", "KEY", "UNIQUE", "INDEX",
+  "FOREIGN", "REFERENCES", "CONSTRAINT", "AUTO_INCREMENT", "DEFAULT", "NULL",
+  "COMMENT", "ENGINE", "CHARSET", "COLLATE", "CHARACTER", "SET", "ON", "UPDATE",
+  "DELETE", "CASCADE", "RESTRICT", "UNSIGNED", "ZEROFILL", "CHECK", "ENUM",
+  "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT", "VARCHAR",
+  "CHAR", "TEXT", "MEDIUMTEXT", "LONGTEXT", "JSON", "DATETIME", "TIMESTAMP",
+  "DATE", "TIME", "DECIMAL", "FLOAT", "DOUBLE", "BLOB", "BOOLEAN", "BOOL",
+  "CURRENT_TIMESTAMP", "ROW_FORMAT", "USING", "BTREE", "HASH", "KEY_BLOCK_SIZE",
+]);
+
+function renderDdlHighlighted(ddl: string) {
+  const tokens = ddl.split(/(--[^\n]*|`[^`]*`|'(?:''|\\.|[^'\\])*'|\b[A-Za-z_][A-Za-z0-9_]*\b)/g);
+  return tokens.map((tok, i) => {
+    if (!tok) return null;
+    if (tok.startsWith("--")) return <span key={i} className="db-ddl-comment">{tok}</span>;
+    if (tok.startsWith("`")) return <span key={i} className="db-ddl-ident">{tok}</span>;
+    if (tok.startsWith("'")) return <span key={i} className="db-ddl-str">{tok}</span>;
+    if (DDL_KEYWORDS.has(tok.toUpperCase())) return <span key={i} className="db-ddl-kw">{tok}</span>;
+    return tok;
+  });
+}
+
 export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarget, onQuerySaved }: Props) {
   const { p, kind, name } = tab;
   const preview = previewOnly(p.engine),
@@ -1518,7 +1541,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                         {ddlCopied ? "已复制 DDL" : "复制 DDL"}
                       </button>
                     </div>
-                    <pre className="db-obj-info-ddl">{infoDdl || "-- 暂无建表语句"}</pre>
+                    <pre className="db-obj-info-ddl">{renderDdlHighlighted(infoDdl || "-- 暂无建表语句")}</pre>
                   </div>
                 )}
               </div>

@@ -594,6 +594,7 @@ async fn write(pool: Pools, sql: String) -> Result<Page, String> {
         Pools::Mysql(pool) => write_page!(pool, mysql_cell, validate_mysql),
     }
 }
+#[allow(dead_code)]
 async fn read(pool: Pools, sql: String, size: usize) -> Result<Page, String> {
     read_offset(pool, sql, size, 0).await
 }

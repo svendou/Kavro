@@ -961,10 +961,33 @@ export function DbGrid({
                             y: e.clientY,
                             items: [
                               {
+                                label: "复制列名",
+                                action: () => void writeText(name).catch((err) => fail(String(err))),
+                              },
+                              {
                                 label: frozenCount > visIdx ? "取消冻结列" : `冻结至此列 (前 ${visIdx + 1} 列)`,
+                                separated: true,
                                 action: () => setFrozenCount(frozenCount > visIdx ? 0 : visIdx + 1),
                               },
                               { label: "自适应此列宽", action: () => autoFitColumn(j) },
+                              {
+                                label: "隐藏此列",
+                                separated: true,
+                                disabled: visibleIndices.length <= 1,
+                                action: () =>
+                                  setHiddenCols((old) => {
+                                    const next = new Set(old);
+                                    if (columns.length - next.size > 1) next.add(name);
+                                    return next;
+                                  }),
+                              },
+                              {
+                                label: "仅显示此列",
+                                action: () => setHiddenCols(new Set(columns.filter((c) => c !== name))),
+                              },
+                              ...(hiddenCols.size > 0
+                                ? [{ label: "显示全部列", action: () => setHiddenCols(new Set()) }]
+                                : []),
                             ],
                           });
                         }}
