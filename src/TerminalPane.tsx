@@ -941,7 +941,7 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
             receivedOutput = false;
             receivedPrompt = false;
             setShellReady(false);
-            setStatus("正在连接 SSH 主机…");
+            setStatus(host.jump ? `正在经由跳板机 ${host.jump.name} 连接 SSH 主机…` : "正在连接 SSH 主机…");
             response = await request<OpenResult>("open_ssh", {
               ...args, host, freshTransport: pane.freshTransport, events: terminalEvents(),
             });

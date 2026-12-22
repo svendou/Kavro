@@ -2,12 +2,14 @@ import { Columns3, Star, Clock3, Radio, Folders, Trash2 } from "lucide-react";
 import { matchRank, readIds, remember, searchTerms } from "./workspaceSearch";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent, ReactNode, RefObject } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, FileUp, FolderPlus, Github, Home, Import, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileUp, FolderPlus, Github, Home, Import, Plus, RefreshCw, Search, Server, Zap } from "lucide-react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { assetFolderDragType, hasDesktop, hostDragType, request, rootGroup } from "./data";
 import type { Host } from "./data";
 import { ActionMenu, EmptyCard, folderDrop, FolderIcon, folderPlacement, IconButton, menuKeyPosition, moveByPointer, rowInsertion } from "./ui";
 import type { InsertSide, MenuItem } from "./ui";
 import { folderTree } from "./folders";
+import { jumpHostLabel } from "./sshJump";
 import type { Folder, MoveFolder } from "./folders";
 
 type LatencyResult = { status: "measured"; milliseconds: number } | { status: "timedOut" | "unreachable" };
@@ -75,11 +77,6 @@ type Props = {
 type SortKey = "name" | "latency" | "createdAt" | "expiresAt";
 type Anchor = { key: string; x: number; y: number; opener?: HTMLButtonElement };
 
-function address(host: Host) {
-  const hostname = host.hostname.includes(":") && !host.hostname.startsWith("[") ? "[" + host.hostname + "]" : host.hostname;
-  return hostname + ":" + host.port;
-}
-
 function createdDate(value?: string) {
   if (!value) return "—";
   const date = new Date(value);
@@ -131,6 +128,24 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
   const currentFolders = globalView ? [] : query
     ? tree.descendants().filter((folder) => tree.label(folder.id).toLocaleLowerCase().includes(query))
     : tree.children(currentGroup === rootGroup ? undefined : currentGroup);
+  const [copiedId, setCopiedId] = useState<string>();
+  const copyTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+  }, []);
+  function copyHostIp(e: MouseEvent, host: Host) {
+    e.stopPropagation();
+    const copy = hasDesktop
+      ? writeText(host.hostname)
+      : navigator.clipboard?.writeText(host.hostname);
+    void Promise.resolve(copy)
+      .then(() => {
+        setCopiedId(host.id);
+        if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopiedId(undefined), 1500);
+      })
+      .catch((err) => console.warn("复制主机地址失败:", err));
+  }
   const matchingHosts = useMemo(() => {
     const terms = searchTerms(query);
     const ranks = new Map<string, number>();
@@ -197,7 +212,9 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
     </>;
   }
   function hostName(host: Host) {
+    const jumpLabel = jumpHostLabel(host, hosts);
     return context(host.id, <><Server size={15} /><span>{host.name}</span>
+      {jumpLabel && <small className="asset-jump-badge" title={jumpLabel}>↗ {jumpLabel.replace(/^经由\s*/, "")}</small>}
       {connected.has(host.id) && <i className="status-dot connected" role="img" aria-label="已有连接" title="已有连接" />}</>,
       () => connect(host), actions(host), host.name, hostDragType);
   }
@@ -280,7 +297,7 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
       <table className="asset-table" role="table" aria-label="资产列表">
         <thead role="rowgroup"><tr role="row">
           {sortHeader("name", "名称")}{sortHeader("latency", "延迟")}
-          <th role="columnheader" scope="col" className="asset-address">主机地址</th><th role="columnheader" scope="col">用户</th>
+          <th role="columnheader" scope="col" className="asset-address">主机地址</th><th role="columnheader" scope="col" className="asset-port">端口</th><th role="columnheader" scope="col">用户</th>
           {sortHeader("createdAt", "创建时间")}{sortHeader("expiresAt", "到期时间")}
           <th role="columnheader" scope="col">备注</th>
         </tr></thead>
@@ -288,12 +305,12 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
           {parent && <tr role="row" className="asset-directory" onClick={(event) => activateRow(event, () => browse(parentGroup))}
             {...folderDrop(hostDragType, (id) => moveHost(id, parentGroup),
               folderPlacement(assetFolderDragType, tree, parentGroup === rootGroup ? undefined : parentGroup, moveFolder, true))}>
-            <td role="cell" colSpan={7}>{parentLink}</td></tr>}
+            <td role="cell" colSpan={8}>{parentLink}</td></tr>}
           {currentFolders.map((folder) => <tr role="row" className="asset-directory" key={folder.id} onContextMenu={(event) => entryContext(folder.id, event)}
             onClick={(event) => activateRow(event, () => browse(folder.id))}
             {...moveByPointer(assetFolderDragType, folder.id)}
             {...folderDrop(hostDragType, (id) => moveHost(id, folder.id),
-              folderPlacement(assetFolderDragType, tree, folder.id, moveFolder))}><td role="cell" colSpan={7}>
+              folderPlacement(assetFolderDragType, tree, folder.id, moveFolder))}><td role="cell" colSpan={8}>
             {context(folder.id, <><FolderIcon /><span>{query ? tree.label(folder.id) : folder.name}</span></>, () => browse(folder.id),
               folderMenu(folder.id), folder.name, assetFolderDragType)}
           </td></tr>)}
@@ -309,7 +326,20 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
                 <Star size={14} fill={starred.has(host.id) ? "currentColor" : "none"} />
               </button>{hostName(host)}
             </div></td><td role="cell"><LatencyValue latency={latency.get(host)} /></td>
-            <td role="cell" className="mono asset-address" title={address(host)}>{address(host)}</td>
+            <td role="cell" className="mono asset-address" title={`点击复制 ${host.hostname}`}>
+              <button
+                type="button"
+                className={"asset-copy-ip" + (copiedId === host.id ? " copied" : "")}
+                aria-label={`复制主机地址 ${host.hostname}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => copyHostIp(e, host)}
+              >
+                <span>{host.hostname}</span>
+                {copiedId === host.id ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+              </button>
+            </td>
+            <td role="cell" className="mono asset-port" title={String(host.port)}>{host.port}</td>
             <td role="cell" title={host.username}>{host.username}</td>
             <td role="cell" className="mono">{createdDate(host.createdAt)}</td>
             <td role="cell" className="mono">{host.expiresAt || "—"}</td><td role="cell" title={host.note}>{host.note || "—"}</td>

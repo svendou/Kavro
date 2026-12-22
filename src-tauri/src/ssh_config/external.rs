@@ -151,6 +151,7 @@ fn candidate(
         username: (!user.is_empty() && user != "<default>").then(|| user.to_owned()),
         key_file: None,
         needs_proxy: false,
+        proxy_jump: None,
         needs_key: false,
         group,
         note: None,

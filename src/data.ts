@@ -20,10 +20,11 @@ export type Host = {
   keyFile?: string;
   agent?: boolean;
   fingerprint?: string;
+  jumpHost?: string;
 };
 
 export type Auth = { secret: string; remember: boolean };
-export type Connection = Host & Partial<Auth> & { previousFingerprint?: string };
+export type Connection = Host & Partial<Auth> & { previousFingerprint?: string; jump?: Connection };
 export type Pane = { zoomSize?: number; id: string; source?: string; waitingForSource?: boolean; container?: string; host?: Connection; local?: boolean; freshTransport?: boolean };
 export type WorkspaceTab = {
   pinned?: boolean;

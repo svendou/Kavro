@@ -14,6 +14,7 @@ mod logs;
 mod settings;
 mod ssh;
 mod ssh_config;
+mod ssh_jump;
 mod storage;
 mod terminal;
 #[cfg(target_os = "windows")]

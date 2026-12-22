@@ -35,9 +35,10 @@ import { folderTree, type Folder, type MoveFolder } from "./folders";
 import { PasswordInput } from "./PasswordInput";
 import { localCalendarDate, rollExpiry, type ExpiryRenewal } from "./expiry";
 import { AssetsOverview } from "./AssetsOverview";
+import { jumpHostCandidates, jumpHostLabel } from "./sshJump";
 
-export function HostDialog({ initial, group, folders, ssh, dismiss, save, test }: {
-  initial: Host | null; group?: string; folders: Folder[]; ssh: Preferences["ssh"]; dismiss: () => void; save: (host: Host) => void;
+export function HostDialog({ initial, group, folders, hosts, ssh, dismiss, save, test }: {
+  initial: Host | null; group?: string; folders: Folder[]; hosts: Host[]; ssh: Preferences["ssh"]; dismiss: () => void; save: (host: Host) => void;
   test: (host: Connection) => Promise<string | undefined>;
 }) {
   const [expiresAt, setExpiresAt] = useState(initial?.expiresAt ?? "");
@@ -53,6 +54,14 @@ export function HostDialog({ initial, group, folders, ssh, dismiss, save, test }
   const [error, setError] = useState<string>();
   const [success, setSuccess] = useState<number>();
   const [profile] = useState(() => initial?.id ?? id());
+  const [selectedJump, setSelectedJump] = useState(initial?.jumpHost ?? "");
+  const jumpOptions = [
+    { value: "", label: "直连（不使用跳板机）" },
+    ...jumpHostCandidates(profile, hosts).map((h) => ({
+      value: h.id,
+      label: `${h.name} (${h.username}@${h.hostname}:${h.port})`,
+    })),
+  ];
   const verified = useRef<{ hostname: string; port: number; fingerprint?: string }>(undefined);
   async function submit(form: HTMLFormElement, testing = false) {
     if (pending) return;
@@ -78,6 +87,7 @@ export function HostDialog({ initial, group, folders, ssh, dismiss, save, test }
       agent: auth === "agent" || undefined,
       fingerprint: verified.current?.hostname === hostname && verified.current.port === port ? verified.current.fingerprint
         : initial?.hostname === hostname && initial.port === port ? initial.fingerprint : undefined,
+      jumpHost: selectedJump && jumpOptions.some((o) => o.value === selectedJump) ? selectedJump : undefined,
     };
     const secret = String(data.get("secret") ?? "") || undefined;
     setPending(true);
@@ -126,8 +136,8 @@ export function HostDialog({ initial, group, folders, ssh, dismiss, save, test }
               .catch((failure) => setError(message(failure)))}>浏览…</button>
           </div></div>}
         {auth !== "agent" && <PasswordInput key={auth} label={auth === "key" ? "私钥密码（可选）" : "密码"} host={!initial?.agent && auth === (initial?.keyFile ? "key" : "password") ? initial : null} />}
-        <details className="form-wide host-metadata" open={initial?.note || initial?.expiresAt ? true : undefined}>
-          <summary>备注与到期时间</summary>
+        <details className="form-wide host-metadata" open={initial?.note || initial?.expiresAt || initial?.jumpHost ? true : undefined}>
+          <summary>跳板机、备注与到期时间</summary>
           <div>
             <label>到期时间<input type="date" value={expiresAt} onChange={(event) => {
               setExpiresAt(event.target.value);
@@ -136,6 +146,9 @@ export function HostDialog({ initial, group, folders, ssh, dismiss, save, test }
             <div className="auth-field"><span>到期日自动顺延</span>
               <SelectField label="到期日自动顺延" value={expiryPeriod} disabled={!expiresAt} change={setExpiryPeriod}
                 options={[{ value: "off", label: "关闭" }, { value: "monthly", label: "每月" }, { value: "yearly", label: "每年" }]} />
+            </div>
+            <div className="auth-field form-wide"><span>跳板机（ProxyJump）</span>
+              <SelectField label="跳板机" value={selectedJump} options={jumpOptions} change={setSelectedJump} />
             </div>
             <label className="form-wide">备注<input name="note" maxLength={240} defaultValue={initial?.note} /></label>
           </div>
@@ -217,7 +230,7 @@ export function Assets({ hosts, folders, selected, connectedCounts, transferring
         {...moveByPointer(hostDragType, host.id)}
         onClick={(event) => { if (event.detail === 0) onPick(host); }}
         onDoubleClick={() => onPick(host)}
-        title={host.name + " · " + host.username + "@" + host.hostname + ":" + host.port + "（双击新建会话）"}>
+        title={host.name + " · " + host.username + "@" + host.hostname + ":" + host.port + (jumpHostLabel(host, hosts) ? " · " + jumpHostLabel(host, hosts) : "") + "（双击新建会话）"}>
         <span className={"host-badge" + (isConnected ? " connected" : "")} aria-hidden="true">
           <Server size={13} />
         </span>

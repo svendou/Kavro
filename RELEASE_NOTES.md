@@ -1,17 +1,12 @@
-# Kavro v0.7.49
+# Kavro v0.7.50
 
-修复 `v0.7.48` 代码审查报告全部前端问题（10/11 项）：
-
-- **P1**：
-  - `dbSchemaDiff.ts` / `DbToolsModal.tsx`：新增 `rewriteCreateTableSchema`，将跨 schema 建表 DDL 重写为目标 schema 并附加核查注释。
-- **P2**：
-  - `DbGrid.tsx`：普通 `ArrowDown` / `ArrowUp` 接入虚拟窗口导航，跨窗口自动滚动并恢复单元格焦点。
-  - `dbGridPrefs.ts`：`loadGridViewPref` 自动将旧 `|` 分隔 key 迁移至 JSON 结构化 key 并删除旧项。
-  - `database-grid.css` / `database-overrides.css`：`contain-intrinsic-size` 跟随 `--db-row-height` 密度变量（23px / 28px / 35px）。
-  - `DbMetaModals.tsx`（`DataDictionaryModal`）：引入 `runIdRef` 代次守卫，取消立即退出 `busy`；新增 `scanTotal` 修复重试失败表进度分母。
-  - `DbAnalysisModals.tsx`（`ErDiagramModal`）：跟踪 `failedTables`，存在失败表时不缓存不完整结果并显示提示。
-  - `dbSqlHelpers.ts` / `DbDocument.tsx`：新增 `containsDdlStatement`，仅在真实 DDL 语句执行成功后派发 `kavro-db-ddl` 并刷新目录。
-- **P3**：
-  - `DbWorkspaceInlineModals.tsx`：钳制 `activeJumpIdx`，防止列表缩短后 `Enter` / 上下键越界。
-  - `DbToolsModal.tsx`：统一复用 `dbProfiles.driver()` 作为引擎别名单一数据源。
-- **验证**：`npm run lint` 通过、**83 / 83 单元测试通过**、`tsc --noEmit` 0 错误。
+- **SSH 跳板机（ProxyJump / 多跳转发）**：
+  - Rust 后端新增独立模块 `src-tauri/src/ssh_jump.rs`，通过跳板会话的 `channel_open_direct_tcpip` 隧道建立二次 SSH 握手，支持最多 5 跳递归转发、连接复用键隔离（`jump_id`）与跳板会话生命周期管理。
+  - 前端新增纯逻辑模块 `src/sshJump.ts`（含 6 项单测）：提供跳板候选防环过滤、多跳链路构建、`ProxyJump` 别名映射、依赖主机查询清理与 `ssh -J` 命令生成。
+  - 主机配置弹窗新增「跳板机（ProxyJump）」下拉选择；终端连接状态栏显示「正在经由跳板机 … 连接 SSH 主机」。
+  - 导入 `~/.ssh/config` 自动识别并映射 `ProxyJump` 别名；删除被依赖的跳板机时显示提醒并自动清理悬空引用。
+- **资产列表体验升级**：
+  - `AssetsOverview.tsx` 将「主机地址」拆分为 **主机地址** 与 **端口** 两列（同步更新 8 列 `subgrid` 与窄屏响应式布局）。
+  - 主机地址支持一键点击复制 IP（悬停展示复制图标、点击绿色对勾反馈）。
+  - 主机名旁展示轻量跳板小标签（`↗ 跳板名`），右键菜单新增「复制 SSH 命令」（自动拼接 `-J` 多跳参数与 `-p` 端口）。
+- **验证**：`npm run lint` 通过、**89 / 89 单元测试通过**、`tsc --noEmit` 0 错误。

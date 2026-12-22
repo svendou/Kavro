@@ -37,15 +37,15 @@
   .workspace-scopes > .workspace-columns[aria-pressed] { display: inline-flex; }
   [data-full-columns="false"] .asset-table {
     min-width: 0;
-    grid-template-columns: 10px minmax(120px, 1.1fr) 8px 58px 8px minmax(110px, 1.6fr) 8px minmax(48px, .6fr) 0 0 0 0 8px minmax(56px, .7fr) 10px;
+    grid-template-columns: 10px minmax(110px, 1.1fr) 8px 56px 8px minmax(100px, 1.4fr) 6px 46px 8px minmax(44px, .6fr) 0 0 0 0 8px minmax(56px, .7fr) 10px;
   }
-  [data-full-columns="false"] .asset-table tr > :is(:nth-child(5), :nth-child(6)) { display: none; }
+  [data-full-columns="false"] .asset-table tr > :is(:nth-child(6), :nth-child(7)) { display: none; }
 }
 @container (max-width: 490px) {
   [data-full-columns="false"] .asset-table {
-    grid-template-columns: 8px minmax(96px, 1fr) 0 0 6px minmax(84px, 1.2fr) 6px minmax(42px, .5fr) 0 0 0 0 0 0 8px;
+    grid-template-columns: 8px minmax(96px, 1fr) 0 0 6px minmax(84px, 1.2fr) 0 0 6px minmax(42px, .5fr) 0 0 0 0 0 0 8px;
   }
-  [data-full-columns="false"] .asset-table tr > :is(:nth-child(2), :nth-child(7)) { display: none; }
+  [data-full-columns="false"] .asset-table tr > :is(:nth-child(2), :nth-child(4), :nth-child(8)) { display: none; }
 }
 .workspace-host { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .workspace-star { flex: none; min-height: 24px; width: 24px; padding: 0; }

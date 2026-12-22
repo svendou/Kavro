@@ -57,6 +57,8 @@ pub struct Connection {
     secret: Option<String>,
     #[serde(default)]
     remember: bool,
+    #[serde(default)]
+    jump: Option<Box<Connection>>,
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq, Eq)]
@@ -77,6 +79,7 @@ pub struct ConnectionIdentity {
     key_file: Option<String>,
     agent: bool,
     settings: ConnectSettings,
+    jump_id: Option<String>,
 }
 
 impl Connection {
@@ -90,6 +93,7 @@ impl Connection {
             key_file: self.key_file.clone().filter(|path| !path.trim().is_empty()),
             agent: self.agent,
             settings: self.settings.clone(),
+            jump_id: self.jump.as_ref().map(|j| j.id.clone()),
         })
     }
 
@@ -170,6 +174,7 @@ pub struct Remote {
     pub hostname: String,
     pub host_fingerprint: String,
     pub handle: Arc<client::Handle<CheckKey>>,
+    _jump: Option<Box<Remote>>,
     reuse: Option<(ConnectionIdentity, u64)>,
     terminal_open: Arc<tokio::sync::Semaphore>,
     closing: Arc<tokio::sync::Notify>,
@@ -292,11 +297,17 @@ async fn connect_tcp(hostname: &str, port: u16) -> std::io::Result<TcpStream> {
 }
 
 impl Remote {
-    fn authenticated(hostname: &str, host_fingerprint: String, handle: client::Handle<CheckKey>) -> Self {
+    fn authenticated(
+        hostname: &str,
+        host_fingerprint: String,
+        handle: client::Handle<CheckKey>,
+        jump: Option<Box<Remote>>,
+    ) -> Self {
         Self {
             hostname: hostname.to_owned(),
             host_fingerprint,
             handle: Arc::new(handle),
+            _jump: jump,
             reuse: None,
             terminal_open: Arc::new(tokio::sync::Semaphore::new(1)),
             closing: Arc::new(tokio::sync::Notify::new()),
@@ -323,6 +334,27 @@ impl Remote {
         host: Connection,
         report: impl Fn(StartupStage),
     ) -> Reply<Result<(Self, Option<String>), OpenResult>> {
+        Self::connect_with_depth(host, 0, report).await
+    }
+
+    fn connect_jump(
+        jump: Connection,
+        depth: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Reply<Self>> + Send>> {
+        Box::pin(async move {
+            match Self::connect_with_depth(jump, depth, |_| {}).await? {
+                Ok((remote, _)) => Ok(remote),
+                Err(open_res) => Err(crate::ssh_jump::map_jump_open_result(open_res)),
+            }
+        })
+    }
+
+    async fn connect_with_depth(
+        host: Connection,
+        depth: usize,
+        report: impl Fn(StartupStage),
+    ) -> Reply<Result<(Self, Option<String>), OpenResult>> {
+        crate::ssh_jump::check_jump_depth(depth)?;
         let hostname = host.hostname.trim();
         let username = host.username.trim();
         if hostname.is_empty() || username.is_empty() || host.port == 0 {
@@ -342,17 +374,28 @@ impl Remote {
         });
         report(StartupStage::Connecting);
         let deadline = tokio::time::Instant::now() + timeout;
-        let socket = tokio::time::timeout_at(deadline, connect_tcp(hostname, host.port))
-            .await
-            .map_err(|_| "连接 SSH 主机超时".to_owned())?
-            .map_err(|error| format!("连接 SSH 主机失败 · {error}"))?;
-        // connect_stream receives an existing socket and does not set TCP_NODELAY.
-        let _ = socket.set_nodelay(true);
-        report(StartupStage::Handshake);
-        let connection =
-            tokio::time::timeout_at(deadline, client::connect_stream(config, socket, verifier))
+        let (connection, jump_remote) = if let Some(jump_host) = host.jump {
+            let jump_remote = Self::connect_jump(*jump_host, depth + 1).await?;
+            let stream =
+                crate::ssh_jump::open_jump_tunnel(&jump_remote, hostname, host.port, deadline).await?;
+            report(StartupStage::Handshake);
+            let conn = tokio::time::timeout_at(deadline, client::connect_stream(config, stream, verifier))
                 .await
                 .map_err(|_| "SSH 握手超时".to_owned())?;
+            (conn, Some(Box::new(jump_remote)))
+        } else {
+            let socket = tokio::time::timeout_at(deadline, connect_tcp(hostname, host.port))
+                .await
+                .map_err(|_| "连接 SSH 主机超时".to_owned())?
+                .map_err(|error| format!("连接 SSH 主机失败 · {error}"))?;
+            // connect_stream receives an existing socket and does not set TCP_NODELAY.
+            let _ = socket.set_nodelay(true);
+            report(StartupStage::Handshake);
+            let conn = tokio::time::timeout_at(deadline, client::connect_stream(config, socket, verifier))
+                .await
+                .map_err(|_| "SSH 握手超时".to_owned())?;
+            (conn, None)
+        };
         let mut handle = match connection {
             Ok(handle) => handle,
             Err(error) => {
@@ -463,7 +506,7 @@ impl Remote {
         } else {
             None
         };
-        Ok(Ok((Self::authenticated(hostname, host_fingerprint, handle), warning)))
+        Ok(Ok((Self::authenticated(hostname, host_fingerprint, handle, jump_remote), warning)))
     }
 
     pub async fn open_terminal_channel(

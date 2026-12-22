@@ -3,10 +3,11 @@ import { id, message, request, rootGroup } from "./data";
 import type { Host } from "./data";
 import type { Preferences } from "./preferences";
 import { Modal } from "./ui";
+import { resolveImportedJumpHosts } from "./sshJump";
 
 type Candidate = {
   name: string; hostname: string; port?: number; username?: string; keyFile?: string; needsProxy: boolean;
-  group?: string; note?: string; needsKey: boolean;
+  proxyJump?: string; group?: string; note?: string; needsKey: boolean;
 };
 type Preview = { hosts: Candidate[]; extended: boolean; source: string; skipped: number };
 
@@ -74,13 +75,14 @@ export function SshImport({ existing, ssh, external, close, save }: {
           const item = host(row);
           const duplicate = existingKeys.has(profileKey(item));
           const blocked = row.needsProxy || duplicate;
-          const reason = row.needsProxy ? "需要跳板机或自定义代理" : duplicate ? "已存在" : row.needsKey ? "连接前请选择私钥" : "";
+          const reason = row.needsProxy ? "需要自定义代理命令" : duplicate ? "已存在" : row.needsKey ? "连接前请选择私钥" : "";
           return <label className="ssh-import-row" key={index}>
             <input type="checkbox" disabled={blocked} checked={!blocked && selected.includes(index)}
               onChange={(event) => setSelected(event.target.checked ? [...selected, index] : selected.filter((value) => value !== index))} />
             <span><strong>{row.name}</strong><small className="mono muted">
               {item.group === rootGroup ? "" : item.group + " · "}{item.username}@{item.hostname}:{item.port}</small>
               {row.note && <small className="muted" title={row.note}>{row.note}</small>}
+              {row.proxyJump && <small className="muted" title={row.proxyJump}>跳板机 · {row.proxyJump}</small>}
               {row.keyFile && <small className="mono muted" title={row.keyFile}>私钥路径 · {row.keyFile}</small>}
             </span>
             {reason && <small className="muted">{reason}</small>}
@@ -93,10 +95,13 @@ export function SshImport({ existing, ssh, external, close, save }: {
       <span className="spacer" />
       <button type="button" className="pill" onClick={close}>取消</button>
       <button type="button" className="pill primary" disabled={loading || !selectedRows.length} onClick={() => {
-        if (selectedRows.length) save(selectedRows.map((row) => {
-          const { name, hostname, port, username, group, keyFile, note } = host(row);
-          return { id: id(), name, hostname, port, username, group, keyFile, note };
-        }));
+        if (selectedRows.length) {
+          const draft = selectedRows.map((row) => {
+            const { name, hostname, port, username, group, keyFile, note } = host(row);
+            return { id: id(), name, hostname, port, username, group, keyFile, note, proxyJump: row.proxyJump };
+          });
+          save(resolveImportedJumpHosts(draft, existing));
+        }
       }}>导入 {selectedRows.length} 台主机</button>
     </footer>
   </Modal>;

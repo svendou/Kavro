@@ -15,6 +15,8 @@ pub struct Candidate {
     username: Option<String>,
     key_file: Option<String>,
     needs_proxy: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proxy_jump: Option<String>,
     group: Option<String>,
     note: Option<String>,
     needs_key: bool,
@@ -87,11 +89,14 @@ fn parse(source: &str) -> Import {
                 .copied()
                 .unwrap_or(&name)
                 .replace("%h", &name);
-            let needs_proxy = ["proxyjump", "proxycommand"].iter().any(|key| {
-                effective
-                    .get(key)
-                    .is_some_and(|value| !value.eq_ignore_ascii_case("none"))
-            });
+            let proxy_jump = effective
+                .get("proxyjump")
+                .copied()
+                .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none"))
+                .map(str::to_owned);
+            let needs_proxy = effective
+                .get("proxycommand")
+                .is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none"));
             let port = effective
                 .get("port")
                 .and_then(|value| value.parse::<u16>().ok())
@@ -107,6 +112,7 @@ fn parse(source: &str) -> Import {
                 username,
                 key_file,
                 needs_proxy,
+                proxy_jump,
                 group: None,
                 note: None,
                 needs_key: false,
@@ -217,7 +223,8 @@ mod tests {
         assert_eq!(result.hosts[0].hostname, "web.example.test");
         assert_eq!(result.hosts[0].port, Some(2222));
         assert_eq!(result.hosts[1].port, None);
-        assert!(result.hosts[1].needs_proxy);
+        assert!(!result.hosts[1].needs_proxy);
+        assert_eq!(result.hosts[1].proxy_jump.as_deref(), Some("bastion"));
         assert!(result.extended);
     }
 }

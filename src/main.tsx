@@ -42,6 +42,7 @@ import type { ExpiryRenewal } from "./expiry";
 import { useAutomaticSync } from "./automaticSync";
 import { useWindowSizing } from "./windowSizing";
 import { Assets, BroadcastDialog, CredentialPrompt, HostDialog, type BroadcastTarget, type Prompt } from "./AppShellComponents";
+import { attachJumpConnection, buildSshCommand, clearDeletedJumpHost, dependentJumpHosts } from "./sshJump";
 
 const QuickCommands = lazy(() => import("./QuickCommands").then(m => ({ default: m.QuickCommands })));
 const Telemetry = lazy(() => import("./Inspector").then(m => ({ default: m.Telemetry })));
@@ -79,10 +80,11 @@ function sameSshHost(current: Host | undefined, saved: Host) {
     && Boolean(current.agent) === Boolean(saved.agent);
 }
 
-function sshTab(host: Connection): WorkspaceTab {
-  const { secret: _secret, remember: _remember, previousFingerprint: _previous, ...profile } = host;
+function sshTab(host: Connection, allHosts?: readonly Host[], sshSettings?: Preferences["ssh"]): WorkspaceTab {
+  const { secret: _secret, remember: _remember, previousFingerprint: _previous, jump: _jump, ...profile } = host;
+  const resolved: Connection = allHosts ? attachJumpConnection(host, allHosts, sshSettings) : host;
   const key = id();
-  return { id: key, name: host.name, host: profile, panes: [{ id: key, host }], tree: key, focusedPaneId: key };
+  return { id: key, name: host.name, host: profile, panes: [{ id: key, host: resolved }], tree: key, focusedPaneId: key };
 }
 
 function localTab(): WorkspaceTab {
@@ -112,7 +114,7 @@ function App() {
   const assetTree = useMemo(() => folderTree(folders), [folders]);
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() => {
     const host = hosts.find((host) => host.id === initialProfile);
-    return host ? [sshTab(host)] : [];
+    return host ? [sshTab(host, hosts, preferences.ssh)] : [];
   });
   const [tabContext, setTabContext] = useState<{ id: string; x: number; y: number }>();
   const [renameTab, setRenameTab] = useState<WorkspaceTab>();
@@ -412,7 +414,7 @@ function App() {
   }, []);
 
   async function testConnection(host: Connection) {
-    const candidate = { ...host, settings: preferences.ssh, remember: false };
+    const candidate: Connection & { settings: Preferences["ssh"] } = { ...attachJumpConnection(host, hosts, preferences.ssh), settings: preferences.ssh, remember: false };
     const testId = id();
     let result = await request<OpenResult>("test_ssh", { host: candidate });
     if (result.type === "unverified") {
@@ -533,7 +535,10 @@ function App() {
     setRemovingHost(true);
     setRemovalError("");
     try {
-      await commitConfig({ [hostPrefix + host.id]: null }, []);
+      const cleared = clearDeletedJumpHost(host.id, hosts);
+      const patch: Record<string, Host | null> = { [hostPrefix + host.id]: null };
+      for (const h of cleared) patch[hostPrefix + h.id] = h;
+      await commitConfig(patch, []);
       setHosts(readHosts());
       setRemoval(undefined);
     } catch (error) {
@@ -687,7 +692,7 @@ function App() {
       const next = replacements.get(pane.id);
       if (!next) return pane;
       // Open through the credential-aware entry point even if a sibling is online.
-      if (pane.id === paneId) return { id: next, host, freshTransport: true, zoomSize: pane.zoomSize };
+      if (pane.id === paneId) return { id: next, host: attachJumpConnection(host, hosts, preferences.ssh), freshTransport: true, zoomSize: pane.zoomSize };
       return { id: next, source: fresh, waitingForSource: true };
     });
     if (automatic) reconnectAttempts.current.set(entry.id, (reconnectAttempts.current.get(entry.id) ?? 0) + 1);
@@ -701,7 +706,7 @@ function App() {
   }
 
   function pickHost(host: Host) {
-    activate(sshTab(host));
+    activate(sshTab(host, hosts, preferences.ssh));
     setDock((current) => current === "full" ? "split" : current);
   }
   function closeTab(key: string) {
@@ -927,7 +932,7 @@ function App() {
       else if (chord === preferences.hotkeys.focusDown && tab) focusSplit("column", 1);
       else if (chord === preferences.hotkeys.closeTab && tab) closeTab(tab.id);
       else if (chord === preferences.hotkeys.newTab) {
-        if (tab?.host && !home) activate(sshTab(tab.host)); else openLocal();
+        if (tab?.host && !home) activate(sshTab(tab.host, hosts, preferences.ssh)); else openLocal();
       }
       else if (chord === preferences.hotkeys.moveLeft && tab) moveTab(-1);
       else if (chord === preferences.hotkeys.moveRight && tab) moveTab(1);
@@ -973,7 +978,7 @@ function App() {
       if (payload === "close-tab" && tab) closeTab(tab.id);
       if (payload === "new-host") addHost();
       if (payload === "new-tab") {
-        if (tab?.host && !home) activate(sshTab(tab.host)); else openLocal();
+        if (tab?.host && !home) activate(sshTab(tab.host, hosts, preferences.ssh)); else openLocal();
       }
       if (payload === "fullscreen") {
         windowAction(async () => current.setFullscreen(!await current.isFullscreen()));
@@ -992,7 +997,7 @@ function App() {
   function hostActions(host: Host): MenuItem[] {
     return [
       { label: "打开终端", action: () => pickHost(host) },
-      { label: "在新标签连接", action: () => activate(sshTab(host)) },
+      { label: "在新标签连接", action: () => activate(sshTab(host, hosts, preferences.ssh)) },
       { label: "在新窗口连接", action: () => openWindow(host) },
       { label: "测量延迟", action: () => { void assetLatency.measure([host]).then((result) => {
         if (result) notify(host.name + " · " + (result.status === "measured" ? result.milliseconds + " ms" : result.status === "timedOut" ? "超时" : "不可达"));
@@ -1000,6 +1005,10 @@ function App() {
       { label: "复制连接地址", action: () => {
         const address = host.hostname.includes(":") && !host.hostname.startsWith("[") ? "[" + host.hostname + "]" : host.hostname;
         void writeText(host.username + "@" + address + ":" + host.port).then(() => notify("已复制连接地址")).catch((error) => notify(message(error)));
+      } },
+      { label: "复制 SSH 命令", action: () => {
+        const cmd = buildSshCommand(host, hosts);
+        void writeText(cmd).then(() => notify("已复制 SSH 命令")).catch((error) => notify(message(error)));
       } },
       { label: "编辑主机", separated: true, action: () => setHostDialog(host) },
       { label: "移动到文件夹", action: () => setMoveDialog({ host, group: host.group }) },
@@ -1385,7 +1394,7 @@ function App() {
       </form>
     </Modal>}
 
-    {hostDialog !== undefined && <HostDialog initial={hostDialog} group={newGroup} folders={folders} ssh={preferences.ssh} dismiss={() => setHostDialog(undefined)}
+    {hostDialog !== undefined && <HostDialog initial={hostDialog} group={newGroup} folders={folders} hosts={hosts} ssh={preferences.ssh} dismiss={() => setHostDialog(undefined)}
       save={saveHost} test={testConnection} />}
     {folderDialog && <Modal title={folderDialog.rename ? "重命名文件夹" : folderDialog.parent ? "新建子文件夹" : "新建文件夹"} dismiss={() => setFolderDialog(undefined)}>
       <form className="folder-form" onSubmit={addFolder}>
@@ -1457,6 +1466,14 @@ function App() {
     {removal && <Modal title="移除 SSH 主机" dismiss={() => { if (!removingHost) setRemoval(undefined); }}>
       <div className="dialog-content">
         <p>移除「{removal.name}」的连接配置和已保存的凭据，并关闭该主机的会话？</p>
+        {(() => {
+          const deps = dependentJumpHosts(removal.id, hosts);
+          return deps.length > 0 ? (
+            <p className="inline-error" role="alert">
+              注意：有 {deps.length} 台主机正将其作为跳板机（{deps.slice(0, 3).map((h) => h.name).join("、")}{deps.length > 3 ? "…" : ""}），移除后这些主机将恢复为直连。
+            </p>
+          ) : null;
+        })()}
         {removalError && <p className="inline-error" role="alert">{removalError}</p>}
       </div>
       <footer className="dialog-actions">
