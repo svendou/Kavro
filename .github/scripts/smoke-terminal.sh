@@ -67,7 +67,7 @@ type_text "kavro-smoke"
 xdotool key Tab Tab
 type_text "$password"
 # Save the profile separately, then open it from the asset workbench.
-xdotool key Tab Tab Tab space Tab Tab Return
+xdotool key Tab Tab space Tab Tab Return
 config_file="$test_dir/config/com.svendou.kavro/config.json"
 timeout 20 bash -c 'until grep -Fq Integration "$1"; do sleep .1; done' _ "$config_file" || report_wait_failure "$?" "saved Integration profile"
 xdotool key ctrl+shift+f
