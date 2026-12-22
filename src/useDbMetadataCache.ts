@@ -3,9 +3,36 @@ export type CacheEntry<T> = {
   expiresAt: number;
 };
 
-export function createMetadataCache<T>(ttlMs = 60_000, now: () => number = () => Date.now()) {
+type PrefixInvalidatable = {
+  invalidatePrefix(prefix: string): number;
+  clear(): void;
+};
+
+const cacheRegistry = new Set<PrefixInvalidatable>();
+
+export function clearProfileCaches(profileId: string): number {
+  if (!profileId) return 0;
+  const prefix = `${profileId}|`;
+  let removed = 0;
+  for (const cache of cacheRegistry) {
+    removed += cache.invalidatePrefix(prefix);
+  }
+  return removed;
+}
+
+export function clearAllMetadataCaches(): void {
+  for (const cache of cacheRegistry) {
+    cache.clear();
+  }
+}
+
+export function createMetadataCache<T>(
+  ttlMs = 60_000,
+  now: () => number = () => Date.now(),
+  register = true,
+) {
   const entries = new Map<string, CacheEntry<T>>();
-  return {
+  const cache = {
     get(key: string): T | undefined {
       const hit = entries.get(key);
       if (!hit) return undefined;
@@ -21,6 +48,16 @@ export function createMetadataCache<T>(ttlMs = 60_000, now: () => number = () =>
     invalidate(key: string): void {
       entries.delete(key);
     },
+    invalidatePrefix(prefix: string): number {
+      let removed = 0;
+      for (const key of entries.keys()) {
+        if (key.startsWith(prefix)) {
+          entries.delete(key);
+          removed += 1;
+        }
+      }
+      return removed;
+    },
     clear(): void {
       entries.clear();
     },
@@ -28,6 +65,8 @@ export function createMetadataCache<T>(ttlMs = 60_000, now: () => number = () =>
       return entries.size;
     },
   };
+  if (register) cacheRegistry.add(cache);
+  return cache;
 }
 
 export function buildMetaCacheKey(

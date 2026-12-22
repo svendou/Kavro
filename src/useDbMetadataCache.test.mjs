@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache.ts";
+import { buildMetaCacheKey, clearAllMetadataCaches, clearProfileCaches, createMetadataCache } from "./useDbMetadataCache.ts";
 
 test("createMetadataCache returns hit before TTL and expires after TTL", () => {
   let clock = 1000;
@@ -28,4 +28,18 @@ test("createMetadataCache supports invalidate and clear", () => {
 test("buildMetaCacheKey produces deterministic pipe-delimited keys", () => {
   assert.equal(buildMetaCacheKey("p1", "app", "public", "users"), "p1|app|public|users");
   assert.equal(buildMetaCacheKey("p1"), "p1|||");
+});
+
+test("clearProfileCaches invalidates only matching profile keys across registered caches", () => {
+  clearAllMetadataCaches();
+  const c1 = createMetadataCache(10_000);
+  const c2 = createMetadataCache(10_000);
+  c1.set(buildMetaCacheKey("p1", "db", "public", "users"), 1);
+  c1.set(buildMetaCacheKey("p2", "db", "public", "users"), 2);
+  c2.set(buildMetaCacheKey("p1", "db", "public", "er"), 3);
+  assert.equal(clearProfileCaches("p1"), 2);
+  assert.equal(c1.get(buildMetaCacheKey("p1", "db", "public", "users")), undefined);
+  assert.equal(c1.get(buildMetaCacheKey("p2", "db", "public", "users")), 2);
+  assert.equal(c2.get(buildMetaCacheKey("p1", "db", "public", "er")), undefined);
+  clearAllMetadataCaches();
 });

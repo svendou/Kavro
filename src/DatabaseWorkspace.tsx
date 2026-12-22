@@ -38,6 +38,8 @@ import { DbDocument } from "./DbDocument";
 import { cleanProfiles, savedKey, ports, driver, recoverProfiles, type SshSessionOption } from "./dbProfiles";
 import { loadSessionTabs, saveSessionTabs, type SessionTabSnapshot } from "./useDbSessionTabs";
 import { DbErrorBanner } from "./DbModalFeedback";
+import { clearProfileCaches } from "./useDbMetadataCache";
+import type { DbToolModalState } from "./dbWorkspaceTypes";
 import { updateConfig } from "./settings";
 import { dump, download } from "./dbDump";
 import { targetLabel } from "./dbClient";
@@ -217,32 +219,7 @@ export function DatabaseWorkspace({
   const [menu, setMenu] = useState<Menu>();
   const [confirm, setConfirm] = useState<{ message: string; run: () => void }>();
   const [renamingQuery, setRenamingQuery] = useState<{ scopeKey: string; item: SavedQuery; draft: string }>();
-  const [toolModal, setToolModal] = useState<
-    | { kind: "createTable"; p: Target }
-    | { kind: "runSqlFile"; p: Target }
-    | { kind: "importData"; p: Target; table: string }
-    | { kind: "findInDb"; p: Target; tables: string[] }
-    | { kind: "processlist"; p: Target }
-    | { kind: "schemaDiff"; p: Target }
-    | { kind: "objectInfo"; p: Target; table?: string }
-    | { kind: "copyTable"; p: Target; table: string }
-    | { kind: "dataTransfer"; p: Target; table: string }
-    | { kind: "createDatabase"; p: Target }
-    | { kind: "dataDictionary"; p: Target; tables: string[] }
-    | { kind: "tableSpace"; p: Target }
-    | { kind: "erDiagram"; p: Target; tables: string[] }
-    | { kind: "dataDiff"; p: Target; table: string }
-    | { kind: "redisNewKey"; p: Target }
-    | { kind: "redisInfo"; p: Target }
-    | { kind: "redisBigKeys"; p: Target; keys: string[] }
-    | { kind: "mockData"; p: Target; table: string }
-    | { kind: "userGrants"; p: Target }
-    | { kind: "redisPubSub"; p: Target }
-    | { kind: "backupPresets"; p: Target }
-    | { kind: "redisScan"; p: Target; pattern: string }
-    | { kind: "shortcuts" }
-    | { kind: "renameTable"; p: Target; table: string; draft: string }
-  >();
+  const [toolModal, setToolModal] = useState<DbToolModalState>();
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
   const [quickJumpQuery, setQuickJumpQuery] = useState("");
   const [quickJumpIdx, setQuickJumpIdx] = useState(0);
@@ -374,6 +351,7 @@ export function DatabaseWorkspace({
   }
   function disconnect(id: string) {
     cancelAttempt(id);
+    clearProfileCaches(id);
     epochs.current.set(id, (epochs.current.get(id) ?? 0) + 1);
     closeTabs(tabs.filter((t) => t.p.id === id));
     setNodes((old) => Object.fromEntries(Object.entries(old).filter(([, n]) => n.p.id !== id)));
@@ -1852,6 +1830,7 @@ export function DatabaseWorkspace({
               p={toolModal.p}
               dismiss={() => setToolModal(undefined)}
               created={async (tableName) => {
+                clearProfileCaches(toolModal.p.id);
                 await fetchCatalog(toolModal.p);
                 open(toolModal.p, "table", tableName);
               }}
@@ -1862,6 +1841,7 @@ export function DatabaseWorkspace({
               p={toolModal.p}
               dismiss={() => setToolModal(undefined)}
               done={async () => {
+                clearProfileCaches(toolModal.p.id);
                 await fetchCatalog(toolModal.p);
               }}
             />
@@ -1872,6 +1852,7 @@ export function DatabaseWorkspace({
               table={toolModal.table}
               dismiss={() => setToolModal(undefined)}
               done={async () => {
+                clearProfileCaches(toolModal.p.id);
                 await fetchCatalog(toolModal.p);
               }}
             />
@@ -1986,6 +1967,7 @@ export function DatabaseWorkspace({
               table={toolModal.table}
               dismiss={() => setToolModal(undefined)}
               done={async () => {
+                clearProfileCaches(toolModal.p.id);
                 await fetchCatalog(toolModal.p);
               }}
             />

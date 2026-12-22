@@ -1,5 +1,6 @@
-# Kavro v0.7.41
+# Kavro v0.7.42
 
-- **统一元数据缓存 Key 构造与多弹窗缓存闭环**：新增 `buildMetaCacheKey`（含单测，总计 50 项）；为 `ObjectInfoModal`、`DataDictionaryModal`、`SchemaDiffModal`、`TableSpaceModal`（PG/MySQL 双分支）接入 TTL 缓存及手动刷新/强制重算按钮，高延迟 SSH 跳板机场景下体验更顺畅。
-- **数据字典导出完整性提醒**：`DataDictionaryModal` 现记录跳过的表数量并输出告警日志，若部分表读取失败会保留弹窗明确提示，避免静默关闭误导用户。
-- **补齐剩余错误与风险提示可访问性**：将 `DbDesignGrid.tsx`（3 处）、`DbAiModal.tsx`（1 处）统一替换为 `<DbErrorBanner />`，并为 `Inspector.tsx` 与 `main.tsx` 中的删除风险提示框补齐 `role="alert"`。
+- **全局元数据缓存注册表与自动失效**：`useDbMetadataCache.ts` 新增 `invalidatePrefix`、`clearProfileCaches` 与 `clearAllMetadataCaches`，5 大元数据弹窗缓存自动注册，在断开连接、新建表及工具弹窗执行变更后自动清除对应连接缓存。
+- **数据表行窗口虚拟渲染**：新增 `src/dbVirtualWindow.ts`（含单测，总计 53 项），`DbGrid.tsx` 在超过 200 行时自动启用虚拟窗口渲染，并在切换表/分页/结果集时自动复位滚动条至顶部。
+- **抽离工作区弹窗联合类型**：将 24 种 `toolModal` 类型提取至 `src/dbWorkspaceTypes.ts`。
+- **新增发布前自检脚本**：提供 `scripts/pre-release-check.sh`（自动 `rebase origin/main`、`npm test`、`tsc --noEmit`），避免与 CI 自动提交分叉。

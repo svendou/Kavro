@@ -30,6 +30,7 @@ import {
 import { ActionMenu, type MenuItem, IconButton, Modal, SelectField } from "./ui";
 import { DbGridColsModal } from "./DbGridColsModal";
 import { DbErrorBanner } from "./DbModalFeedback";
+import { computeVirtualWindow } from "./dbVirtualWindow";
 import { request } from "./data";
 import { ident, quoteIdent, targetLabel, wire, type Page, type Target } from "./dbClient";
 
@@ -219,6 +220,26 @@ export function DbGrid({
 
   const width = (j: number) => widths?.[j] ?? 160;
   const ids = useMemo(() => Object.keys(rows).map(Number).concat(extra), [rows, extra]);
+  const gridScrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
+  useEffect(() => {
+    setScrollTop(0);
+    if (gridScrollRef.current) gridScrollRef.current.scrollTop = 0;
+  }, [columnSignature, rows]);
+  const virtualEnabled = ids.length > 200;
+  const vWin = useMemo(
+    () =>
+      virtualEnabled
+        ? computeVirtualWindow(ids.length, scrollTop, viewportHeight, 28, 12)
+        : { start: 0, end: ids.length, offsetTop: 0, totalHeight: ids.length * 28 },
+    [virtualEnabled, ids.length, scrollTop, viewportHeight],
+  );
+  const renderedIds = useMemo(
+    () => (virtualEnabled ? ids.slice(vWin.start, vWin.end) : ids),
+    [virtualEnabled, ids, vWin.start, vWin.end],
+  );
+  const bottomSpacer = virtualEnabled ? Math.max(0, vWin.totalHeight - vWin.end * 28) : 0;
 
   function autoFitColumn(j: number) {
     const colName = columns[j] ?? "";
@@ -934,7 +955,18 @@ export function DbGrid({
             );
           })()
         ) : (
-          <div className="db-grid">
+          <div
+            ref={gridScrollRef}
+            className="db-grid"
+            onScroll={(e) => {
+              if (!virtualEnabled) return;
+              const el = e.currentTarget;
+              setScrollTop(el.scrollTop);
+              if (el.clientHeight > 0 && el.clientHeight !== viewportHeight) {
+                setViewportHeight(el.clientHeight);
+              }
+            }}
+          >
             <table
               style={{
                 tableLayout: "fixed",
@@ -1052,7 +1084,12 @@ export function DbGrid({
                 </tr>
               </thead>
               <tbody>
-                {ids.map((i) => {
+                {virtualEnabled && vWin.offsetTop > 0 && (
+                  <tr aria-hidden="true" style={{ height: vWin.offsetTop }}>
+                    <td colSpan={visibleIndices.length + 1} style={{ padding: 0, border: 0 }} />
+                  </tr>
+                )}
+                {renderedIds.map((i) => {
                   const edit = edits[i];
                   return (
                     <tr
@@ -1335,6 +1372,11 @@ export function DbGrid({
                     </tr>
                   );
                 })}
+                {virtualEnabled && bottomSpacer > 0 && (
+                  <tr aria-hidden="true" style={{ height: bottomSpacer }}>
+                    <td colSpan={visibleIndices.length + 1} style={{ padding: 0, border: 0 }} />
+                  </tr>
+                )}
               </tbody>
             </table>
             {!ids.length && <p>{page.affected == null ? "无结果" : "影响 " + page.affected + " 行"}</p>}
