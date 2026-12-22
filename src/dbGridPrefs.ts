@@ -1,6 +1,10 @@
 export type DbGridViewPref = {
   frozenCount?: number;
+  hiddenColNames?: string[];
+  colWidths?: Record<string, number>;
+  /** @deprecated legacy index-based fields kept for backward migration */
   hiddenCols?: number[];
+  /** @deprecated legacy index-based fields kept for backward migration */
   widths?: number[];
   updatedAt: number;
 };

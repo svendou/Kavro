@@ -177,16 +177,32 @@ export function DbGrid({
 
   useEffect(() => {
     const saved = prefKey ? loadGridViewPref(localStorage, prefKey) : undefined;
-    const validWidths =
-      saved?.widths && saved.widths.length === columns.length
-        ? saved.widths.map((w) => Math.max(80, Math.min(1024, Number(w) || 160)))
-        : undefined;
-    setWidths(
-      validWidths ?? columns.map((name, j) => estimateColumnWidth(name, rows.slice(0, 30).map((row) => row[j]))),
-    );
-    const nextHidden = new Set(
-      (saved?.hiddenCols ?? []).filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < columns.length),
-    );
+    const estimated = columns.map((name, j) => estimateColumnWidth(name, rows.slice(0, 30).map((row) => row[j])));
+    const nameCounts = new Map<string, number>();
+    columns.forEach((c) => nameCounts.set(c, (nameCounts.get(c) ?? 0) + 1));
+    let nextWidths = estimated;
+    if (saved?.colWidths) {
+      nextWidths = columns.map((name, j) => {
+        const w = nameCounts.get(name) === 1 ? saved.colWidths?.[name] : undefined;
+        return typeof w === "number" && Number.isFinite(w)
+          ? Math.max(80, Math.min(1024, w))
+          : estimated[j];
+      });
+    } else if (saved?.widths && saved.widths.length === columns.length) {
+      nextWidths = saved.widths.map((w) => Math.max(80, Math.min(1024, Number(w) || 160)));
+    }
+    setWidths(nextWidths);
+    let nextHidden = new Set<number>();
+    if (saved?.hiddenColNames) {
+      const hiddenNames = new Set(saved.hiddenColNames);
+      columns.forEach((name, idx) => {
+        if (nameCounts.get(name) === 1 && hiddenNames.has(name)) nextHidden.add(idx);
+      });
+    } else if (saved?.hiddenCols) {
+      nextHidden = new Set(
+        saved.hiddenCols.filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < columns.length),
+      );
+    }
     setHiddenCols(nextHidden);
     setFrozenCount(
       Math.max(0, Math.min(columns.length - nextHidden.size, saved?.frozenCount ?? 0)),
@@ -196,10 +212,20 @@ export function DbGrid({
 
   useEffect(() => {
     if (!prefKey || loadedPrefKeyRef.current !== prefKey || !columns.length || !widths || widths.length !== columns.length) return;
+    const nameCounts = new Map<string, number>();
+    columns.forEach((c) => nameCounts.set(c, (nameCounts.get(c) ?? 0) + 1));
+    const colWidths: Record<string, number> = {};
+    const hiddenColNames: string[] = [];
+    columns.forEach((name, idx) => {
+      if (nameCounts.get(name) === 1) {
+        colWidths[name] = widths[idx];
+        if (hiddenCols.has(idx)) hiddenColNames.push(name);
+      }
+    });
     saveGridViewPref(localStorage, prefKey, {
       frozenCount,
-      hiddenCols: Array.from(hiddenCols).sort((a, b) => a - b),
-      widths,
+      hiddenColNames,
+      colWidths,
     });
   }, [prefKey, columns.length, frozenCount, hiddenCols, widths]);
 
@@ -217,19 +243,20 @@ export function DbGrid({
     setScrollTop(0);
     if (gridScrollRef.current) gridScrollRef.current.scrollTop = 0;
   }, [columnSignature, rows]);
+  const rowHeight = density === "compact" ? 23 : density === "comfortable" ? 35 : 28;
   const virtualEnabled = ids.length > 200;
   const vWin = useMemo(
     () =>
       virtualEnabled
-        ? computeVirtualWindow(ids.length, scrollTop, viewportHeight, 28, 12)
-        : { start: 0, end: ids.length, offsetTop: 0, totalHeight: ids.length * 28 },
-    [virtualEnabled, ids.length, scrollTop, viewportHeight],
+        ? computeVirtualWindow(ids.length, scrollTop, viewportHeight, rowHeight, 12)
+        : { start: 0, end: ids.length, offsetTop: 0, totalHeight: ids.length * rowHeight },
+    [virtualEnabled, ids.length, scrollTop, viewportHeight, rowHeight],
   );
   const renderedIds = useMemo(
     () => (virtualEnabled ? ids.slice(vWin.start, vWin.end) : ids),
     [virtualEnabled, ids, vWin.start, vWin.end],
   );
-  const bottomSpacer = virtualEnabled ? Math.max(0, vWin.totalHeight - vWin.end * 28) : 0;
+  const bottomSpacer = virtualEnabled ? Math.max(0, vWin.totalHeight - vWin.end * rowHeight) : 0;
 
   function autoFitColumn(j: number) {
     const colName = columns[j] ?? "";
@@ -351,7 +378,7 @@ export function DbGrid({
     if (virtualEnabled && gridScrollRef.current) {
       const pos = ids.indexOf(target[0]);
       if (pos >= 0) {
-        const nextTop = Math.max(0, pos * 28 - Math.floor(viewportHeight / 2));
+        const nextTop = Math.max(0, pos * rowHeight - Math.floor(viewportHeight / 2));
         gridScrollRef.current.scrollTop = nextTop;
         setScrollTop(nextTop);
       }
@@ -1134,36 +1161,40 @@ export function DbGrid({
                                 onKeyDown={(e) => {
                                   if (saving || e.nativeEvent.isComposing) return;
                                   if (e.key === "Enter" || e.key === "Tab") {
-                                    const d = e.shiftKey ? -1 : 1;
-                                    let idx =
-                                      ids.indexOf(i) * columns.length +
-                                      j +
-                                      d * (e.key === "Enter" ? columns.length : 1);
-                                    while (idx >= 0 && idx < ids.length * columns.length) {
-                                      const r = ids[Math.floor(idx / columns.length)],
-                                        k = idx % columns.length;
-                                      const values = edits[r]?.values;
-                                      const next =
-                                        (values && Object.hasOwn(values, columns[k])
-                                          ? values[columns[k]]
-                                          : rows[r]?.[k]) ?? "";
-                                      if (
-                                        edits[r]?.kind !== "delete" &&
-                                        (editable || edits[r]?.kind === "insert") &&
-                                        !next.includes("\ufffd") &&
-                                        !next.startsWith("<BLOB ")
-                                      ) {
-                                        e.preventDefault();
-                                        snapshot.current = edits;
-                                        select(r);
-                                        if (next.length > 160 || /[\r\n]/.test(next)) {
-                                          const tr = e.currentTarget.closest("tbody")?.rows[ids.indexOf(r)];
-                                          tr?.cells[k + 1]?.focus();
-                                          setCell(undefined);
-                                        } else setCell([r, k]);
-                                        return;
+                                    const visCols = visibleIndices;
+                                    const curVisPos = visCols.indexOf(j);
+                                    if (visCols.length && curVisPos >= 0) {
+                                      const d = e.shiftKey ? -1 : 1;
+                                      const step = e.key === "Enter" ? visCols.length : 1;
+                                      let idx = ids.indexOf(i) * visCols.length + curVisPos + d * step;
+                                      while (idx >= 0 && idx < ids.length * visCols.length) {
+                                        const rowPos = Math.floor(idx / visCols.length);
+                                        const nextVisPos = idx % visCols.length;
+                                        const r = ids[rowPos];
+                                        const k = visCols[nextVisPos];
+                                        const values = edits[r]?.values;
+                                        const next =
+                                          (values && Object.hasOwn(values, columns[k])
+                                            ? values[columns[k]]
+                                            : rows[r]?.[k]) ?? "";
+                                        if (
+                                          edits[r]?.kind !== "delete" &&
+                                          (editable || edits[r]?.kind === "insert") &&
+                                          !next.includes("\ufffd") &&
+                                          !next.startsWith("<BLOB ")
+                                        ) {
+                                          e.preventDefault();
+                                          snapshot.current = edits;
+                                          select(r);
+                                          if (next.length > 160 || /[\r\n]/.test(next)) {
+                                            const tr = e.currentTarget.closest("tbody")?.rows[rowPos - (virtualEnabled ? vWin.start : 0)];
+                                            tr?.cells[nextVisPos + 1]?.focus();
+                                            setCell(undefined);
+                                          } else setCell([r, k]);
+                                          return;
+                                        }
+                                        idx += d * step;
                                       }
-                                      idx += d * (e.key === "Enter" ? columns.length : 1);
                                     }
                                   }
                                   if (e.key === "Escape") {

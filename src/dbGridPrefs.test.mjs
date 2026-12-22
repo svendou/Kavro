@@ -10,12 +10,23 @@ function makeStorage() {
   };
 }
 
-test("saves and loads grid view pref by table key", () => {
+test("saves and loads grid view pref keyed by column name", () => {
   const storage = makeStorage();
   const key = buildGridPrefKey("p1", "app", "public", "users");
-  saveGridViewPref(storage, key, { frozenCount: 2, hiddenCols: [3], widths: [120, 200] }, 80, 1000);
+  saveGridViewPref(
+    storage,
+    key,
+    { frozenCount: 2, hiddenColNames: ["secret"], colWidths: { id: 90, email: 240 } },
+    80,
+    1000,
+  );
   const loaded = loadGridViewPref(storage, key);
-  assert.deepEqual(loaded, { frozenCount: 2, hiddenCols: [3], widths: [120, 200], updatedAt: 1000 });
+  assert.deepEqual(loaded, {
+    frozenCount: 2,
+    hiddenColNames: ["secret"],
+    colWidths: { id: 90, email: 240 },
+    updatedAt: 1000,
+  });
 });
 
 test("evicts least recently updated entries when exceeding maxEntries", () => {

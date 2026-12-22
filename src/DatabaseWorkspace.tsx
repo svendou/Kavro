@@ -1108,6 +1108,7 @@ export function DatabaseWorkspace({
               if (list) return;
               const eng = driver(p.engine);
               const collected: { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[] = [];
+              let failed = false;
               try {
                 if (eng === "PostgreSQL") {
                   const sc = (p.schema || "public").replaceAll("'", "''");
@@ -1154,11 +1155,14 @@ export function DatabaseWorkspace({
                     if (r[0]) collected.push({ name: r[0], kind: "TRIGGER", body: r[1] || `-- ${r[0]}` });
                   });
                 }
-              } catch {
-                // ignore permission errors
+              } catch (err) {
+                failed = true;
+                console.warn("加载函数与触发器失败:", sk, err);
               }
-              routinesCache.set(cacheKey, collected);
-              setRoutines((old) => ({ ...old, [sk]: collected }));
+              if (!failed) {
+                routinesCache.set(cacheKey, collected);
+                setRoutines((old) => ({ ...old, [sk]: collected }));
+              }
             }
             return (
               <details

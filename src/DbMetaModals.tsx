@@ -173,7 +173,18 @@ export function DataDictionaryModal({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [format, setFormat] = useState<"md" | "html">("md");
   const [error, setError] = useState("");
+  const [failedTables, setFailedTables] = useState<string[]>([]);
+  const [partialTables, setPartialTables] = useState<DictTable[]>([]);
   const cancelRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelRef.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!busy) return;
@@ -185,7 +196,7 @@ export function DataDictionaryModal({
     return () => window.clearInterval(timer);
   }, [busy]);
 
-  async function generate() {
+  async function generate(retryOnly = false) {
     if (busy) return;
     cancelRef.current = false;
     setBusy(true);
@@ -195,12 +206,14 @@ export function DataDictionaryModal({
     const pg = driver(p.engine) === "PostgreSQL";
     const dictCacheKey = buildMetaCacheKey(p.id, p.database, p.schema, tables.join(","));
     try {
-      let entry = dictTablesCache.get(dictCacheKey);
+      let entry = retryOnly ? undefined : dictTablesCache.get(dictCacheKey);
       if (!entry) {
+        const targets = retryOnly && failedTables.length ? failedTables : tables;
+        const baseTables = retryOnly ? partialTables : [];
         let doneCount = 0;
-        let skipped = 0;
+        const failed: string[] = [];
         const results = await mapWithConcurrency(
-          tables,
+          targets,
           4,
           async (tbl) => {
             try {
@@ -217,23 +230,30 @@ export function DataDictionaryModal({
                 })),
               } satisfies DictTable;
             } catch (err) {
-              skipped += 1;
+              failed.push(tbl);
               console.warn("导出数据字典跳过无法读取的表:", tbl, err);
               return null;
             } finally {
               doneCount += 1;
-              setProgress(doneCount);
+              if (mountedRef.current) setProgress(doneCount);
             }
           },
           () => cancelRef.current,
         );
-        if (cancelRef.current) {
-          setError("已取消导出。");
+        if (!mountedRef.current || cancelRef.current) {
+          if (mountedRef.current) setError("已取消导出。");
           return;
         }
-        const collected = results.filter((item): item is DictTable => item !== null);
-        entry = { tables: collected, skipped };
-        dictTablesCache.set(dictCacheKey, entry);
+        const collected = [...baseTables, ...results.filter((item): item is DictTable => item !== null)];
+        entry = { tables: collected, skipped: failed.length };
+        if (failed.length === 0) {
+          dictTablesCache.set(dictCacheKey, entry);
+          setFailedTables([]);
+          setPartialTables([]);
+        } else {
+          setFailedTables(failed);
+          setPartialTables(collected);
+        }
       } else {
         setProgress(tables.length);
       }
@@ -241,14 +261,14 @@ export function DataDictionaryModal({
       const content = generateDataDictionary(dbName, entry.tables, format);
       download(content, `${dbName}_dictionary.${format}`);
       if (entry.skipped > 0) {
-        setError(`已导出 ${entry.tables.length} 张表，跳过 ${entry.skipped} 张无法读取结构的表（详情见控制台）。`);
+        setError(`已导出 ${entry.tables.length} 张表，但有 ${entry.skipped} 张表读取失败（本次结果未缓存，可点击“重试失败表”）。`);
       } else {
         dismiss();
       }
     } catch (e) {
-      setError(String(e));
+      if (mountedRef.current) setError(String(e));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -284,7 +304,12 @@ export function DataDictionaryModal({
         >
           {busy ? "取消扫描" : "取消"}
         </button>
-        <button type="button" className="pill primary" disabled={busy} onClick={() => void generate()}>
+        {!busy && failedTables.length > 0 && (
+          <button type="button" className="pill" onClick={() => void generate(true)}>
+            <RefreshCw size={13} /> 重试失败表 ({failedTables.length})
+          </button>
+        )}
+        <button type="button" className="pill primary" disabled={busy} onClick={() => void generate(false)}>
           <Download size={13} /> {busy ? "生成中…" : "生成并下载"}
         </button>
       </footer>

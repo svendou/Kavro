@@ -8,6 +8,7 @@ import { driver } from "./dbProfiles";
 import { sqlLit } from "./dbSqlHelpers";
 import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
 import { mapWithConcurrency } from "./asyncPool";
+import { buildColumnAlterSql, defaultTimestampType, sameSchemaEngine } from "./dbSchemaDiff";
 
 type SchemaColsMap = Record<string, Record<string, { type: string; nullable: boolean }>>;
 const schemaColsCache = createMetadataCache<SchemaColsMap>(60_000);
@@ -63,7 +64,7 @@ export function CreateTableModal({
   const [cols, setCols] = useState<ColDraft[]>([
     { id: crypto.randomUUID(), name: "id", type: "BIGINT", nullable: false, pk: true, autoInc: true, def: "", comment: "主键ID" },
     newCol("name", "VARCHAR(128)"),
-    { id: crypto.randomUUID(), name: "created_at", type: "DATETIME", nullable: false, pk: false, autoInc: false, def: "CURRENT_TIMESTAMP", comment: "创建时间" },
+    { id: crypto.randomUUID(), name: "created_at", type: defaultTimestampType(p.engine), nullable: false, pk: false, autoInc: false, def: "CURRENT_TIMESTAMP", comment: "创建时间" },
   ]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -481,14 +482,19 @@ export function SchemaDiffModal({
   const [diffSql, setDiffSql] = useState("");
   const [error, setError] = useState("");
 
-  async function loadCols(t: Target, forceRefresh = false, onProgress?: (done: number, total: number) => void) {
+  async function loadCols(
+    t: Target,
+    forceRefresh = false,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<{ map: SchemaColsMap; failed: string[] }> {
     const key = buildMetaCacheKey(t.id, t.database, t.schema, "schema-cols");
     if (forceRefresh) schemaColsCache.invalidate(key);
     const cached = schemaColsCache.get(key);
-    if (cached) return cached;
+    if (cached) return { map: cached, failed: [] };
     const cat = await discover(t);
     const tables = cat.objects.filter((o) => o.kind === "table").map((o) => o.name);
     const map: SchemaColsMap = {};
+    const failed: string[] = [];
     let done = 0;
     onProgress?.(0, tables.length);
     await mapWithConcurrency(tables, 4, async (tbl) => {
@@ -505,14 +511,17 @@ export function SchemaDiffModal({
         }
         map[tbl] = cols;
       } catch (err) {
-        console.warn("SchemaDiff 跳过无法读取的表:", tbl, err);
+        failed.push(tbl);
+        console.warn("SchemaDiff 无法读取的表:", tbl, err);
       } finally {
         done += 1;
         onProgress?.(done, tables.length);
       }
     });
-    schemaColsCache.set(key, map);
-    return map;
+    if (!failed.length) {
+      schemaColsCache.set(key, map);
+    }
+    return { map, failed };
   }
 
   async function runCompare(forceRefresh = false) {
@@ -520,6 +529,9 @@ export function SchemaDiffModal({
     const dst = candidates.find((t) => scope(t) === dstKey);
     if (!src || !dst) return;
     if (scope(src) === scope(dst)) return setError("请选择两个不同的目标数据库进行对比");
+    if (!sameSchemaEngine(src.engine, dst.engine)) {
+      return setError(`暂不支持跨数据库引擎直接对比（${src.engine} ↔ ${dst.engine}），请选择相同引擎类型。`);
+    }
     setBusy(true);
     setError("");
     setSummary([]);
@@ -536,14 +548,23 @@ export function SchemaDiffModal({
         const done = srcDone + dstDone;
         setScanStatus(`正在扫描表结构：${done} / ${total} (${Math.round((done / total) * 100)}%)`);
       };
-      const [srcMap, dstMap] = await Promise.all([
+      const [srcRes, dstRes] = await Promise.all([
         loadCols(src, forceRefresh, (d, total) => { srcDone = d; srcTotal = total; updateStatus(); }),
         loadCols(dst, forceRefresh, (d, total) => { dstDone = d; dstTotal = total; updateStatus(); }),
       ]);
       setScanStatus("");
+      const partialFailures = [
+        ...srcRes.failed.map((t) => `源库:${t}`),
+        ...dstRes.failed.map((t) => `目标库:${t}`),
+      ];
+      if (partialFailures.length > 0) {
+        setError(`以下表结构读取失败，已阻止生成同步 SQL 且不缓存本次结果：${partialFailures.slice(0, 12).join("、")}${partialFailures.length > 12 ? ` 等 ${partialFailures.length} 张表` : ""}`);
+        return;
+      }
+      const srcMap = srcRes.map;
+      const dstMap = dstRes.map;
       const notes: string[] = [];
       const sqls: string[] = [];
-      const dstPg = driver(dst.engine) === "PostgreSQL";
       for (const [tbl, srcCols] of Object.entries(srcMap)) {
         if (!dstMap[tbl]) {
           notes.push(`+ 新增表：${tbl}`);
@@ -562,16 +583,22 @@ export function SchemaDiffModal({
             sqls.push(
               `ALTER TABLE ${ident(dst, tbl)} ADD COLUMN ${quoteIdent(dst, col)} ${spec.type}${spec.nullable ? " NULL" : " NOT NULL"};`,
             );
-          } else if (
-            dstCols[col].type.toLowerCase() !== spec.type.toLowerCase() ||
-            dstCols[col].nullable !== spec.nullable
-          ) {
-            notes.push(`~ ${tbl}.${col}: ${dstCols[col].type} -> ${spec.type}`);
-            sqls.push(
-              dstPg
-                ? `ALTER TABLE ${ident(dst, tbl)} ALTER COLUMN ${quoteIdent(dst, col)} TYPE ${spec.type};`
-                : `ALTER TABLE ${ident(dst, tbl)} MODIFY COLUMN ${quoteIdent(dst, col)} ${spec.type}${spec.nullable ? " NULL" : " NOT NULL"};`,
+          } else {
+            const alters = buildColumnAlterSql(
+              dst.engine,
+              ident(dst, tbl),
+              quoteIdent(dst, col),
+              dstCols[col],
+              spec,
             );
+            if (alters.length) {
+              const nullNote =
+                dstCols[col].nullable !== spec.nullable
+                  ? ` (${spec.nullable ? "NULL" : "NOT NULL"})`
+                  : "";
+              notes.push(`~ ${tbl}.${col}: ${dstCols[col].type} -> ${spec.type}${nullNote}`);
+              sqls.push(...alters);
+            }
           }
         }
         for (const col of Object.keys(dstCols)) {

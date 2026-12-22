@@ -76,9 +76,11 @@ export function ErDiagramModal({
         for (const item of scanned) {
           if (item) list.push(item);
         }
+        if (!alive) return;
         const rels: { from: string; fromCol: string; to: string; toCol: string }[] = [];
         if (sqlite) {
           for (const tbl of sampled) {
+            if (!alive) return;
             try {
               const res = await query(p, `PRAGMA foreign_key_list(${ident(p, tbl)})`, 0, 100, false);
               res.rows.forEach((r) => {
@@ -126,11 +128,10 @@ export function ErDiagramModal({
             console.warn("加载外键关系失败:", err);
           }
         }
+        if (!alive) return;
         erDiagramCache.set(cacheKey, { nodes: list, edges: rels });
-        if (alive) {
-          setNodes(list);
-          setEdges(rels);
-        }
+        setNodes(list);
+        setEdges(rels);
       } catch (e) {
         if (alive) setError(String(e));
       } finally {

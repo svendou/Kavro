@@ -149,7 +149,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
                   autoFocus
                   type="search"
                   className="db-history-search"
-                  placeholder="输入表名、视图名、Redis Key 或已保存查询名…"
+                  placeholder="输入已加载的表名、视图名或已保存查询名…"
                   value={quickJumpQuery}
                   onChange={(e) => {
                     setQuickJumpQuery(e.target.value);
