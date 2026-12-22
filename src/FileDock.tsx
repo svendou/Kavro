@@ -408,7 +408,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           updateBatch(key, batch => ({ ...batch, conflict: undefined, progress: undefined, rate: undefined }));
         }
       }
-      if (failures.size) throw new Error(failures.size + " 项失败，请查看传输记录");
+      if (failures.size) throw new Error(failures.size + " 项失败，请查看已完成列表");
       const success = (upload ? "已上传 " : "已下载 ") + transferredFiles + " 个文件";
       const omissions = skipped ? "已跳过 " + skipped + " 项" : "";
       const outcome = { at: Date.now(), text: [server, success, omissions].filter(Boolean).join(" · "), path: upload ? remoteDir : localDir };
@@ -705,8 +705,23 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       setResult({ text: "已保存 " + edit.name });
     }} /></Suspense>}
     {queueTarget && createPortal((() => {
+      const doneStates = new Set(["已完成", "已跳过", "失败"]);
       const activeEntries = Array.from(batches.entries());
-      const activeTotal = activeEntries.reduce((n, [, b]) => n + b.files.filter((_,i) => !["已完成","已跳过","失败"].includes(b.states?.[i] ?? "")).length, 0) + queued.reduce((n, j) => n + j.targets.length, 0);
+      const activeTotal = activeEntries.reduce((n, [, b]) => n + b.files.filter((_, i) => !doneStates.has(b.states?.[i] ?? "")).length, 0) + queued.reduce((n, j) => n + j.targets.length, 0);
+      const liveDoneItems = activeEntries.flatMap(([key, b]) =>
+        b.files
+          .map((name, i) => ({ name, state: b.states?.[i] ?? "等待", index: i }))
+          .filter((entry) => doneStates.has(entry.state))
+          .reverse()
+          .map((entry) => ({
+            id: key + ":" + entry.index,
+            name: entry.name,
+            state: entry.state,
+            server: b.server,
+            upload: b.upload,
+          }))
+      );
+      const completedTotal = liveDoneItems.length + history.length;
       const totalRate = activeEntries.reduce((sum, [, batch]) => sum + (batch.rate ?? 0), 0);
       const formatTime = (ts: number) => new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
       return <div className="transfer-center">
@@ -760,12 +775,17 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
             <button type="button" role="tab" aria-selected={popoverTab === "completed"}
               className={popoverTab === "completed" ? "selected" : ""}
               onClick={() => setPopoverTab("completed")}>
-              传输记录 <span className="mono">{history.length}</span>
+              已完成 <span className="mono">{completedTotal}</span>
             </button>
           </div>
           <div className="transfer-popover-list">
             {popoverTab === "active" ? (activeTotal ? <>
               {activeEntries.map(([key, batch]) => {
+                const pendingFiles = batch.files
+                  .map((name, i) => ({ name, state: batch.states?.[i] ?? "等待", index: i }))
+                  .filter((entry) => !doneStates.has(entry.state));
+                if (!pendingFiles.length) return null;
+                const finishedCount = batch.files.length - pendingFiles.length;
                 const pct = batch.progress?.total
                   ? Math.min(100, Math.round((batch.progress.copied / batch.progress.total) * 100))
                   : batch.total ? Math.min(100, Math.round((batch.completed / batch.total) * 100)) : 0;
@@ -774,13 +794,13 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                     <span className={"transfer-dir " + (batch.upload ? "upload" : "download")} aria-hidden="true">
                       {batch.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
                     </span>
-                    <strong title={batch.name}>{batch.files.length > 1 ? batch.files.length + " 项" : batch.name}</strong>
+                    <strong title={batch.name}>{batch.files.length > 1 ? `${batch.files.length} 项${finishedCount ? ` · 已完成 ${finishedCount}` : ""}` : batch.name}</strong>
                     <span className="transfer-server-tag">{batch.server}</span>
                   </div>
                   <progress max={100} value={batch.total || batch.progress?.total ? pct : undefined} />
-                  {batch.files.map((name, i) => <div className="transfer-item-head" key={i}>
+                  {pendingFiles.map(({ name, state, index }) => <div className="transfer-item-head" key={index}>
                     <strong title={name}>{name}</strong>
-                    <span className="muted">{flow.paused && batch.states?.[i] === "传输中" ? "已暂停" : batch.states?.[i] ?? "等待"}</span>
+                    <span className="muted">{flow.paused && state === "传输中" ? "已暂停" : state}</span>
                   </div>)}
                   <div className="transfer-item-meta">
                     <span className="mono">
@@ -823,7 +843,21 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                 </div>
               </div>)}
             </> : <p className="transfer-empty muted">当前没有进行中的传输任务</p>)
-            : (history.length ? history.map((item) => <div key={item.id} className="transfer-item done">
+            : (completedTotal ? <>
+              {liveDoneItems.map((item) => <div key={item.id} className="transfer-item done">
+                <div className="transfer-item-head">
+                  <span className={"transfer-dir " + (item.upload ? "upload" : "download")} aria-hidden="true">
+                    {item.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                  </span>
+                  <strong title={item.name}>{item.name}</strong>
+                  <span className="transfer-server-tag">{item.server}</span>
+                </div>
+                <div className="transfer-item-meta">
+                  <span className={item.state === "失败" ? "inline-error" : item.state === "已完成" ? "transfer-state-done" : "muted"}>{item.state}</span>
+                  <span className="muted">本批实时</span>
+                </div>
+              </div>)}
+              {history.map((item) => <div key={item.id} className="transfer-item done">
                 <div className="transfer-item-head">
                   <span className={"transfer-dir " + (item.upload ? "upload" : "download")} aria-hidden="true">
                     {item.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
@@ -844,7 +878,8 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                     <span className="mono muted">{formatTime(item.at)}</span>
                   </div>
                 </div>
-              </div>) : <p className="transfer-empty muted">暂无已完成传输记录</p>)}
+              </div>)}
+            </> : <p className="transfer-empty muted">暂无已完成项</p>)}
           </div>
         </div>}
       </div>;

@@ -502,10 +502,11 @@
 .transfer-popover-actions { display: flex; align-items: center; gap: 4px; }
 .transfer-popover-tabs {
   display: flex;
-  gap: 4px;
+  gap: 10px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--edge);
 }
+.transfer-state-done { color: var(--good); }
 .transfer-popover-tabs button {
   display: inline-flex;
   align-items: center;

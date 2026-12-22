@@ -1,6 +1,6 @@
 [package]
 name = "kavro"
-version = "0.7.58"
+version = "0.7.59"
 edition = "2021"
 
 [build-dependencies]
