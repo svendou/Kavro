@@ -1,0 +1,29 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildGridPrefKey, loadGridViewPref, saveGridViewPref } from "./dbGridPrefs.ts";
+
+function makeStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, v),
+  };
+}
+
+test("saves and loads grid view pref by table key", () => {
+  const storage = makeStorage();
+  const key = buildGridPrefKey("p1", "app", "public", "users");
+  saveGridViewPref(storage, key, { frozenCount: 2, hiddenCols: [3], widths: [120, 200] }, 80, 1000);
+  const loaded = loadGridViewPref(storage, key);
+  assert.deepEqual(loaded, { frozenCount: 2, hiddenCols: [3], widths: [120, 200], updatedAt: 1000 });
+});
+
+test("evicts least recently updated entries when exceeding maxEntries", () => {
+  const storage = makeStorage();
+  saveGridViewPref(storage, "a", { frozenCount: 1 }, 2, 100);
+  saveGridViewPref(storage, "b", { frozenCount: 2 }, 2, 200);
+  saveGridViewPref(storage, "c", { frozenCount: 3 }, 2, 300);
+  assert.equal(loadGridViewPref(storage, "a"), undefined);
+  assert.equal(loadGridViewPref(storage, "b")?.frozenCount, 2);
+  assert.equal(loadGridViewPref(storage, "c")?.frozenCount, 3);
+});

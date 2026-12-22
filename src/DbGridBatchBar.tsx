@@ -1,6 +1,7 @@
+import { memo } from "react";
 import { SelectField } from "./ui";
 
-export function DbGridBatchBar({
+export const DbGridBatchBar = memo(function DbGridBatchBar({
   selectedCount,
   table,
   columns,
@@ -71,4 +72,4 @@ export function DbGridBatchBar({
       </button>
     </div>
   );
-}
+});

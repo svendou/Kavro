@@ -1,7 +1,8 @@
+import { memo } from "react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { IconButton } from "./ui";
 
-export function DbGridFindBar({
+export const DbGridFindBar = memo(function DbGridFindBar({
   findText,
   setFindText,
   findIdx,
@@ -93,4 +94,4 @@ export function DbGridFindBar({
       </IconButton>
     </div>
   );
-}
+});

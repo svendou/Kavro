@@ -60,3 +60,7 @@ export function isJsonLike(colType?: string, text?: string): boolean {
   }
   return false;
 }
+
+export function previewCellText(value: string, maxLen = 256): string {
+  return value.length > maxLen ? value.slice(0, maxLen) + "…" : value;
+}

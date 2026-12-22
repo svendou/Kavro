@@ -7,6 +7,7 @@ import { discover, ident, query, quoteIdent, scope, shortTargetLabel, structure,
 import { driver } from "./dbProfiles";
 import { sqlLit } from "./dbSqlHelpers";
 import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
+import { mapWithConcurrency } from "./asyncPool";
 
 type SchemaColsMap = Record<string, Record<string, { type: string; nullable: boolean }>>;
 const schemaColsCache = createMetadataCache<SchemaColsMap>(60_000);
@@ -475,11 +476,12 @@ export function SchemaDiffModal({
     () => scope(candidates.find((t) => scope(t) !== scope(source)) ?? source),
   );
   const [busy, setBusy] = useState(false);
+  const [scanStatus, setScanStatus] = useState("");
   const [summary, setSummary] = useState<string[]>([]);
   const [diffSql, setDiffSql] = useState("");
   const [error, setError] = useState("");
 
-  async function loadCols(t: Target, forceRefresh = false) {
+  async function loadCols(t: Target, forceRefresh = false, onProgress?: (done: number, total: number) => void) {
     const key = buildMetaCacheKey(t.id, t.database, t.schema, "schema-cols");
     if (forceRefresh) schemaColsCache.invalidate(key);
     const cached = schemaColsCache.get(key);
@@ -487,7 +489,9 @@ export function SchemaDiffModal({
     const cat = await discover(t);
     const tables = cat.objects.filter((o) => o.kind === "table").map((o) => o.name);
     const map: SchemaColsMap = {};
-    for (const tbl of tables) {
+    let done = 0;
+    onProgress?.(0, tables.length);
+    await mapWithConcurrency(tables, 4, async (tbl) => {
       try {
         const meta = await structure(t, tbl, false, false);
         const sqlite = t.engine === "SQLite";
@@ -500,10 +504,13 @@ export function SchemaDiffModal({
           if (name) cols[name] = { type, nullable };
         }
         map[tbl] = cols;
-      } catch {
-        // skip
+      } catch (err) {
+        console.warn("SchemaDiff 跳过无法读取的表:", tbl, err);
+      } finally {
+        done += 1;
+        onProgress?.(done, tables.length);
       }
-    }
+    });
     schemaColsCache.set(key, map);
     return map;
   }
@@ -518,7 +525,22 @@ export function SchemaDiffModal({
     setSummary([]);
     setDiffSql("");
     try {
-      const [srcMap, dstMap] = await Promise.all([loadCols(src, forceRefresh), loadCols(dst, forceRefresh)]);
+      setScanStatus("正在读取源库与目标库表结构…");
+      let srcDone = 0;
+      let srcTotal = 0;
+      let dstDone = 0;
+      let dstTotal = 0;
+      const updateStatus = () => {
+        const total = srcTotal + dstTotal;
+        if (!total) return;
+        const done = srcDone + dstDone;
+        setScanStatus(`正在扫描表结构：${done} / ${total} (${Math.round((done / total) * 100)}%)`);
+      };
+      const [srcMap, dstMap] = await Promise.all([
+        loadCols(src, forceRefresh, (d, total) => { srcDone = d; srcTotal = total; updateStatus(); }),
+        loadCols(dst, forceRefresh, (d, total) => { dstDone = d; dstTotal = total; updateStatus(); }),
+      ]);
+      setScanStatus("");
       const notes: string[] = [];
       const sqls: string[] = [];
       const dstPg = driver(dst.engine) === "PostgreSQL";
@@ -571,6 +593,7 @@ export function SchemaDiffModal({
       setError("对比失败：" + String(e));
     } finally {
       setBusy(false);
+      setScanStatus("");
     }
   }
 
@@ -597,6 +620,7 @@ export function SchemaDiffModal({
             <RefreshCw size={13} /> 强制重算
           </button>
         </div>
+        {busy && scanStatus && <p className="muted" role="status">{scanStatus}</p>}
         <DbErrorBanner message={error} />
         {summary.length > 0 && (
           <div className="db-diff-summary">

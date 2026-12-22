@@ -9,6 +9,7 @@ import { download } from "./dbDump";
 import { generateMockValue } from "./dbExtraUtils";
 import { sqlLit } from "./dbSqlHelpers";
 import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
+import { mapWithConcurrency } from "./asyncPool";
 
 type ErNode = { name: string; cols: { name: string; type: string; pk: boolean }[] };
 type ErEdge = { from: string; fromCol: string; to: string; toCol: string };
@@ -51,20 +52,29 @@ export function ErDiagramModal({
       const sampled = tables.slice(0, 24);
       const list: { name: string; cols: { name: string; type: string; pk: boolean }[] }[] = [];
       try {
-        for (const tbl of sampled) {
-          try {
-            const meta = await structure(p, tbl, false, false);
-            list.push({
-              name: tbl,
-              cols: meta.fields.rows.slice(0, 12).map((r) => ({
-                name: String(r[sqlite ? 1 : 0] ?? ""),
-                type: String(r[sqlite ? 2 : 1] ?? "").replace(/\(.+\)/, ""),
-                pk: sqlite ? r[5] === "1" : pg ? meta.keys.includes(String(r[0] ?? "")) : r[4] === "PRI",
-              })),
-            });
-          } catch (err) {
-            console.warn("加载 ER 图表结构失败:", err);
-          }
+        const scanned = await mapWithConcurrency(
+          sampled,
+          4,
+          async (tbl) => {
+            try {
+              const meta = await structure(p, tbl, false, false);
+              return {
+                name: tbl,
+                cols: meta.fields.rows.slice(0, 12).map((r) => ({
+                  name: String(r[sqlite ? 1 : 0] ?? ""),
+                  type: String(r[sqlite ? 2 : 1] ?? "").replace(/\(.+\)/, ""),
+                  pk: sqlite ? r[5] === "1" : pg ? meta.keys.includes(String(r[0] ?? "")) : r[4] === "PRI",
+                })),
+              };
+            } catch (err) {
+              console.warn("加载 ER 图表结构失败:", err);
+              return null;
+            }
+          },
+          () => !alive,
+        );
+        for (const item of scanned) {
+          if (item) list.push(item);
         }
         const rels: { from: string; fromCol: string; to: string; toCol: string }[] = [];
         if (sqlite) {

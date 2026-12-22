@@ -7,6 +7,7 @@ import {
   isImagePreviewable,
   isJsonLike,
   parseEnumOptions,
+  previewCellText,
   toHex,
 } from "./dbGridUtils.ts";
 
@@ -35,4 +36,9 @@ test("isDateTimeType, isBoolType, isImagePreviewable, isJsonLike, and toHex beha
   assert.equal(isJsonLike(undefined, '{"a":1}'), true);
   assert.equal(isJsonLike(undefined, "{bad"), false);
   assert.ok(toHex("Hi").startsWith("000000  48 69"));
+});
+
+test("previewCellText truncates oversized values with ellipsis", () => {
+  assert.equal(previewCellText("short", 10), "short");
+  assert.equal(previewCellText("abcdefghijkl", 5), "abcde…");
 });

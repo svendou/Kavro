@@ -38,7 +38,10 @@ import { DbDocument } from "./DbDocument";
 import { cleanProfiles, savedKey, ports, driver, recoverProfiles, type SshSessionOption } from "./dbProfiles";
 import { loadSessionTabs, saveSessionTabs, type SessionTabSnapshot } from "./useDbSessionTabs";
 import { DbErrorBanner } from "./DbModalFeedback";
-import { clearProfileCaches } from "./useDbMetadataCache";
+import { buildMetaCacheKey, clearProfileCaches, createMetadataCache } from "./useDbMetadataCache";
+
+const tableMetaCache = createMetadataCache<Record<string, { rows?: string; comment?: string }>>(120_000);
+const routinesCache = createMetadataCache<{ name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[]>(120_000);
 import type { DbToolModalState } from "./dbWorkspaceTypes";
 import { DbWorkspaceModals } from "./DbWorkspaceModals";
 import { DbWorkspaceInlineModals } from "./DbWorkspaceInlineModals";
@@ -129,9 +132,16 @@ export function DatabaseWorkspace({
 
   function loadTableMeta(target: Target) {
     const key = scope(target);
-    if (tableMetaLoadedRef.current.has(key) || previewOnly(target.engine)) return;
+    if (previewOnly(target.engine)) return;
     const eng = driver(target.engine);
     if (eng === "SQLite") return;
+    const cacheKey = buildMetaCacheKey(target.id, target.database, target.schema, "table-meta");
+    const cached = tableMetaCache.get(cacheKey);
+    if (cached) {
+      setTableMetaMap((old) => (old[key] === cached ? old : { ...old, [key]: cached }));
+      return;
+    }
+    if (tableMetaLoadedRef.current.has(key)) return;
     tableMetaLoadedRef.current.add(key);
     const dbEsc = (target.database ?? "").replaceAll("'", "''");
     const schemaEsc = (target.schema || "public").replaceAll("'", "''");
@@ -147,11 +157,15 @@ export function DatabaseWorkspace({
           const rowCount = r[1] != null && Number(r[1]) >= 0 ? r[1] : undefined;
           map[r[0]] = { rows: rowCount, comment: r[2] || undefined };
         }
+        tableMetaCache.set(cacheKey, map);
         if (Object.keys(map).length) {
           setTableMetaMap((old) => ({ ...old, [key]: map }));
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        tableMetaLoadedRef.current.delete(key);
+        console.warn("加载表元信息失败:", key, err);
+      });
   }
 
   function exportConnections() {
@@ -244,6 +258,9 @@ export function DatabaseWorkspace({
   function disconnect(id: string) {
     cancelAttempt(id);
     clearProfileCaches(id);
+    for (const k of Array.from(tableMetaLoadedRef.current)) {
+      if (k === id || k.startsWith(id + "::") || k.startsWith(`["${id}"`)) tableMetaLoadedRef.current.delete(k);
+    }
     epochs.current.set(id, (epochs.current.get(id) ?? 0) + 1);
     closeTabs(tabs.filter((t) => t.p.id === id));
     setNodes((old) => Object.fromEntries(Object.entries(old).filter(([, n]) => n.p.id !== id)));
@@ -1082,6 +1099,12 @@ export function DatabaseWorkspace({
             const sk = scope(p);
             const list = routines[sk];
             async function loadRoutines() {
+              const cacheKey = buildMetaCacheKey(p.id, p.database, p.schema, "routines");
+              const cached = routinesCache.get(cacheKey);
+              if (cached) {
+                setRoutines((old) => (old[sk] === cached ? old : { ...old, [sk]: cached }));
+                return;
+              }
               if (list) return;
               const eng = driver(p.engine);
               const collected: { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[] = [];
@@ -1134,6 +1157,7 @@ export function DatabaseWorkspace({
               } catch {
                 // ignore permission errors
               }
+              routinesCache.set(cacheKey, collected);
               setRoutines((old) => ({ ...old, [sk]: collected }));
             }
             return (

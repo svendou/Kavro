@@ -1,8 +1,9 @@
+import { memo } from "react";
 import { Minus, Plus } from "lucide-react";
 import { IconButton, SelectField } from "./ui";
 import { FILTER_OP_OPTIONS, NO_VALUE_OPS, type FilterOp, type FilterRule } from "./dbFilterUtils";
 
-export function DbFilterPanel({
+export const DbFilterPanel = memo(function DbFilterPanel({
   filterAdvanced,
   setFilterAdvanced,
   filterRules,
@@ -149,4 +150,4 @@ export function DbFilterPanel({
                   </div>
                 </div>
   );
-}
+});

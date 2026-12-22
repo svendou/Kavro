@@ -1,13 +1,14 @@
 {
   "name": "kavro",
-  "version": "0.7.44",
+  "version": "0.7.45",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "tsc --noEmit && vite build",
     "test": "node --experimental-strip-types --test src/*.test.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "lint": "node scripts/lint-check.mjs"
   },
   "dependencies": {
     "@codemirror/lang-cpp": "^6.0.3",

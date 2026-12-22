@@ -1,3 +1,4 @@
+import { loadQuickJumpHistory, recordQuickJumpHit, sortQuickJumpItems } from "./dbQuickJumpHistory";
 import type { Dispatch, SetStateAction } from "react";
 import { request } from "./data";
 import { Modal } from "./ui";
@@ -139,7 +140,8 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
               }
             }
           }
-          const visible = allItems.slice(0, 40);
+          const jumpHistory = loadQuickJumpHistory(localStorage);
+          const visible = sortQuickJumpItems(allItems, jumpHistory).slice(0, 40);
           return (
             <Modal title="快速跳转到对象 (Ctrl+P)" dismiss={() => setQuickJumpOpen(false)}>
               <div className="dialog-content">
@@ -162,6 +164,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
                       setQuickJumpIdx((i) => (i - 1 + visible.length) % visible.length);
                     } else if (e.key === "Enter" && visible[quickJumpIdx]) {
                       e.preventDefault();
+                      recordQuickJumpHit(localStorage, visible[quickJumpIdx].key);
                       visible[quickJumpIdx].run();
                       setQuickJumpOpen(false);
                     }
@@ -177,6 +180,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
                       <button
                         className="db-saved-item"
                         onClick={() => {
+                          recordQuickJumpHit(localStorage, item.key);
                           item.run();
                           setQuickJumpOpen(false);
                         }}

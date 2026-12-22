@@ -1,10 +1,16 @@
-# Kavro v0.7.44
+# Kavro v0.7.45
 
-- **核心模块全面瘦身与职责分离**：
-  - `FileDock.tsx`（1534 → 853 行，-44%）：拆出 `FileBrowser.tsx` 与 `fileDockUtils.ts`（含 3 项单测）。
-  - `main.tsx`（1825 → 1491 行，-18%）：拆出 `AppShellComponents.tsx`（`HostDialog`、`Assets`、`CredentialPrompt`、`BroadcastDialog`）。
-  - `DatabaseWorkspace.tsx`（1988 → 1706 行）：拆出 `DbWorkspaceInlineModals.tsx`（顺带修复 `renameTable` 成功后漏调 `clearProfileCaches`）与 `DbEnginePickerModal.tsx`。
-  - `DbGrid.tsx`（1560 → 1406 行）：拆出 `DbGridFormView.tsx` 与 `DbGridBatchBar.tsx`。
-  - `DbDocument.tsx`（1523 → 1289 行）：拆出 `DbWriteConfirmModal.tsx`、`DbFilterPanel.tsx`、`dbFilterUtils.ts` 与 `dbExplainUtils.ts`（含单测）。
-  - `TerminalPane.tsx`（1241 → 1209 行）：拆出 `terminalPaneHelpers.ts`。
-- **单元测试扩充至 63 项全绿**：新增路径分段、筛选条件 SQL 构建、EXPLAIN 风险分析等纯函数测试。
+- **并发扫描与取消体验**：
+  - 新增并发池 `src/asyncPool.ts`（`mapWithConcurrency`），`ErDiagramModal`、`DataDictionaryModal`、`SchemaDiffModal` 升级为 4 并发扫描。
+  - `DataDictionaryModal` 新增「取消扫描」、实时百分比与已耗时提示；`SchemaDiffModal` 新增双库扫描总进度百分比。
+- **渲染性能与分包优化**：
+  - `DbGrid.tsx` 新增虚拟滚动与列宽拖拽 `requestAnimationFrame` 节流，单元格渲染启用 `previewCellText` 超长摘要（不改变编辑/复制原值）。
+  - 为 `DbGridFindBar`、`DbGridBatchBar`、`DbObjectInfoPane`、`DbFilterPanel` 启用 `React.memo`。
+  - `vite.config.ts` 配置 `manualChunks`，拆分 `vendor-codemirror`、`vendor-xterm`、`vendor-sql`、`vendor-react`。
+- **元数据缓存与交互效率**：
+  - `DatabaseWorkspace.tsx` 的表元信息（`tableMetaMap`）与函数/触发器（`routines`）接入全局 `createMetadataCache` 注册表，断开重连自动失效。
+  - `DbGrid.tsx` 新增按表视图状态 LRU 持久化（`frozenCount`、`hiddenCols`、列宽，上限 80 张表）。
+  - Quick Jump（`Ctrl+P`）新增最近/高频访问置顶排序（上限 100 条）。
+- **工程化门禁与测试**：
+  - 新增零依赖 `scripts/lint-check.mjs`（检查 UTF-8 BOM、CRLF、`as any`、空 `catch`），接入 `npm run lint` 与 `scripts/pre-release-check.sh`。
+  - 单元测试扩充至 **69 项全绿**。

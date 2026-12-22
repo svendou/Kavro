@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DbErrorBanner } from "./DbModalFeedback";
 import { Copy, Download, RefreshCw } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -8,6 +8,7 @@ import { driver } from "./dbProfiles";
 import { download } from "./dbDump";
 import { generateDataDictionary, type DictTable } from "./dbExtraUtils";
 import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
+import { mapWithConcurrency } from "./asyncPool";
 
 const objectInfoCache = createMetadataCache<[string, string][]>(60_000);
 const dictTablesCache = createMetadataCache<{ tables: DictTable[]; skipped: number }>(120_000);
@@ -169,11 +170,24 @@ export function DataDictionaryModal({
 }) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [format, setFormat] = useState<"md" | "html">("md");
   const [error, setError] = useState("");
+  const cancelRef = useRef(false);
+
+  useEffect(() => {
+    if (!busy) return;
+    const started = Date.now();
+    setElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   async function generate() {
     if (busy) return;
+    cancelRef.current = false;
     setBusy(true);
     setError("");
     setProgress(0);
@@ -183,29 +197,41 @@ export function DataDictionaryModal({
     try {
       let entry = dictTablesCache.get(dictCacheKey);
       if (!entry) {
-        const collected: DictTable[] = [];
+        let doneCount = 0;
         let skipped = 0;
-        for (let i = 0; i < tables.length; i++) {
-          const tbl = tables[i];
-          setProgress(i + 1);
-          try {
-            const meta = await structure(p, tbl, false, false);
-            collected.push({
-              name: tbl,
-              columns: meta.fields.rows.map((r) => ({
-                name: String(r[sqlite ? 1 : 0] ?? ""),
-                type: String(r[sqlite ? 2 : 1] ?? ""),
-                nullable: sqlite ? r[3] !== "1" : pg ? r[2] !== "t" : r[3] === "YES",
-                pk: sqlite ? r[5] === "1" : pg ? meta.keys.includes(String(r[0] ?? "")) : r[4] === "PRI",
-                def: String(r[sqlite ? 4 : pg ? 3 : 5] ?? ""),
-                comment: sqlite ? "" : String(r[pg ? 4 : 8] ?? ""),
-              })),
-            });
-          } catch (err) {
-            skipped += 1;
-            console.warn("导出数据字典跳过无法读取的表:", tbl, err);
-          }
+        const results = await mapWithConcurrency(
+          tables,
+          4,
+          async (tbl) => {
+            try {
+              const meta = await structure(p, tbl, false, false);
+              return {
+                name: tbl,
+                columns: meta.fields.rows.map((r) => ({
+                  name: String(r[sqlite ? 1 : 0] ?? ""),
+                  type: String(r[sqlite ? 2 : 1] ?? ""),
+                  nullable: sqlite ? r[3] !== "1" : pg ? r[2] !== "t" : r[3] === "YES",
+                  pk: sqlite ? r[5] === "1" : pg ? meta.keys.includes(String(r[0] ?? "")) : r[4] === "PRI",
+                  def: String(r[sqlite ? 4 : pg ? 3 : 5] ?? ""),
+                  comment: sqlite ? "" : String(r[pg ? 4 : 8] ?? ""),
+                })),
+              } satisfies DictTable;
+            } catch (err) {
+              skipped += 1;
+              console.warn("导出数据字典跳过无法读取的表:", tbl, err);
+              return null;
+            } finally {
+              doneCount += 1;
+              setProgress(doneCount);
+            }
+          },
+          () => cancelRef.current,
+        );
+        if (cancelRef.current) {
+          setError("已取消导出。");
+          return;
         }
+        const collected = results.filter((item): item is DictTable => item !== null);
         entry = { tables: collected, skipped };
         dictTablesCache.set(dictCacheKey, entry);
       } else {
@@ -239,12 +265,24 @@ export function DataDictionaryModal({
             { value: "html", label: "HTML 网页 (.html)" },
           ]}
         />
-        {busy && <p className="muted">正在扫描表结构：{progress} / {tables.length}…</p>}
+        {busy && (
+          <p className="muted" role="status">
+            正在扫描表结构：{progress} / {tables.length}
+            {tables.length ? ` (${Math.round((progress / tables.length) * 100)}%)` : ""} · 已耗时 {elapsedSec}s
+          </p>
+        )}
         <DbErrorBanner message={error} />
       </div>
       <footer className="dialog-actions">
-        <button type="button" className="pill" disabled={busy} onClick={dismiss}>
-          取消
+        <button
+          type="button"
+          className="pill"
+          onClick={() => {
+            if (busy) cancelRef.current = true;
+            else dismiss();
+          }}
+        >
+          {busy ? "取消扫描" : "取消"}
         </button>
         <button type="button" className="pill primary" disabled={busy} onClick={() => void generate()}>
           <Download size={13} /> {busy ? "生成中…" : "生成并下载"}

@@ -42,10 +42,12 @@ import {
   isImagePreviewable,
   isJsonLike,
   parseEnumOptions,
+  previewCellText,
   toHex,
 } from "./dbGridUtils";
 import { request } from "./data";
 import { ident, quoteIdent, targetLabel, wire, type Page, type Target } from "./dbClient";
+import { buildGridPrefKey, loadGridViewPref, saveGridViewPref } from "./dbGridPrefs";
 
 const ChartView = lazy(() => import("./DbChart").then((m) => ({ default: m.DbChart })));
 const JsonEditor = lazy(() => import("./JsonEditor").then((m) => ({ default: m.JsonEditor })));
@@ -159,6 +161,11 @@ export function DbGrid({
   const { columns, rows } = page;
   const [widths, setWidths] = useState<number[]>();
   const columnSignature = columns.join("\0");
+  const prefKey = table ? buildGridPrefKey(p.id, p.database, p.schema, table) : "";
+  const resizeRafRef = useRef<number | null>(null);
+  const pendingResizeRef = useRef<{ col: number; size: number } | null>(null);
+  const loadedPrefKeyRef = useRef<string>("");
+  const pendingScrollRef = useRef<{ top: number; height: number } | null>(null);
 
   const visibleIndices = useMemo(
     () => columns.map((_, idx) => idx).filter((idx) => !hiddenCols.has(idx)),
@@ -169,13 +176,41 @@ export function DbGrid({
   }, [visibleIndices.length]);
 
   useEffect(() => {
-    setWidths(columns.map((name, j) => estimateColumnWidth(name, rows.slice(0, 30).map((row) => row[j]))));
-    setHiddenCols(new Set());
-  }, [columnSignature]);
+    const saved = prefKey ? loadGridViewPref(localStorage, prefKey) : undefined;
+    const validWidths =
+      saved?.widths && saved.widths.length === columns.length
+        ? saved.widths.map((w) => Math.max(80, Math.min(1024, Number(w) || 160)))
+        : undefined;
+    setWidths(
+      validWidths ?? columns.map((name, j) => estimateColumnWidth(name, rows.slice(0, 30).map((row) => row[j]))),
+    );
+    const nextHidden = new Set(
+      (saved?.hiddenCols ?? []).filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < columns.length),
+    );
+    setHiddenCols(nextHidden);
+    setFrozenCount(
+      Math.max(0, Math.min(columns.length - nextHidden.size, saved?.frozenCount ?? 0)),
+    );
+    loadedPrefKeyRef.current = prefKey;
+  }, [columnSignature, prefKey]);
+
+  useEffect(() => {
+    if (!prefKey || loadedPrefKeyRef.current !== prefKey || !columns.length || !widths || widths.length !== columns.length) return;
+    saveGridViewPref(localStorage, prefKey, {
+      frozenCount,
+      hiddenCols: Array.from(hiddenCols).sort((a, b) => a - b),
+      widths,
+    });
+  }, [prefKey, columns.length, frozenCount, hiddenCols, widths]);
 
   const width = (j: number) => widths?.[j] ?? 160;
   const ids = useMemo(() => Object.keys(rows).map(Number).concat(extra), [rows, extra]);
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    if (resizeRafRef.current !== null) cancelAnimationFrame(resizeRafRef.current);
+  }, []);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
   useEffect(() => {
@@ -715,10 +750,17 @@ export function DbGrid({
             onScroll={(e) => {
               if (!virtualEnabled) return;
               const el = e.currentTarget;
-              setScrollTop(el.scrollTop);
-              if (el.clientHeight > 0 && el.clientHeight !== viewportHeight) {
-                setViewportHeight(el.clientHeight);
-              }
+              pendingScrollRef.current = { top: el.scrollTop, height: el.clientHeight };
+              if (scrollRafRef.current !== null) return;
+              scrollRafRef.current = requestAnimationFrame(() => {
+                scrollRafRef.current = null;
+                const pending = pendingScrollRef.current;
+                if (!pending) return;
+                setScrollTop(pending.top);
+                if (pending.height > 0 && pending.height !== viewportHeight) {
+                  setViewportHeight(pending.height);
+                }
+              });
             }}
           >
             <table
@@ -820,14 +862,35 @@ export function DbGrid({
                               grip.setPointerCapture(e.pointerId);
                               grip.onpointermove = (move) => {
                                 const size = Math.max(80, Math.min(Math.max(base, 1024), base + move.clientX - start));
-                                setWidths((old) => {
-                                  const next = (old ?? columns.map((_, idx) => width(idx))).slice();
-                                  next[j] = size;
-                                  return next;
-                                });
+                                pendingResizeRef.current = { col: j, size };
+                                if (resizeRafRef.current === null) {
+                                  resizeRafRef.current = requestAnimationFrame(() => {
+                                    resizeRafRef.current = null;
+                                    const pending = pendingResizeRef.current;
+                                    if (!pending) return;
+                                    setWidths((old) => {
+                                      const next = (old ?? columns.map((_, idx) => width(idx))).slice();
+                                      next[pending.col] = pending.size;
+                                      return next;
+                                    });
+                                  });
+                                }
                               };
                               grip.onlostpointercapture = () => {
                                 grip.onpointermove = null;
+                                if (resizeRafRef.current !== null) {
+                                  cancelAnimationFrame(resizeRafRef.current);
+                                  resizeRafRef.current = null;
+                                }
+                                const pending = pendingResizeRef.current;
+                                pendingResizeRef.current = null;
+                                if (pending) {
+                                  setWidths((old) => {
+                                    const next = (old ?? columns.map((_, idx) => width(idx))).slice();
+                                    next[pending.col] = pending.size;
+                                    return next;
+                                  });
+                                }
                               };
                             }}
                           />
@@ -1118,7 +1181,7 @@ export function DbGrid({
                                 }}
                               />
                             ) : (
-                              (value ?? <em>NULL</em>)
+                              (value === null ? <em>NULL</em> : previewCellText(value))
                             )}
                           </td>
                         );

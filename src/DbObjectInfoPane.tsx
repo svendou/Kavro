@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { X } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton } from "./ui";
@@ -15,7 +16,7 @@ function renderDdlHighlighted(ddl: string) {
   );
 }
 
-export function DbObjectInfoPane({
+export const DbObjectInfoPane = memo(function DbObjectInfoPane({
   name,
   width,
   setWidth,
@@ -133,4 +134,4 @@ export function DbObjectInfoPane({
       </div>
     </aside>
   );
-}
+});
