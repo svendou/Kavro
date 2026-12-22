@@ -1562,7 +1562,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                 </p>
               )}
               {isDanger && (
-                <div className="warning-box">包含删除对象或没有 WHERE 条件的整表操作。</div>
+                <div className="warning-box" role="alert">包含删除对象或没有 WHERE 条件的整表操作。</div>
               )}
               <pre className="command-output">{pending.join(";\n")}</pre>
               {needProdGuard && (

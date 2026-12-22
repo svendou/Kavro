@@ -47,7 +47,9 @@ export function DbAiModal({
     setCfg(next);
     try {
       localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(next));
-    } catch {}
+    } catch (err) {
+      console.warn("保存 AI 配置失败:", err);
+    }
   }
 
   function extractSqlBlock(text: string): string {

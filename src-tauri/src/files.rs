@@ -1,3 +1,4 @@
+use crate::lock::MutexExt;
 use futures_util::{stream, StreamExt};
 use russh_sftp::{
     client::{error::Error as SftpError, SftpSession},
@@ -60,13 +61,13 @@ impl Flow {
         self
     }
     pub fn configure(&self, paused: bool, limit: u64) {
-        *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = (paused, limit, None);
+        *self.limits.lock_recover() = (paused, limit, None);
     }
 
     async fn acquire(&self, bytes: usize) {
         loop {
             let delay = {
-                let mut state = self.limits.lock().unwrap_or_else(|e| e.into_inner());
+                let mut state = self.limits.lock_recover();
                 let now = Instant::now();
                 if state.0 {
                     Duration::from_millis(100)
@@ -95,7 +96,7 @@ struct TransferProgress {
 impl TransferProgress {
     fn send(&self, copied: u64, total: u64) {
         {
-            let mut last = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last = self.reported.lock_recover();
             if last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) { return; }
             *last = Some(Instant::now());
         }
@@ -321,10 +322,10 @@ async fn verified_offset(
 static ACTIVE_PARTS: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
 struct Lease(String);
 impl Drop for Lease {
-    fn drop(&mut self) { ACTIVE_PARTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0); }
+    fn drop(&mut self) { ACTIVE_PARTS.lock_recover().remove(&self.0); }
 }
 fn lease(key: &str, size: u64) -> Option<Lease> {
-    if size < 1048576 || !ACTIVE_PARTS.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_owned()) { return None; }
+    if size < 1048576 || !ACTIVE_PARTS.lock_recover().insert(key.to_owned()) { return None; }
     Some(Lease(key.to_owned()))
 }
 
@@ -845,7 +846,7 @@ async fn lock_remote_commit(
     let path = remote_path(&canonical_dir.to_string(), name)?;
     let key = (fingerprint.to_owned(), path);
     let gate = {
-        let mut pending = REMOTE_COMMITS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = REMOTE_COMMITS.lock_recover();
         pending.retain(|_, lock| lock.strong_count() > 0);
         if let Some(gate) = pending.get(&key).and_then(Weak::upgrade) {
             gate

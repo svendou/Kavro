@@ -1,3 +1,4 @@
+use crate::lock::MutexExt;
 use crate::{Reply, TerminalEvent, Workspace, EXIT_INTERRUPT_DELAY};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::{
@@ -22,7 +23,7 @@ struct LocalTerminal {
 
 impl Drop for LocalTerminal {
     fn drop(&mut self) {
-        if let Some(mut killer) = self.killer.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(mut killer) = self.killer.lock_recover().take() {
             let _ = killer.kill();
         }
     }
@@ -33,7 +34,7 @@ pub struct LocalTerminals(Mutex<HashMap<(String, Uuid), LocalTerminal>>);
 
 impl LocalTerminals {
     pub fn request_exit(&self, label: Option<&str>, waiting: &mut tokio::task::JoinSet<()>) {
-        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = self.0.lock_recover();
         for ((owner, _), terminal) in entries.iter_mut() {
             if label.is_some_and(|label| owner != label) {
                 continue;
@@ -43,7 +44,7 @@ impl LocalTerminals {
                 terminal.closing = true;
                 let writer = Arc::clone(&terminal.writer);
                 tauri::async_runtime::spawn_blocking(move || {
-                    let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut writer = writer.lock_recover();
                     if writer
                         .write_all(b"\x03")
                         .and_then(|_| writer.flush())
@@ -159,11 +160,11 @@ pub async fn open_local_terminal(
     let killer = Arc::clone(&terminal.killer);
     {
         // Register while the window lock is held so shutdown can take a complete snapshot.
-        let windows = workspace.0.lock().unwrap_or_else(|e| e.into_inner());
+        let windows = workspace.0.lock_recover();
         if !windows.accepts_terminals(window.label()) {
             return Err("窗口已关闭".into());
         }
-        let mut entries = terminals.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = terminals.0.lock_recover();
         if entries.contains_key(&key) {
             return Err("本地终端已打开".into());
         }
@@ -191,7 +192,7 @@ pub async fn open_local_terminal(
             }
         }
         let normal = child.wait().is_ok_and(|status| status.success());
-        killer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        killer.lock_recover().take();
         let _ = events.send(TerminalEvent::Exit { normal });
         drop(exited);
     });
@@ -215,7 +216,7 @@ pub async fn local_terminal_input(
         .map(|terminal| Arc::clone(&terminal.writer))
         .ok_or("本地终端已关闭")?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut writer = writer.lock_recover();
         writer
             .write_all(&bytes)
             .and_then(|_| writer.flush())
@@ -234,7 +235,7 @@ pub fn local_terminal_resize(
     terminals: State<'_, LocalTerminals>,
 ) -> Reply<()> {
     let key = key(&window, &id)?;
-    let entries = terminals.0.lock().unwrap_or_else(|e| e.into_inner());
+    let entries = terminals.0.lock_recover();
     entries
         .get(&key)
         .ok_or("本地终端已关闭")?
@@ -250,7 +251,7 @@ pub fn close_local_terminal(
     terminals: State<'_, LocalTerminals>,
 ) -> Reply<()> {
     let key = key(&window, &id)?;
-    let terminal = terminals.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+    let terminal = terminals.0.lock_recover().remove(&key);
     drop(terminal);
     Ok(())
 }

@@ -29,6 +29,7 @@ import {
 } from "./dbExtraUtils";
 import { ActionMenu, type MenuItem, IconButton, Modal, SelectField } from "./ui";
 import { DbGridColsModal } from "./DbGridColsModal";
+import { DbErrorBanner } from "./DbModalFeedback";
 import { request } from "./data";
 import { ident, quoteIdent, targetLabel, wire, type Page, type Target } from "./dbClient";
 
@@ -217,7 +218,7 @@ export function DbGrid({
   }, [columnSignature]);
 
   const width = (j: number) => widths?.[j] ?? 160;
-  const ids = Object.keys(rows).map(Number).concat(extra);
+  const ids = useMemo(() => Object.keys(rows).map(Number).concat(extra), [rows, extra]);
 
   function autoFitColumn(j: number) {
     const colName = columns[j] ?? "";
@@ -322,7 +323,9 @@ export function DbGrid({
       }
     }
     return list;
-  }, [findOpen, findText, ids.join(","), visibleIndices.join(","), edits, rows]);
+  }, [findOpen, findText, ids, visibleIndices, edits, rows]);
+
+  const matchSet = useMemo(() => new Set(matches.map(([r, c]) => `${r}:${c}`)), [matches]);
 
   useEffect(() => {
     if (findIdx >= matches.length) setFindIdx(0);
@@ -914,7 +917,7 @@ export function DbGrid({
                     )}
                   </div>
                 </div>
-                {jsonErr && <div className="warning-box">{jsonErr}</div>}
+                <DbErrorBanner message={jsonErr} />
                 <div className="db-json-row-editor">
                   <Suspense fallback={<pre className="db-json-fallback">{displayJson}</pre>}>
                     <JsonEditor
@@ -1067,11 +1070,7 @@ export function DbGrid({
                         const dirty = edit && Object.hasOwn(edit.values, name);
                         const value = dirty ? edit.values[name] : (rows[i]?.[j] ?? null);
                         const canEdit = isCellEditable(i, j);
-                        const isMatch =
-                          findOpen &&
-                          findText.trim().length > 0 &&
-                          value != null &&
-                          value.toLowerCase().includes(findText.trim().toLowerCase());
+                        const isMatch = findOpen && matchSet.has(`${i}:${j}`);
                         const isCurrentMatch =
                           isMatch && matches[findIdx]?.[0] === i && matches[findIdx]?.[1] === j;
 
@@ -1218,7 +1217,9 @@ export function DbGrid({
                             let formatted = value ?? "NULL";
                             try {
                               formatted = JSON.stringify(JSON.parse(formatted), null, 2);
-                            } catch {}
+                            } catch {
+                              /* 非合法 JSON，保持原始文本展示 */
+                            }
                             inspect(formatted);
                           }
                         }

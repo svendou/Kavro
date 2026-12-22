@@ -66,3 +66,26 @@ test("parseDatabaseUrl tolerates unescaped special characters in password", () =
   assert.equal(ipv6.values.host, "::1");
   assert.equal(ipv6.values.charset, "utf8mb4");
 });
+
+test("parseDatabaseUrl handles sqlite, rediss, sslmode, and SQLAlchemy driver schemes", () => {
+  const sqlite = parseDatabaseUrl("sqlite:///var/data/app.db", "MySQL", driver);
+  assert.equal(sqlite.detectedEngine, "SQLite");
+  assert.equal(sqlite.values.path, "/var/data/app.db");
+
+  const rediss = parseDatabaseUrl("rediss://:secret@cache.internal/1", "Redis", driver);
+  assert.equal(rediss.detectedEngine, "Redis");
+  assert.equal(rediss.values.port, 6379);
+  assert.equal(rediss.values.disableTls, false);
+  assert.equal(rediss.values.database, "1");
+
+  const pgRequire = parseDatabaseUrl("postgresql://u:p@db.internal:5432/app?sslmode=require", "PostgreSQL", driver);
+  assert.equal(pgRequire.values.disableTls, false);
+
+  const pgDisable = parseDatabaseUrl("postgresql://u:p@db.internal:5432/app?sslmode=disable", "PostgreSQL", driver);
+  assert.equal(pgDisable.values.disableTls, true);
+
+  const saMysql = parseDatabaseUrl("mysql+aiomysql://root:pw@localhost:3306/shop?charset=utf8mb4", "MySQL", driver);
+  assert.equal(saMysql.detectedEngine, "MySQL");
+  assert.equal(saMysql.values.charset, "utf8mb4");
+  assert.equal(saMysql.warning, undefined);
+});

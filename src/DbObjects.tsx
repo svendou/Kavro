@@ -171,7 +171,9 @@ export function DbObjects({
         }
         return { kind: "zset" as const, pairs };
       }
-    } catch {}
+    } catch (err) {
+      console.warn("解析 Redis 对象结构失败:", err);
+    }
     return null;
   }, [isRedisKey, keyType, keyVal]);
 
@@ -209,7 +211,9 @@ export function DbObjects({
     try {
       pretty = JSON.stringify(JSON.parse(val), null, 2);
       mode = "json";
-    } catch {}
+    } catch {
+      /* 非 JSON 字符串，按纯文本展示 */
+    }
     setSelectedItem({ kind, keyLabel, index, original: val, draft: pretty, mode });
   }
 
@@ -262,7 +266,9 @@ export function DbObjects({
               let next = selectedItem.draft;
               try {
                 next = JSON.stringify(JSON.parse(selectedItem.draft), null, 2);
-              } catch {}
+              } catch {
+                /* 保持用户当前输入，不强制覆盖 */
+              }
               setSelectedItem((o) => (o ? { ...o, draft: next, mode: "json" } : o));
             }}
           >

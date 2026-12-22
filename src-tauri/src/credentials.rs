@@ -1,3 +1,4 @@
+use crate::lock::MutexExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -332,7 +333,7 @@ pub async fn restore_sync_passwords(
         Store::open()?.restore(matching)
     })
     .await?;
-    let mut sessions = workspace.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sessions = workspace.0.lock_recover();
     let count = saved.len();
     for id in saved {
         sessions.invalidate_credentials(id);

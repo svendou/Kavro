@@ -1,3 +1,4 @@
+use crate::lock::MutexExt;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -433,7 +434,7 @@ pub async fn github_saved_token(
 async fn saved_account(save: Option<String>, repository: Option<String>, background: bool) -> Reply<Option<SavedGitHub>> {
     crate::credentials::with_keychain(background, move || {
         static CACHE: std::sync::Mutex<Option<SavedGitHub>> = std::sync::Mutex::new(None);
-        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = CACHE.lock_recover();
         if save.is_none() && cache.is_some() {
             return Ok(cache.clone());
         }
@@ -475,7 +476,7 @@ pub async fn sync_saved_passphrase(save: Option<String>, background: Option<bool
     let background = background.unwrap_or(false) && save.is_none();
     crate::credentials::with_keychain(background, move || {
         static CACHE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = CACHE.lock_recover();
         if save.is_none() && cache.is_some() {
             return Ok(cache.clone());
         }

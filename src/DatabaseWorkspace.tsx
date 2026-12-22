@@ -36,6 +36,8 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { query, discover, ident, scope, structure, type Catalog, type Target, wire } from "./dbClient";
 import { DbDocument } from "./DbDocument";
 import { cleanProfiles, savedKey, ports, driver, recoverProfiles, type SshSessionOption } from "./dbProfiles";
+import { loadSessionTabs, saveSessionTabs, type SessionTabSnapshot } from "./useDbSessionTabs";
+import { DbErrorBanner } from "./DbModalFeedback";
 import { updateConfig } from "./settings";
 import { dump, download } from "./dbDump";
 import { targetLabel } from "./dbClient";
@@ -52,10 +54,10 @@ const CreateTableModal = lazy(() =>
   import("./DbToolsModal").then((m) => ({ default: m.CreateTableModal })),
 );
 const RunSqlFileModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.RunSqlFileModal })),
+  import("./DbTransferModals").then((m) => ({ default: m.RunSqlFileModal })),
 );
 const ImportDataModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.ImportDataModal })),
+  import("./DbTransferModals").then((m) => ({ default: m.ImportDataModal })),
 );
 const FindInDbModal = lazy(() =>
   import("./DbToolsModal").then((m) => ({ default: m.FindInDbModal })),
@@ -67,52 +69,52 @@ const SchemaDiffModal = lazy(() =>
   import("./DbToolsModal").then((m) => ({ default: m.SchemaDiffModal })),
 );
 const ObjectInfoModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.ObjectInfoModal })),
+  import("./DbMetaModals").then((m) => ({ default: m.ObjectInfoModal })),
 );
 const CopyTableModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.CopyTableModal })),
+  import("./DbTransferModals").then((m) => ({ default: m.CopyTableModal })),
 );
 const DataTransferModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.DataTransferModal })),
+  import("./DbTransferModals").then((m) => ({ default: m.DataTransferModal })),
 );
 const CreateDatabaseModal = lazy(() =>
   import("./DbToolsModal").then((m) => ({ default: m.CreateDatabaseModal })),
 );
 const DataDictionaryModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.DataDictionaryModal })),
+  import("./DbMetaModals").then((m) => ({ default: m.DataDictionaryModal })),
 );
 const TableSpaceModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.TableSpaceModal })),
+  import("./DbMetaModals").then((m) => ({ default: m.TableSpaceModal })),
 );
 const ShortcutsModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.ShortcutsModal })),
+  import("./DbMetaModals").then((m) => ({ default: m.ShortcutsModal })),
 );
 const ErDiagramModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.ErDiagramModal })),
+  import("./DbAnalysisModals").then((m) => ({ default: m.ErDiagramModal })),
 );
 const DataDiffModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.DataDiffModal })),
+  import("./DbAnalysisModals").then((m) => ({ default: m.DataDiffModal })),
 );
 const RedisNewKeyModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.RedisNewKeyModal })),
+  import("./DbRedisModals").then((m) => ({ default: m.RedisNewKeyModal })),
 );
 const RedisInfoModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.RedisInfoModal })),
+  import("./DbRedisModals").then((m) => ({ default: m.RedisInfoModal })),
 );
 const RedisBigKeysModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.RedisBigKeysModal })),
+  import("./DbRedisModals").then((m) => ({ default: m.RedisBigKeysModal })),
 );
 const MockDataModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.MockDataModal })),
+  import("./DbAnalysisModals").then((m) => ({ default: m.MockDataModal })),
 );
 const UserGrantsModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.UserGrantsModal })),
+  import("./DbAnalysisModals").then((m) => ({ default: m.UserGrantsModal })),
 );
 const RedisPubSubModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.RedisPubSubModal })),
+  import("./DbRedisModals").then((m) => ({ default: m.RedisPubSubModal })),
 );
 const BackupPresetsModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.BackupPresetsModal })),
+  import("./DbAnalysisModals").then((m) => ({ default: m.BackupPresetsModal })),
 );
 const databaseCategories: Record<string, string[]> = {
   常用: ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
@@ -247,17 +249,9 @@ export function DatabaseWorkspace({
   const importQueryScopeRef = useRef<string>("");
   const importQueryRef = useRef<HTMLInputElement>(null);
   const [latencies, setLatencies] = useState<Record<string, number>>({});
-  const SESSION_TABS_KEY = "kavro-db-session-tabs-v1";
-  const [savedSessionTabs, setSavedSessionTabs] = useState<
-    { profileId: string; database: string; schema?: string; kind: Tab["kind"]; name: string; queryId?: string }[]
-  >(() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem(SESSION_TABS_KEY) ?? "[]");
-      return Array.isArray(raw) ? raw : [];
-    } catch {
-      return [];
-    }
-  });
+  const [savedSessionTabs, setSavedSessionTabs] = useState<SessionTabSnapshot<Tab["kind"]>[]>(() =>
+    loadSessionTabs<Tab["kind"]>(localStorage),
+  );
   const [routines, setRoutines] = useState<Record<string, { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[]>>({});
   const [tableMetaMap, setTableMetaMap] = useState<Record<string, Record<string, { rows?: string; comment?: string }>>>({});
   const tableMetaLoadedRef = useRef(new Set<string>());
@@ -339,10 +333,7 @@ export function DatabaseWorkspace({
       name: t.name,
       queryId: t.queryId,
     }));
-    try {
-      localStorage.setItem(SESSION_TABS_KEY, JSON.stringify(snap.slice(0, 20)));
-      setSavedSessionTabs(snap.slice(0, 20));
-    } catch {}
+    setSavedSessionTabs(saveSessionTabs(localStorage, snap, 20));
   }, [tabs]);
   function restoreSessionTabs() {
     const restorable = savedSessionTabs.filter((s) =>
@@ -2252,7 +2243,7 @@ export function DatabaseWorkspace({
                     placeholder="例如 3600 或 -1"
                   />
                 </label>
-                {redisTtlModal.err && <div className="warning-box">{redisTtlModal.err}</div>}
+                <DbErrorBanner message={redisTtlModal.err} />
               </div>
               <footer className="dialog-actions">
                 <button type="button" className="pill" onClick={() => setRedisTtlModal(undefined)}>

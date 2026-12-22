@@ -414,7 +414,9 @@ export function DbSql({
                 const content = u.state.doc.toString();
                 if (content.trim()) localStorage.setItem(DRAFT_PREFIX + identity, content);
                 else localStorage.removeItem(DRAFT_PREFIX + identity);
-              } catch {}
+              } catch (err) {
+                console.warn("保存 SQL 草稿失败:", err);
+              }
             }
           }),
           basicSetup,
@@ -486,7 +488,9 @@ export function DbSql({
       if (h >= 100 && h <= 600) {
         try {
           localStorage.setItem(EDITOR_HEIGHT_KEY, String(h));
-        } catch {}
+        } catch (err) {
+          console.warn("保存 SQL 编辑器高度失败:", err);
+        }
       }
     });
     ro.observe(el);
@@ -497,7 +501,9 @@ export function DbSql({
     setCustomSnippets(next);
     try {
       localStorage.setItem(CUSTOM_SNIPPETS_KEY, JSON.stringify(next));
-    } catch {}
+    } catch (err) {
+      console.warn("保存自定义 SQL 片段失败:", err);
+    }
   }
 
   function replace(sql: string) {

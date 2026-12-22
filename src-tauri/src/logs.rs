@@ -1,3 +1,4 @@
+use crate::lock::MutexExt;
 use std::{collections::HashMap, sync::Mutex};
 
 use russh::ChannelMsg;
@@ -73,11 +74,11 @@ pub async fn follow_docker_logs(
     let (stop, mut stopped) = oneshot::channel();
     let token = uuid::Uuid::new_v4().to_string();
     {
-        let sessions = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let sessions = state.0.lock_recover();
         if !sessions.entries.contains_key(&id) || !sessions.windows.contains(window.label()) {
             return Err("SSH 会话已关闭".into());
         }
-        streams.0.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        streams.0.lock_recover().insert(
             token.clone(),
             Stream {
                 window: window.label().into(),
@@ -126,7 +127,7 @@ pub async fn follow_docker_logs(
             Some(Err(error)) => Some(Err(error.to_string())),
             None => None,
         };
-        app.state::<Streams>().0.lock().unwrap_or_else(|e| e.into_inner()).remove(&active);
+        app.state::<Streams>().0.lock_recover().remove(&active);
         match result {
             Some(Err(message)) => {
                 let _ = events.send(LogEvent::Failed { message });
@@ -142,7 +143,7 @@ pub async fn follow_docker_logs(
 
 #[tauri::command]
 pub fn stop_docker_logs(token: String, streams: State<'_, Streams>) {
-    streams.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&token);
+    streams.0.lock_recover().remove(&token);
 }
 
 #[tauri::command]
