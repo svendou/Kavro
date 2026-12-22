@@ -854,6 +854,7 @@ function App() {
   function updatePreferences(next: Preferences) {
     updateConfig({ [preferenceKey]: next });
     setPreferences(next);
+    window.dispatchEvent(new Event("kavro-preferences-changed"));
   }
   const zoomTerminal = useCallback((delta: number | "reset", paneId?: string) => {
     setTabs(current => current.map(item => (paneId ? !item.panes.some(p => p.id === paneId) : item.id !== active) ? item : {

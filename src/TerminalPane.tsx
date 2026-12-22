@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { quoteCommandArgument } from "./commandParameters";
 import { runnableShortcuts, shortcutSuggestions } from "./shortcuts";
+import { loadHostHistory, nextSuggestionWord, pickTerminalSuggestion, recordHostCommand, saveHostHistory } from "./terminalSuggest";
 import { buffers, ScrollbackSearch } from "./ScrollbackSearch";
 import type { Terminal } from "@xterm/xterm";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -265,6 +266,8 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
     let echoTimer: ReturnType<typeof setTimeout>;
     const history: string[] = [];
     const historyKey = pane.host?.id;
+    let hostHistory = loadHostHistory(historyKey);
+    let currentCwd: string | undefined;
     let favorites = shortcutSuggestions();
     const updateSuggestions = () => { favorites = shortcutSuggestions(); };
     for (const event of ["storage", "kavro-commands", "kavro-config-restored"]) window.addEventListener(event, updateSuggestions);
@@ -443,11 +446,17 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
       predictionDirty = false;
       const prefix = command;
       const settings = currentPreferences.current;
-      if (!settings.suggest || !prefix || prefix.length < 2) { suggestion = ""; return; }
-      const matches = (candidate: string) => candidate.length > prefix.length && candidate.startsWith(prefix);
+      if (!settings.suggest || !prefix) { suggestion = ""; return; }
       const recent = historyKey && settings.terminal.history ? recentCommands.get(historyKey) : undefined;
-      const candidate = history.find(matches) ?? recent?.find(matches) ?? favorites.find(matches) ?? commonCommands.find(matches);
-      suggestion = candidate?.slice(prefix.length) ?? "";
+      suggestion = pickTerminalSuggestion({
+        prefix,
+        cwd: currentCwd,
+        sessionHistory: history,
+        hostHistory: settings.terminal.history ? hostHistory : [],
+        recent,
+        favorites,
+        common: commonCommands,
+      });
     }
     function refreshPrediction() {
       predictionVisible = false;
@@ -494,9 +503,10 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
           return false;
         }
       }
-      if (event.type === "keydown" && (event.key === "ArrowRight" || event.key === "Tab") && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && currentPreferences.current.suggest && suggestion) {
+      if (event.type === "keydown" && event.key === "ArrowRight" && !event.shiftKey && !event.ctrlKey && !event.metaKey && currentPreferences.current.suggest && suggestion) {
         event.preventDefault();
-        terminal.input(suggestion, true);
+        const chunk = event.altKey ? nextSuggestionWord(suggestion) : suggestion;
+        if (chunk) terminal.input(chunk, true);
         return false;
       }
       if (event.type === "keydown" && event.key === "Escape" && suggestion) {
@@ -748,6 +758,8 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
         if (currentPreferences.current.terminal.history && data === "\r" && command.trim() && !/(password|secret|token|passphrase)/i.test(command)) {
           history.unshift(command);
           if (history.length > 100) history.pop();
+          hostHistory = recordHostCommand(hostHistory, command, currentCwd);
+          saveHostHistory(historyKey, hostHistory);
           if (historyKey && repeatableCommands.test(command)) {
             const previous = recentCommands.get(historyKey) ?? [];
             recentCommands.set(historyKey, [command, ...previous.filter((entry) => entry !== command)].slice(0, 30));

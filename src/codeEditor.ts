@@ -1,10 +1,10 @@
-import { EditorView,ViewPlugin } from "@codemirror/view";
-import { StreamLanguage } from "@codemirror/language";
-import {oneDarkHighlightStyle} from "@codemirror/theme-one-dark";
-import {syntaxHighlighting,defaultHighlightStyle} from "@codemirror/language";
-import {Compartment} from "@codemirror/state";
+import { EditorView, ViewPlugin } from "@codemirror/view";
+import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+import { Compartment } from "@codemirror/state";
 import type { Extension } from "@codemirror/state";
 import type { SqlScriptType } from "./scriptType";
+import { activeTerminalPalette, palettes, readPreferences } from "./preferences";
 
 export async function loadSqlLanguage(
   type: SqlScriptType = "sql",
@@ -15,24 +15,67 @@ export async function loadSqlLanguage(
   return sql(schema ? { dialect, schema } : { dialect });
 }
 
-export function editorTheme(_initial?:boolean) {
- const theme=new Compartment();
- const palette=()=>{
-   const dark=document.documentElement.dataset.theme!=="light";
-   return [editorColors(dark),syntaxHighlighting(dark?oneDarkHighlightStyle:defaultHighlightStyle)];
- };
- return [theme.of(palette()),ViewPlugin.define(view=>{
-    const observer=new MutationObserver(()=>view.dispatch({effects:theme.reconfigure(palette())}));
-    observer.observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
-    return {destroy:()=>observer.disconnect()};
- })];
+function terminalHighlightStyle(t: (typeof palettes)[keyof typeof palettes]["terminal"]) {
+  return HighlightStyle.define([
+    { tag: [tags.keyword, tags.operatorKeyword, tags.controlKeyword, tags.definitionKeyword, tags.moduleKeyword], color: t.magenta },
+    { tag: [tags.string, tags.special(tags.string), tags.regexp], color: t.green },
+    { tag: [tags.number, tags.bool, tags.null, tags.atom], color: t.yellow },
+    { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: t.blue },
+    { tag: [tags.typeName, tags.className, tags.namespace, tags.macroName], color: t.cyan },
+    { tag: [tags.propertyName, tags.attributeName], color: t.brightCyan ?? t.cyan },
+    { tag: [tags.variableName, tags.labelName], color: t.foreground },
+    { tag: [tags.operator, tags.punctuation, tags.bracket], color: t.brightWhite ?? t.foreground },
+    { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment], color: t.brightBlack, fontStyle: "italic" },
+    { tag: [tags.invalid, tags.deleted], color: t.red },
+    { tag: [tags.inserted], color: t.green },
+    { tag: [tags.heading], color: t.blue, fontWeight: "bold" },
+    { tag: [tags.link, tags.url], color: t.cyan, textDecoration: "underline" },
+  ]);
 }
-const editorColors = (dark:boolean)=>EditorView.theme({
-  "&": { color: "var(--text)", backgroundColor: "var(--recess)" },
+
+export function editorTheme(_initial?: boolean) {
+  const theme = new Compartment();
+  const build = () => {
+    const appDark = document.documentElement.dataset.theme !== "light";
+    const paletteKey = activeTerminalPalette(readPreferences(), appDark);
+    const t = palettes[paletteKey].terminal;
+    const isLight = paletteKey === "ice" || paletteKey === "solarizedLight";
+    return [editorColors(!isLight, t), syntaxHighlighting(terminalHighlightStyle(t))];
+  };
+  return [
+    theme.of(build()),
+    ViewPlugin.define((view) => {
+      const reconfigure = () => view.dispatch({ effects: theme.reconfigure(build()) });
+      const observer = new MutationObserver(reconfigure);
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      window.addEventListener("kavro-preferences-changed", reconfigure);
+      window.addEventListener("storage", reconfigure);
+      return {
+        destroy: () => {
+          observer.disconnect();
+          window.removeEventListener("kavro-preferences-changed", reconfigure);
+          window.removeEventListener("storage", reconfigure);
+        },
+      };
+    }),
+  ];
+}
+const editorColors = (dark: boolean, t: (typeof palettes)[keyof typeof palettes]["terminal"]) => EditorView.theme({
+  "&": { color: t.foreground, backgroundColor: t.background },
+  ".cm-content": { caretColor: t.cursor },
   ".cm-scroller": { fontFamily: "var(--font-code)" },
-  ".cm-gutters": { color: "var(--muted)", backgroundColor: "var(--surface-toolbar)", borderColor: "var(--edge)" },
-  ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--surface-selected)" },
-  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
+  ".cm-gutters": {
+    color: t.brightBlack,
+    backgroundColor: `color-mix(in srgb, ${t.background} 90%, ${t.foreground})`,
+    borderColor: `color-mix(in srgb, ${t.foreground} 10%, transparent)`,
+  },
+  ".cm-activeLine, .cm-activeLineGutter": {
+    backgroundColor: `color-mix(in srgb, ${t.foreground} 6%, transparent)`,
+  },
+  ".cm-selectionBackground, ::selection": {
+    backgroundColor: `${t.selectionBackground} !important`,
+  },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: t.cursor },
   ".cm-tooltip": {
     border: "1px solid var(--glass-rim, var(--edge))",
     borderRadius: "var(--popup-radius, 10px)",
