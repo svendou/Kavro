@@ -29,6 +29,7 @@ type TransferOutcome = TransferResult & { at: number };
 type TransferBatch = {
   server: string; states?: string[]; files: string[]; token?: string; name: string; upload: boolean; progress?: Progress; rate?: number; eta?: number;
   completed: number; total?: number; conflict?: TransferConflict; cancelling?: boolean;
+  subDone?: string[]; subDoneCount?: number;
 };
 type TransferRecord = {
   id: string; server: string; name: string; upload: boolean; summary: string; at: number; error?: boolean; retry?: QueuedTransfer;
@@ -338,18 +339,42 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           updateBatch(key, (batch) => ({ ...batch, token, name: target.name, progress: undefined, rate: undefined, conflict: undefined }));
           const progress = new Channel<Progress>();
           let latest: Progress | undefined;
+          let doneBuffer: string[] = [];
           let lastSample = { time: performance.now(), copied: 0 };
+          const flushSubProgress = () => {
+            const snap = latest;
+            const newlyDone = doneBuffer;
+            doneBuffer = [];
+            if (!snap && !newlyDone.length) return;
+            const time = performance.now();
+            const rate = snap
+              ? Math.max(0, (snap.transferredBytes - lastSample.copied) * 1000 / Math.max(time - lastSample.time, 1))
+              : undefined;
+            if (snap) lastSample = { time, copied: snap.transferredBytes };
+            updateBatch(key, (batch) => {
+              if (batch.token !== token) return batch;
+              const prevList = batch.subDone ?? [];
+              const mergedDone = newlyDone.length
+                ? [...newlyDone.slice().reverse(), ...prevList].slice(0, 120)
+                : prevList;
+              const nextCount = (batch.subDoneCount ?? 0) + newlyDone.length;
+              return {
+                ...batch,
+                progress: snap ?? batch.progress,
+                rate: rate ?? batch.rate,
+                subDone: mergedDone,
+                subDoneCount: nextCount,
+              };
+            });
+          };
           progress.onmessage = (value) => {
             currentFiles = Math.max(currentFiles, value.completedFiles);
+            if (value.recentDone?.length) doneBuffer.push(...value.recentDone);
             latest = value;
             if (progressTimer !== undefined) return;
             progressTimer = window.setTimeout(() => {
               progressTimer = undefined;
-              if (!latest) return;
-              const time = performance.now();
-              const rate = Math.max(0, (latest.transferredBytes - lastSample.copied) * 1000 / Math.max(time - lastSample.time, 1));
-              lastSample = { time, copied: latest.transferredBytes };
-              updateBatch(key, (batch) => batch.token === token ? { ...batch, progress: latest, rate } : batch);
+              flushSubProgress();
             }, 150);
           };
           const args = { ...target, id: target.session, overwrite, progress, token };
@@ -375,6 +400,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
             progress.onmessage = () => undefined;
             window.clearTimeout(progressTimer);
             progressTimer = undefined;
+            flushSubProgress();
           }
         }
         try {
@@ -737,9 +763,22 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     {queueTarget && createPortal((() => {
       const doneStates = new Set(["已完成", "已跳过", "失败"]);
       const activeEntries = Array.from(batches.entries());
-      const activeTotal = activeEntries.reduce((n, [, b]) => n + b.files.filter((_, i) => !doneStates.has(b.states?.[i] ?? "")).length, 0) + queued.reduce((n, j) => n + j.targets.length, 0);
-      const liveDoneItems = activeEntries.flatMap(([key, b]) =>
-        b.files
+      const activeTotal = activeEntries.reduce((n, [, b]) => {
+        const pendingTop = b.files.filter((_, i) => !doneStates.has(b.states?.[i] ?? "")).length;
+        const dirRemaining = b.progress?.totalFiles
+          ? Math.max(1, b.progress.totalFiles - (b.progress.completedFiles ?? 0))
+          : 0;
+        return n + (dirRemaining > 0 && pendingTop === 1 ? dirRemaining : pendingTop);
+      }, 0) + queued.reduce((n, j) => n + j.targets.length, 0);
+      const liveDoneItems = activeEntries.flatMap(([key, b]) => {
+        const subItems = (b.subDone ?? []).map((rel, idx) => ({
+          id: key + ":sub:" + idx + ":" + rel,
+          name: rel,
+          state: "已完成",
+          server: b.server,
+          upload: b.upload,
+        }));
+        const topItems = b.files
           .map((name, i) => ({ name, state: b.states?.[i] ?? "等待", index: i }))
           .filter((entry) => doneStates.has(entry.state))
           .reverse()
@@ -749,9 +788,15 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
             state: entry.state,
             server: b.server,
             upload: b.upload,
-          }))
-      );
-      const completedTotal = liveDoneItems.length + history.length;
+          }));
+        return [...subItems, ...topItems];
+      });
+      const liveDoneCount = activeEntries.reduce((n, [, b]) => {
+        const topDone = b.files.filter((_, i) => doneStates.has(b.states?.[i] ?? "")).length;
+        const subDone = Math.max(b.subDoneCount ?? 0, b.progress?.completedFiles ?? 0);
+        return n + topDone + (b.files.length === 1 && !doneStates.has(b.states?.[0] ?? "") ? subDone : (b.subDoneCount ?? 0));
+      }, 0);
+      const completedTotal = liveDoneCount + history.length;
       const totalRate = activeEntries.reduce((sum, [, batch]) => sum + (batch.rate ?? 0), 0);
       const formatTime = (ts: number) => new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
       return <div className="transfer-center">
@@ -816,25 +861,45 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
                   .filter((entry) => !doneStates.has(entry.state));
                 if (!pendingFiles.length) return null;
                 const finishedCount = batch.files.length - pendingFiles.length;
-                const pct = batch.progress?.total
-                  ? Math.min(100, Math.round((batch.progress.copied / batch.progress.total) * 100))
-                  : batch.total ? Math.min(100, Math.round((batch.completed / batch.total) * 100)) : 0;
+                const dirTotalFiles = batch.progress?.totalFiles;
+                const dirTotalBytes = batch.progress?.totalBytes;
+                const dirCompleted = batch.progress?.completedFiles ?? 0;
+                const hasDeterminate = Boolean(batch.total || batch.progress?.total || dirTotalBytes || dirTotalFiles);
+                const pct = dirTotalBytes
+                  ? Math.min(100, Math.round(((batch.progress?.transferredBytes ?? 0) / dirTotalBytes) * 100))
+                  : dirTotalFiles
+                    ? Math.min(100, Math.round((dirCompleted / dirTotalFiles) * 100))
+                    : batch.progress?.total
+                      ? Math.min(100, Math.round((batch.progress.copied / batch.progress.total) * 100))
+                      : batch.total ? Math.min(100, Math.round((batch.completed / batch.total) * 100)) : 0;
+                const activeSubFiles = batch.progress?.activeFiles ?? [];
                 return <div key={key} className="transfer-item">
                   <div className="transfer-item-head">
                     <span className={"transfer-dir " + (batch.upload ? "upload" : "download")} aria-hidden="true">
                       {batch.upload ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
                     </span>
-                    <strong title={batch.name}>{batch.files.length > 1 ? `${batch.files.length} 项${finishedCount ? ` · 已完成 ${finishedCount}` : ""}` : batch.name}</strong>
+                    <strong title={batch.name}>{batch.files.length > 1
+                      ? `${batch.files.length} 项${finishedCount ? ` · 已完成 ${finishedCount}` : ""}`
+                      : dirTotalFiles ? `${batch.name} (${dirCompleted}/${dirTotalFiles})` : batch.name}</strong>
                     <span className="transfer-server-tag">{batch.server}</span>
                   </div>
-                  <progress max={100} value={batch.total || batch.progress?.total ? pct : undefined} />
-                  {pendingFiles.map(({ name, state, index }) => <div className="transfer-item-head" key={index}>
-                    <strong title={name}>{name}</strong>
-                    <span className="muted">{flow.paused && state === "传输中" ? "已暂停" : state}</span>
-                  </div>)}
+                  <progress max={100} value={hasDeterminate ? pct : undefined} />
+                  {activeSubFiles.length > 0
+                    ? activeSubFiles.map((rel) => <div className="transfer-item-head" key={rel}>
+                        <strong title={rel}>{rel}</strong>
+                        <span className="muted">{flow.paused ? "已暂停" : "传输中"}</span>
+                      </div>)
+                    : pendingFiles.map(({ name, state, index }) => <div className="transfer-item-head" key={index}>
+                        <strong title={name}>{name}</strong>
+                        <span className="muted">{flow.paused && state === "传输中" ? "已暂停" : state}</span>
+                      </div>)}
                   <div className="transfer-item-meta">
                     <span className="mono">
-                      {batch.total === undefined ? "已传 " + (batch.completed + (batch.progress?.completedFiles ?? 0)) + " 个文件" : pct + "%"}{batch.total ? ` · ${batch.completed}/${batch.total}` : ""}
+                      {dirTotalFiles
+                        ? `${pct}% · ${dirCompleted}/${dirTotalFiles} 个文件`
+                        : batch.total === undefined
+                          ? "已传 " + (batch.completed + dirCompleted) + " 个文件"
+                          : `${pct}% · ${batch.completed}/${batch.total}`}
                       {batch.eta ? " · 本批约 " + batch.eta + " 秒" : ""}
                       {batch.rate ? ` · ${bytes(batch.rate)}/s` : ""}
                     </span>

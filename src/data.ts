@@ -44,7 +44,7 @@ export type OpenResult =
   | { type: "connected"; credentialWarning: string | null }
   | { type: "unverified"; fingerprint: string; changed: boolean }
   | { type: "credential"; reason: string | null };
-export type Progress = { copied: number; total: number; completedFiles: number; transferredBytes: number };
+export type Progress = { copied: number; total: number; completedFiles: number; transferredBytes: number; totalFiles?: number; totalBytes?: number; activeFiles?: string[]; recentDone?: string[] };
 
 export const id = () => crypto.randomUUID();
 export const message = (error: unknown) => error instanceof Error ? error.message : String(error);

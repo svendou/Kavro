@@ -47,6 +47,14 @@ pub struct Progress {
     total: u64,
     completed_files: usize,
     transferred_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_files: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recent_done: Option<Vec<String>>,
 }
 
 #[derive(Default, Clone)]
@@ -91,21 +99,91 @@ struct TransferProgress {
     events: Channel<Progress>,
     completed_files: AtomicUsize,
     transferred_bytes: AtomicU64,
+    total_files: AtomicUsize,
+    total_bytes: AtomicU64,
+    active_files: std::sync::Mutex<Vec<String>>,
+    pending_done: std::sync::Mutex<Vec<String>>,
 }
 
 impl TransferProgress {
-    fn send(&self, copied: u64, total: u64) {
+    fn new(flow: Flow, events: Channel<Progress>) -> Self {
+        Self {
+            flow,
+            reported: std::sync::Mutex::new(None),
+            events,
+            completed_files: AtomicUsize::new(0),
+            transferred_bytes: AtomicU64::new(0),
+            total_files: AtomicUsize::new(0),
+            total_bytes: AtomicU64::new(0),
+            active_files: std::sync::Mutex::new(Vec::new()),
+            pending_done: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn set_totals(&self, files: usize, bytes: u64) {
+        self.total_files.store(files, Ordering::Relaxed);
+        self.total_bytes.store(bytes, Ordering::Relaxed);
+        self.emit(0, 0, true);
+    }
+
+    fn emit(&self, copied: u64, total: u64, force: bool) {
         {
             let mut last = self.reported.lock_recover();
-            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) { return; }
+            if !force && last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+                return;
+            }
             *last = Some(Instant::now());
         }
+        let tf = self.total_files.load(Ordering::Relaxed);
+        let tb = self.total_bytes.load(Ordering::Relaxed);
+        let active: Vec<String> = {
+            let guard = self.active_files.lock_recover();
+            guard.iter().take(8).cloned().collect()
+        };
+        let done: Vec<String> = {
+            let mut guard = self.pending_done.lock_recover();
+            std::mem::take(&mut *guard)
+        };
         let _ = self.events.send(Progress {
             copied,
             total,
             completed_files: self.completed_files.load(Ordering::Relaxed),
             transferred_bytes: self.transferred_bytes.load(Ordering::Relaxed),
+            total_files: (tf > 0).then_some(tf),
+            total_bytes: (tb > 0).then_some(tb),
+            active_files: (!active.is_empty()).then_some(active),
+            recent_done: (!done.is_empty()).then_some(done),
         });
+    }
+
+    fn send(&self, copied: u64, total: u64) {
+        self.emit(copied, total, false);
+    }
+
+    fn start_file(&self, rel: &str) {
+        {
+            let mut guard = self.active_files.lock_recover();
+            guard.push(rel.to_owned());
+        }
+        self.emit(0, 0, false);
+    }
+
+    fn finish_file(&self, rel: &str, ok: bool) {
+        {
+            let mut guard = self.active_files.lock_recover();
+            if let Some(pos) = guard.iter().position(|item| item == rel) {
+                guard.remove(pos);
+            }
+        }
+        if ok {
+            self.completed_files.fetch_add(1, Ordering::Relaxed);
+            self.pending_done.lock_recover().push(rel.to_owned());
+        }
+        self.emit(0, 0, false);
+    }
+
+    fn flush(&self) {
+        self.emit(0, 0, true);
     }
 
     fn complete_file(&self) {
@@ -1289,13 +1367,7 @@ pub async fn transfer(
     cancel: &CancellationToken,
 ) -> Reply<TransferReport> {
     let mut failures=Vec::new();
-    let progress = TransferProgress {
-        flow,
-        reported: std::sync::Mutex::new(None),
-        events: progress,
-        completed_files: AtomicUsize::new(0),
-        transferred_bytes: AtomicU64::new(0),
-    };
+    let progress = TransferProgress::new(flow, progress);
     let remote_source = (!upload).then_some(sftp);
     let source_dir = if upload { local_dir } else { remote_dir };
     if !transfer_source_is_directory(remote_source, source_dir, name).await? {
@@ -1307,8 +1379,19 @@ pub async fn transfer(
         return Ok((progress.completed_files.load(Ordering::Relaxed),failures));
     }
 
-    let mut queue = vec![(local_dir.to_owned(), remote_dir.to_owned(), name.to_owned(), 0)];
-    while let Some((local, remote, name, depth)) = queue.pop() {
+    if upload {
+        let root_local = local_path(local_dir).join(name);
+        let (total_files, total_bytes) = crate::files_scan::scan_local_directory(&root_local, cancel).await;
+        if cancel.is_cancelled() {
+            return Err("传输已取消".into());
+        }
+        if total_files > 0 {
+            progress.set_totals(total_files, total_bytes);
+        }
+    }
+
+    let mut queue = vec![(local_dir.to_owned(), remote_dir.to_owned(), name.to_owned(), name.to_owned(), 0)];
+    while let Some((local, remote, name, rel_prefix, depth)) = queue.pop() {
         if depth > MAX_TRANSFER_DEPTH {
             return Err("文件夹层级超过 64 层".into());
         }
@@ -1340,29 +1423,34 @@ pub async fn transfer(
         }
         let (directories, regular): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| entry.dir);
         queue.extend(directories.into_iter().rev().map(|entry| {
-            (next_local.clone(), next_remote.clone(), entry.name, depth + 1)
+            let child_rel = format!("{}/{}", rel_prefix, entry.name);
+            (next_local.clone(), next_remote.clone(), entry.name, child_rel, depth + 1)
         }));
 
         if cancel.is_cancelled() {return Err("传输已取消".into());}
         let local = next_local.as_str();
         let remote = next_remote.as_str();
+        let prefix = rel_prefix.as_str();
         let progress = &progress;
         let transfer_cancel = cancel;
         let concurrency = file_policy::transfer_lanes(upload, regular.iter().map(|entry| entry.bytes));
         let mut files = stream::iter(regular)
             .map(|entry| async move {
-                let result=transfer_regular(sftp, fingerprint, local, remote, &entry.name, upload, overwrite, progress, transfer_cancel).await;
-                (entry.name,result)
+                let rel = format!("{}/{}", prefix, entry.name);
+                progress.start_file(&rel);
+                let result = transfer_regular(sftp, fingerprint, local, remote, &entry.name, upload, overwrite, progress, transfer_cancel).await;
+                progress.finish_file(&rel, result.is_ok());
+                (entry.name, result)
             })
             .buffer_unordered(concurrency);
-        while let Some((name,result)) = files.next().await {
+        while let Some((name, result)) = files.next().await {
             if cancel.is_cancelled() { return Err("传输已取消".into()); }
-            match result {
-                Ok(()) => progress.complete_file(),
-                Err(error) => failures.push(TransferFailure {local_dir:local.into(),remote_dir:remote.into(),name,error}),
+            if let Err(error) = result {
+                failures.push(TransferFailure {local_dir:local.into(),remote_dir:remote.into(),name,error});
             }
         }
     }
+    progress.flush();
     Ok((progress.completed_files.load(Ordering::Relaxed),failures))
 }
 
@@ -1389,11 +1477,7 @@ pub async fn upload_batch(
         || names.iter().collect::<std::collections::HashSet<_>>().len() != names.len() {
         return Err("无效的上传批次".into());
     }
-    let progress = TransferProgress {
-        flow,
-        reported: std::sync::Mutex::new(None),
-        events, completed_files: AtomicUsize::new(0), transferred_bytes: AtomicU64::new(0),
-    };
+    let progress = TransferProgress::new(flow, events);
     let states = states.as_ref();
     let tracker = &progress;
     let mut results = vec![None; names.len()];

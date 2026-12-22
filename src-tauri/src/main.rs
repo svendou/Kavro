@@ -7,6 +7,7 @@ mod remote_db;
 mod docker;
 mod files;
 mod files_delete;
+mod files_scan;
 mod github;
 mod latency;
 mod lock;

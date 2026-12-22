@@ -792,5 +792,34 @@ body:has(dialog[open]) .update-announcement { visibility: hidden; }
 .terminal-editor-tools > .mono { margin-inline-start: auto; }
 .terminal-editor .script-editor .cm-editor { height: min(49vh, 480px); }
 
-.terminal-jump-select { display: inline-flex; min-width: 154px; max-width: 240px; }
-.terminal-jump-select .select-trigger { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.terminal-status-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 20px 26px;
+  border-radius: var(--popup-radius, 12px);
+  background: color-mix(in srgb, var(--surface-glass, var(--panel)) 72%, transparent);
+  border: 1px solid var(--glass-rim, var(--edge));
+  box-shadow: var(--glass-bevel, none), 0 12px 28px rgba(0, 0, 0, .24);
+  max-width: min(460px, calc(100% - 32px));
+}
+.terminal-status-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.terminal-status-head > svg { color: var(--muted); flex: none; }
+.terminal-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.terminal-status-actions > .pill { min-height: 32px; padding-inline: 14px; }
+.terminal-jump-select { display: inline-flex; min-width: 158px; max-width: 240px; }
+.terminal-jump-select .select-trigger { min-height: 32px; padding: 4px 12px; font-size: 12.5px; }

@@ -1198,32 +1198,38 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
         <div className="ssh-connect-track" aria-hidden="true" />
       </div>}
       {!connecting && (status || (closed && reconnect)) && <div className="terminal-status" role="status">
-        {status.startsWith("正在") ? <LoaderCircle className="spin" size={17} /> : <TerminalSquare size={17} />}
-        <span>{retrying ? "将在 " + retryIn + " 秒后进行第 " + (retry + 1) + "/5 次重连" : status || "SSH 会话已断开"}</span>
-        {retrying && <button type="button" className="pill" onClick={() => setCancelledRetry(true)}>取消重试</button>}
-        {closed && reconnect && <button type="button" className="pill primary" onClick={() => {
-          setCancelledRetry(true);
-          reconnect();
-        }}>重新连接</button>}
-        {closed && reconnectViaJump && jumpHosts && jumpHosts.length > 0 && (
-          <span className="terminal-jump-select" title="仅本次会话临时经由跳板机连接，不修改原主机配置">
-            <SelectField
-              label="经由跳板机单次连接"
-              value=""
-              selectedLabel="经由跳板机连接…"
-              fitOptions
-              options={jumpHosts.map((h) => ({
-                value: h.id,
-                label: h.name === h.hostname ? h.name : `${h.name} (${h.hostname})`,
-              }))}
-              change={(chosen) => {
-                if (!chosen) return;
-                setCancelledRetry(true);
-                reconnectViaJump(chosen);
-              }}
-            />
-          </span>
-        )}
+        <div className="terminal-status-card">
+          <div className="terminal-status-head">
+            {status.startsWith("正在") ? <LoaderCircle className="spin" size={18} /> : <TerminalSquare size={18} />}
+            <span>{retrying ? "将在 " + retryIn + " 秒后进行第 " + (retry + 1) + "/5 次重连" : status || "SSH 会话已断开"}</span>
+          </div>
+          {(retrying || (closed && reconnect)) && <div className="terminal-status-actions">
+            {retrying && <button type="button" className="pill" onClick={() => setCancelledRetry(true)}>取消重试</button>}
+            {closed && reconnect && <button type="button" className="pill primary" onClick={() => {
+              setCancelledRetry(true);
+              reconnect();
+            }}>重新连接</button>}
+            {closed && reconnectViaJump && jumpHosts && jumpHosts.length > 0 && (
+              <span className="terminal-jump-select" title="仅本次会话临时经由跳板机连接，不修改原主机配置">
+                <SelectField
+                  label="经由跳板机单次连接"
+                  value=""
+                  selectedLabel="经由跳板机连接…"
+                  fitOptions
+                  options={jumpHosts.map((h) => ({
+                    value: h.id,
+                    label: h.name === h.hostname ? h.name : `${h.name} (${h.hostname})`,
+                  }))}
+                  change={(chosen) => {
+                    if (!chosen) return;
+                    setCancelledRetry(true);
+                    reconnectViaJump(chosen);
+                  }}
+                />
+              </span>
+            )}
+          </div>}
+        </div>
       </div>}
     </div>
   );
