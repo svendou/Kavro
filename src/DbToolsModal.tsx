@@ -2,7 +2,7 @@
 import { Copy, Download, Minus, Plus, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
-import { discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, type Target } from "./dbClient";
+import { discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, type Target, wire } from "./dbClient";
 import { driver } from "./dbProfiles";
 import { statements } from "./sqlBatch";
 import { download } from "./dbDump";
@@ -1889,7 +1889,6 @@ export function RedisNewKeyModal({
       else if (keyType === "list") cmd = `RPUSH ${q(k)} ${q(val)}`;
       else cmd = `SADD ${q(k)} ${q(val)}`;
       const { request } = await import("./data");
-      const { wire } = await import("./dbClient");
       await request("database_document", { profile: wire(p), object: k, action: "command", value: cmd });
       if (ttl.trim() && /^\d+$/.test(ttl.trim())) {
         await request("database_document", {
@@ -1964,7 +1963,6 @@ export function RedisInfoModal({ p, dismiss }: { p: Target; dismiss: () => void 
     setError("");
     try {
       const { request } = await import("./data");
-      const { wire } = await import("./dbClient");
       const res = await request<{ rows: (string | null)[][] }>("database_document", {
         profile: wire(p),
         object: "",
@@ -2058,7 +2056,6 @@ export function RedisBigKeysModal({
     async function scan() {
       setBusy(true);
       const { request } = await import("./data");
-      const { wire } = await import("./dbClient");
       const sampled = keys.slice(0, 80);
       const list: { key: string; type: string; size: number }[] = [];
       const q = (s: string) => '"' + s.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
@@ -2431,7 +2428,6 @@ export function RedisPubSubModal({ p, dismiss }: { p: Target; dismiss: () => voi
     const q = (s: string) => '"' + s.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
     try {
       const { request } = await import("./data");
-      const { wire } = await import("./dbClient");
       const res = await request<{ rows: (string | null)[][] }>("database_document", {
         profile: wire(p),
         object: "",

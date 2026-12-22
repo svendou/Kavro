@@ -63,9 +63,27 @@ export function parseDatabaseUrl(
     return { values: { path: filePath }, detectedEngine: "SQLite" };
   }
 
+  let normalizedRest = rest;
+  const authMatch = rest.match(/^(.*)@(\[[^\]]+\](?::\d+)?(?:[/?#].*)?|[^/?#@]+(?::\d+)?(?:[/?#].*)?)$/);
+  if (authMatch) {
+    const [, rawAuth, afterAt] = authMatch;
+    const colonIdx = rawAuth.indexOf(":");
+    const rawUser = colonIdx === -1 ? rawAuth : rawAuth.slice(0, colonIdx);
+    const rawPass = colonIdx === -1 ? "" : rawAuth.slice(colonIdx + 1);
+    const encodePart = (part: string) => {
+      try {
+        return encodeURIComponent(decodeURIComponent(part));
+      } catch {
+        return encodeURIComponent(part);
+      }
+    };
+    normalizedRest =
+      encodePart(rawUser) + (colonIdx === -1 ? "" : ":" + encodePart(rawPass)) + "@" + afterAt;
+  }
+
   let parsed: URL;
   try {
-    parsed = new URL("http://" + rest);
+    parsed = new URL("http://" + normalizedRest);
   } catch {
     throw Error("无法解析该连接 URL，请检查主机、端口或特殊字符是否已转义");
   }

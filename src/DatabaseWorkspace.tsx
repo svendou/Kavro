@@ -33,7 +33,7 @@ import "./styles/database.css";
 
 import { ActionMenu, IconButton, Modal, SelectField } from "./ui";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { query, discover, ident, scope, structure, type Catalog, type Target } from "./dbClient";
+import { query, discover, ident, scope, structure, type Catalog, type Target, wire } from "./dbClient";
 import { DbDocument } from "./DbDocument";
 import { cleanProfiles, savedKey, ports, driver, recoverProfiles, type SshSessionOption } from "./dbProfiles";
 import { updateConfig } from "./settings";
@@ -905,7 +905,6 @@ export function DatabaseWorkspace({
                               message: `确认删除前缀 ${folder.fullPrefix}:* 下的全部 ${allKeys.length} 个 Redis 键？`,
                               run: () =>
                                 void task(async () => {
-                                  const { wire } = await import("./dbClient");
                                   for (const k of allKeys) {
                                     const q = '"' + k.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
                                     await request("database_document", {
@@ -2035,7 +2034,6 @@ export function DatabaseWorkspace({
                 const target = toolModal.p;
                 setToolModal(undefined);
                 void task(async () => {
-                  const { wire } = await import("./dbClient");
                   const res = await request<{ rows: (string | null)[][] }>("database_document", {
                     profile: wire(target),
                     object: "",
@@ -2222,7 +2220,6 @@ export function DatabaseWorkspace({
                 const { p: target, keys } = redisTtlModal;
                 setRedisTtlModal(undefined);
                 void task(async () => {
-                  const { wire } = await import("./dbClient");
                   for (const k of keys) {
                     const q =
                       '"' +

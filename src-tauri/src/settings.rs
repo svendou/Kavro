@@ -26,7 +26,7 @@ impl Config {
     #[cfg(any(test,target_os="windows"))]
     pub fn reset_frame(&self, label:&str, frame:Option<super::WindowBounds>) {
         // None means reset while maximized. A later normal frame can still be saved.
-        self.frames.lock().unwrap().insert(label.into(), frame);
+        self.frames.lock().unwrap_or_else(|e| e.into_inner()).insert(label.into(), frame);
     }
 
     #[cfg(any(test,target_os="windows"))]
@@ -36,9 +36,9 @@ impl Config {
 
     #[cfg(any(test,target_os="windows"))]
     pub fn remember_frame(&self, label:&str, bounds:super::WindowBounds, backup:Option<PathBuf>) -> Reply<()> {
-        let initial = self.frames.lock().unwrap().remove(label);
+        let initial = self.frames.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
         if initial.is_none() || initial == Some(Some(bounds)) { return Ok(()); }
-        let selected = self.selected_path.lock().unwrap();
+        let selected = self.selected_path.lock().unwrap_or_else(|e| e.into_inner());
         let Some(path)=selected.as_ref() else {return Ok(())};
         let Some(mut values)=read(path)? else {return Ok(())};
         let prefs=values.entry("kavro-preferences".to_owned()).or_insert_with(||serde_json::json!({}));
@@ -54,19 +54,19 @@ impl Config {
 
     pub fn window_destroyed(&self, window: &str) {
         #[cfg(any(test,target_os="windows"))]
-        self.frames.lock().unwrap().remove(window);
+        self.frames.lock().unwrap_or_else(|e| e.into_inner()).remove(window);
         self.finish_editing(window);
     }
 
     pub fn finish_editing(&self, window: &str) {
-        self.editors.lock().unwrap().remove(window);
+        self.editors.lock().unwrap_or_else(|e| e.into_inner()).remove(window);
     }
 }
 
 #[tauri::command]
 pub fn config_editing(window: tauri::Window, state: tauri::State<'_, Config>, editing: bool) {
     if editing {
-        state.editors.lock().unwrap().insert(window.label().to_owned());
+        state.editors.lock().unwrap_or_else(|e| e.into_inner()).insert(window.label().to_owned());
     } else {
         state.finish_editing(window.label());
     }
@@ -210,13 +210,13 @@ fn profile_ids(values: &Settings) -> BTreeSet<&str> {
 }
 
 pub(crate) fn current_values(state: &Config) -> Reply<Settings> {
-    let selected = state.selected_path.lock().unwrap();
+    let selected = state.selected_path.lock().unwrap_or_else(|e| e.into_inner());
     let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
     read(path)?.ok_or_else(|| "配置文件尚未初始化".into())
 }
 
 pub(crate) fn values_for_revision(state: &Config, expected: &ConfigRevision) -> Reply<Settings> {
-    let selected = state.selected_path.lock().unwrap();
+    let selected = state.selected_path.lock().unwrap_or_else(|e| e.into_inner());
     let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
     let values = read(path)?.ok_or("配置文件尚未初始化")?;
     if *path != expected.path || synced_values(&values) != expected.values {
@@ -227,7 +227,7 @@ pub(crate) fn values_for_revision(state: &Config, expected: &ConfigRevision) -> 
 
 #[tauri::command]
 pub fn read_config_revision(state: tauri::State<'_, Config>) -> Reply<ConfigRevision> {
-    let selected = state.selected_path.lock().unwrap();
+    let selected = state.selected_path.lock().unwrap_or_else(|e| e.into_inner());
     let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
     let values = read(path)?.ok_or("配置文件尚未初始化")?;
     Ok(ConfigRevision {
@@ -257,11 +257,11 @@ pub async fn restore_config(
         None => None,
     };
     let removed_hosts = {
-        let editors = state.editors.lock().unwrap();
+        let editors = state.editors.lock().unwrap_or_else(|e| e.into_inner());
         if automatic && !editors.is_empty() {
             return Ok(false);
         }
-        let selected = state.selected_path.lock().unwrap();
+        let selected = state.selected_path.lock().unwrap_or_else(|e| e.into_inner());
         let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
         let mut values = read(path)?.ok_or("配置文件尚未初始化")?;
         if *path != expected.path || synced_values(&values) != expected.values
@@ -309,7 +309,7 @@ fn remember_only_changed_window() {
     let dir=tempfile::tempdir().unwrap();
     let path=dir.path().join("config.json");
     let config=Config::default();
-    *config.selected_path.lock().unwrap()=Some(path.clone());
+    *config.selected_path.lock().unwrap_or_else(|e| e.into_inner())=Some(path.clone());
     let start=super::WindowBounds{width:880,height:600,position:Some(super::WindowPosition{x:0,y:0})};
     let moved=super::WindowBounds{position:Some(super::WindowPosition{x:41,y:48}),..start};
     for (enabled,frame,expected) in [(true,start,false),(true,moved,true),(false,moved,false)] {
@@ -377,7 +377,7 @@ pub fn load_config(
     state: tauri::State<'_, Config>,
     mut legacy: Settings,
 ) -> Reply<Settings> {
-    let mut selected = state.selected_path.lock().unwrap();
+    let mut selected = state.selected_path.lock().unwrap_or_else(|e| e.into_inner());
     let fallback = user_file(&app)?;
     let path = selected
         .clone()
@@ -423,7 +423,7 @@ pub fn patch_config(
         })
         .collect();
     {
-        let selected = state.selected_path.lock().unwrap();
+        let selected = state.selected_path.lock().unwrap_or_else(|e| e.into_inner());
         let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
         if expected_path.as_ref().is_some_and(|expected| expected != path) {
             return Err("本机配置目录已变化，请重试".into());
@@ -529,7 +529,7 @@ pub async fn choose_config_location(
             _ => return Ok(None),
         }
     }
-    let mut selected = state.selected_path.lock().unwrap();
+    let mut selected = state.selected_path.lock().unwrap_or_else(|e| e.into_inner());
     if selected.as_ref() != Some(&source) || read(&target)? != existing {
         return Err("配置目录已变化，请重新选择".into());
     }

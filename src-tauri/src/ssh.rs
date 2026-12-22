@@ -135,7 +135,7 @@ impl client::Handler for CheckKey {
     ) -> Result<bool, Self::Error> {
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         let accepted = self.expected.as_ref() == Some(&fingerprint);
-        *self.received.lock().unwrap() = Some(fingerprint);
+        *self.received.lock().unwrap_or_else(|e| e.into_inner()) = Some(fingerprint);
         Ok(accepted)
     }
 }
@@ -355,7 +355,7 @@ impl Remote {
         let mut handle = match connection {
             Ok(handle) => handle,
             Err(error) => {
-                if let Some(actual) = received.lock().unwrap().clone() {
+                if let Some(actual) = received.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     if host.fingerprint.as_ref() != Some(&actual) {
                         return Ok(Err(OpenResult::Unverified {
                             fingerprint: actual,
@@ -539,14 +539,14 @@ impl Remote {
 
     pub async fn list_directory(&self, path: &str) -> Reply<crate::files::Directory> {
         // A cancelled read drops this channel and releases its directory handles.
-        let cached = self.directory_sftp.lock().unwrap().take();
+        let cached = self.directory_sftp.lock().unwrap_or_else(|e| e.into_inner()).take();
         let session = match cached {
             Some(session) => session,
             None => self.open_sftp().await?,
         };
         let result = crate::files::list_remote(&session, path).await;
         if result.is_ok() {
-            *self.directory_sftp.lock().unwrap() = Some(session);
+            *self.directory_sftp.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
         }
         result
     }
@@ -736,7 +736,7 @@ if [ -n "$ids" ]; then printf '%s\n' "$ids" | xargs docker container inspect --f
             rx: *rx,
             tx: *tx,
         };
-        let previous = self.last_sample.lock().unwrap().replace(sample);
+        let previous = self.last_sample.lock().unwrap_or_else(|e| e.into_inner()).replace(sample);
         let (cpu, rx_rate, tx_rate) =
             previous
                 .filter(|old| old.timestamp < timestamp)

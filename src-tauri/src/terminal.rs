@@ -204,7 +204,7 @@ pub async fn open_ssh(
             Ok(enhanced && container.is_none() && remote.uses_bash().await)
         };
         let ((), use_bash) = tokio::try_join!(prepare_pty, probe_shell)?;
-        state.0.lock().unwrap().validate_terminal_start(window, reused)?;
+        state.0.lock().unwrap_or_else(|e| e.into_inner()).validate_terminal_start(window, reused)?;
         let _ = events.send(TerminalEvent::Startup(StartupStage::StartingShell));
         if let Some(container) = container {
             let command = format!("docker exec -it {container} sh -c 'command -v bash >/dev/null && exec bash; exec sh'");
@@ -250,7 +250,7 @@ pub async fn open_ssh(
     let (shutdown, mut closing) = tokio::sync::watch::channel(false);
     let output_flow = Arc::new(OutputFlow::default());
     {
-        let mut sessions = state.0.lock().unwrap();
+        let mut sessions = state.0.lock().unwrap_or_else(|e| e.into_inner());
         sessions.validate_terminal_start(window, reused)?;
         if sessions.entries.contains_key(id) {
             return Err("终端 ID 已存在".into());

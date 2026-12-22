@@ -105,7 +105,7 @@ struct Transfers(Mutex<HashMap<String, ActiveTransfer>>, Mutex<HashMap<String, f
 
 impl Transfers {
     fn flow(&self, label: &str) -> files::Flow {
-        self.1.lock().unwrap().entry(label.to_string()).or_default().clone()
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).entry(label.to_string()).or_default().clone()
     }
 }
 
@@ -145,7 +145,7 @@ fn start_dropped_file(
     let file =
         std::fs::File::create(folder.path().join(&name)).map_err(|error| error.to_string())?;
     let token = uuid::Uuid::new_v4().to_string();
-    files.0.lock().unwrap().insert(
+    files.0.lock().unwrap_or_else(|e| e.into_inner()).insert(
         token.clone(),
         DroppedFile {
             window: window.label().into(),
@@ -168,7 +168,7 @@ fn append_dropped_file(
     if chunk.len() > 256 * 1024 {
         return Err("文件分块超过限制".into());
     }
-    let mut stages = files.0.lock().unwrap();
+    let mut stages = files.0.lock().unwrap_or_else(|e| e.into_inner());
     let stage = stages
         .get_mut(&token)
         .filter(|stage| stage.window == window.label())
@@ -181,7 +181,7 @@ fn append_dropped_file(
 
 #[tauri::command]
 fn discard_dropped_file(token: String, window: WebviewWindow, files: State<'_, DroppedFiles>) {
-    let mut stages = files.0.lock().unwrap();
+    let mut stages = files.0.lock().unwrap_or_else(|e| e.into_inner());
     if stages
         .get(&token)
         .is_some_and(|stage| stage.window == window.label())
@@ -192,7 +192,7 @@ fn discard_dropped_file(token: String, window: WebviewWindow, files: State<'_, D
 
 #[tauri::command]
 fn cancel_transfer(token: String, window: WebviewWindow, transfers: State<'_, Transfers>) {
-    let active = transfers.0.lock().unwrap();
+    let active = transfers.0.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(transfer) = active
         .get(&token)
         .filter(|transfer| transfer.window == window.label())
@@ -477,7 +477,7 @@ async fn open_host_window(
     let label = format!("ssh-{}", uuid::Uuid::new_v4());
     let url = WebviewUrl::App("index.html".into());
     {
-        let mut sessions = state.0.lock().unwrap();
+        let mut sessions = state.0.lock().unwrap_or_else(|e| e.into_inner());
         if sessions.quitting {
             return Err("Kavro 正在退出".into());
         }
@@ -527,7 +527,7 @@ async fn open_host_window(
             Ok(())
         }
         Err(error) => {
-            state.0.lock().unwrap().windows.remove(&label);
+            state.0.lock().unwrap_or_else(|e| e.into_inner()).windows.remove(&label);
             Err(error.to_string())
         }
     }
@@ -748,7 +748,7 @@ async fn save_ssh_credential(
     state: State<'_, Workspace>,
 ) -> Reply<()> {
     let result = credentials::remember(profile.clone(), identity, secret).await;
-    state.0.lock().unwrap().invalidate_credentials(profile);
+    state.0.lock().unwrap_or_else(|e| e.into_inner()).invalidate_credentials(profile);
     result
 }
 
@@ -809,7 +809,7 @@ async fn open_ssh(
     let identity = host.identity();
     let fresh = host.requests_fresh_authentication();
     let (generation, reused) = {
-        let sessions = state.0.lock().unwrap();
+        let sessions = state.0.lock().unwrap_or_else(|e| e.into_inner());
         if !sessions.accepts_terminals(window.label()) {
             return Err("窗口已关闭".into());
         }
@@ -852,19 +852,19 @@ async fn open_ssh(
                 credential_warning: None,
             });
         }
-        if !state.0.lock().unwrap().accepts_terminals(window.label()) {
+        if !state.0.lock().unwrap_or_else(|e| e.into_inner()).accepts_terminals(window.label()) {
             return Err("窗口已关闭".into());
         }
     }
     let generation = identity.as_ref().map_or(0, |identity| {
-        state.0.lock().unwrap().credential_generation(&identity.profile)
+        state.0.lock().unwrap_or_else(|e| e.into_inner()).credential_generation(&identity.profile)
     });
     let (mut remote, credential_warning) = match ssh::Remote::connect(host, report).await? {
         Ok(result) => result,
         Err(result) => return Ok(result),
     };
     if let Some(identity) = identity {
-        let mut sessions = state.0.lock().unwrap();
+        let mut sessions = state.0.lock().unwrap_or_else(|e| e.into_inner());
         let current = sessions.credential_generation(&identity.profile);
         if generation == current && sessions.accepts_terminals(window.label()) {
             let generation = if fresh {
@@ -882,7 +882,7 @@ async fn open_ssh(
 #[tauri::command]
 async fn forget_ssh_credential(profile: String, state: State<'_, Workspace>) -> Reply<()> {
     let result = credentials::forget(profile.clone()).await;
-    state.0.lock().unwrap().invalidate_credentials(profile);
+    state.0.lock().unwrap_or_else(|e| e.into_inner()).invalidate_credentials(profile);
     result
 }
 
@@ -940,14 +940,14 @@ async fn terminal_resize(
 
 #[tauri::command]
 fn acknowledge_terminal_output(id: String, bytes: usize, window: WebviewWindow, state: State<'_, Workspace>) {
-    if let Some(session) = state.0.lock().unwrap().entries.get(&id).filter(|entry| entry.window == window.label()) {
+    if let Some(session) = state.0.lock().unwrap_or_else(|e| e.into_inner()).entries.get(&id).filter(|entry| entry.window == window.label()) {
         session.output_flow.acknowledge(bytes);
     }
 }
 
 #[tauri::command]
 fn close_terminal(id: String, state: State<'_, Workspace>, streams: State<'_, logs::Streams>) {
-    state.0.lock().unwrap().entries.remove(&id);
+    state.0.lock().unwrap_or_else(|e| e.into_inner()).entries.remove(&id);
     streams.close_session(&id);
 }
 
@@ -962,7 +962,7 @@ async fn list_files(
 ) -> Reply<files::Directory> {
     let key = (window.label().to_owned(), id.is_some());
     let cancel = Arc::new(tokio::sync::Notify::new());
-    if let Some(previous) = reads.0.lock().unwrap().insert(key.clone(), cancel.clone()) {
+    if let Some(previous) = reads.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), cancel.clone()) {
         previous.notify_one();
     }
     let read = async {
@@ -983,7 +983,7 @@ async fn list_files(
         _ = cancel.notified() => Err("目录读取已取消".into()),
         result = read => result,
     };
-    let mut current = reads.0.lock().unwrap();
+    let mut current = reads.0.lock().unwrap_or_else(|e| e.into_inner());
     if current.get(&key).is_some_and(|entry| Arc::ptr_eq(entry, &cancel)) {
         current.remove(&key);
     }
@@ -1041,12 +1041,12 @@ async fn folder_sizes(
             files::folder_sizes(sftp, sources).await
         } => result,
     };
-    transfers.0.lock().unwrap().remove(&token);
+    transfers.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&token);
     result
 }
 
 fn register_transfer(transfers: &Transfers, token: &str, window: &str, cancel: &CancellationToken) -> Reply<()> {
-    let mut active = transfers.0.lock().unwrap();
+    let mut active = transfers.0.lock().unwrap_or_else(|e| e.into_inner());
     if active.contains_key(token) {
         return Err("传输已在进行".into());
     }
@@ -1067,7 +1067,7 @@ async fn upload_batch(
         files::upload_batch(remote.sftp().await?, &remote.host_fingerprint, &local_dir,
             &remote_dir, names, progress, Some(states), transfers.flow(window.label()).for_session(&remote), &cancel).await
     }.await;
-    transfers.0.lock().unwrap().remove(&token);
+    transfers.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&token);
     result
 }
 
@@ -1088,7 +1088,7 @@ async fn transfer_file(
     transfers: State<'_, Transfers>,
 ) -> Reply<files::TransferReport> {
     let stage = if let Some(staged) = staged {
-        let mut stages = files.0.lock().unwrap();
+        let mut stages = files.0.lock().unwrap_or_else(|e| e.into_inner());
         if !upload
             || !stages
                 .get(&staged)
@@ -1125,7 +1125,7 @@ async fn transfer_file(
         .await
     }
     .await;
-    transfers.0.lock().unwrap().remove(&token);
+    transfers.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&token);
     result
 }
 
@@ -1333,7 +1333,7 @@ async fn exit_terminals(app: &AppHandle, label: Option<&str>) {
     let mut waiting = tokio::task::JoinSet::new();
     {
         let workspace = app.state::<Workspace>();
-        let sessions = workspace.0.lock().unwrap();
+        let sessions = workspace.0.lock().unwrap_or_else(|e| e.into_inner());
         for session in sessions
             .entries
             .values()
@@ -1417,7 +1417,7 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let state = window.state::<Workspace>();
-                let mut sessions = state.0.lock().unwrap();
+                let mut sessions = state.0.lock().unwrap_or_else(|e| e.into_inner());
                 if sessions.closing.insert(window.label().into()) && !sessions.quitting {
                     let window = window.clone();
                     tauri::async_runtime::spawn(async move {
@@ -1446,7 +1446,7 @@ fn main() {
                 remote_db::sessions::close(window.label(), None);
                 window.state::<settings::Config>().window_destroyed(window.label());
                 let state = window.state::<Workspace>();
-                let mut sessions = state.0.lock().unwrap();
+                let mut sessions = state.0.lock().unwrap_or_else(|e| e.into_inner());
                 sessions.windows.remove(window.label());
                 sessions.closing.remove(window.label());
                 sessions
@@ -1455,13 +1455,13 @@ fn main() {
                 drop(sessions);
                 window.state::<local_terminal::LocalTerminals>().close(Some(window.label()));
                 window.state::<logs::Streams>().close_window(window.label());
-                window.state::<DirectoryReads>().0.lock().unwrap().retain(|(label, _), cancel| {
+                window.state::<DirectoryReads>().0.lock().unwrap_or_else(|e| e.into_inner()).retain(|(label, _), cancel| {
                     if label != window.label() { return true; }
                     cancel.notify_one();
                     false
                 });
-                window.state::<Transfers>().1.lock().unwrap().remove(window.label());
-                for transfer in window.state::<Transfers>().0.lock().unwrap().values() {
+                window.state::<Transfers>().1.lock().unwrap_or_else(|e| e.into_inner()).remove(window.label());
+                for transfer in window.state::<Transfers>().0.lock().unwrap_or_else(|e| e.into_inner()).values() {
                     if transfer.window == window.label() {
                         transfer.cancel.cancel();
                     }
@@ -1577,7 +1577,7 @@ fn main() {
                 return;
             }
             let state = app.state::<Workspace>();
-            let mut sessions = state.0.lock().unwrap();
+            let mut sessions = state.0.lock().unwrap_or_else(|e| e.into_inner());
             if sessions.exit_ready || sessions.windows.is_empty() {
                 return;
             }
@@ -1589,12 +1589,12 @@ fn main() {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 exit_terminals(&app, None).await;
-                app.state::<Workspace>().0.lock().unwrap().entries.clear();
+                app.state::<Workspace>().0.lock().unwrap_or_else(|e| e.into_inner()).entries.clear();
                 app.state::<local_terminal::LocalTerminals>().close(None);
                 for window in app.webview_windows().into_values() {
                     let _ = window.destroy();
                 }
-                app.state::<Workspace>().0.lock().unwrap().exit_ready = true;
+                app.state::<Workspace>().0.lock().unwrap_or_else(|e| e.into_inner()).exit_ready = true;
                 app.exit(code.unwrap_or(0));
             });
         });

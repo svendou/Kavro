@@ -51,3 +51,18 @@ test("parseDatabaseUrl parses Redis password-only URL and MongoDB SRV", () => {
   assert.equal(mongo.values.authSource, "admin");
   assert.ok(mongo.warning?.includes("MongoDB"));
 });
+
+test("parseDatabaseUrl tolerates unescaped special characters in password", () => {
+  const redis = parseDatabaseUrl("redis://:p@ss#1?x@127.0.0.1:6379/3", "Redis", driver);
+  assert.equal(redis.values.user, undefined);
+  assert.equal(redis.values.password, "p@ss#1?x");
+  assert.equal(redis.values.host, "127.0.0.1");
+  assert.equal(redis.values.port, 6379);
+  assert.equal(redis.values.database, "3");
+
+  const ipv6 = parseDatabaseUrl("mysql://root:a@b@[::1]:3306/app?charset=utf8mb4", "MySQL", driver);
+  assert.equal(ipv6.values.user, "root");
+  assert.equal(ipv6.values.password, "a@b");
+  assert.equal(ipv6.values.host, "::1");
+  assert.equal(ipv6.values.charset, "utf8mb4");
+});
