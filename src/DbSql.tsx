@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
-import type { CompletionContext } from "@codemirror/autocomplete";
+import { autocompletion, type CompletionContext } from "@codemirror/autocomplete";
+import { buildSqlCompletions } from "./dbSqlCompletion";
 import { Compartment, EditorState } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { editorTheme, loadSqlLanguage } from "./codeEditor";
@@ -67,21 +68,6 @@ const SQL_SNIPPETS: { label: string; sql: string }[] = [
     sql: "CREATE TABLE new_table (\n  id BIGINT PRIMARY KEY AUTO_INCREMENT,\n  name VARCHAR(128) NOT NULL DEFAULT '',\n  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP\n);",
   },
 ];
-
-function extractAliases(doc: string): Record<string, string> {
-  const map: Record<string, string> = {};
-  const rx = /\b(?:from|join)\s+[`"\[]?([a-zA-Z0-9_]+)[`"\]]?(?:\s+(?:as\s+)?([a-zA-Z0-9_]+))?/gi;
-  const skip = new Set(["where", "on", "set", "left", "right", "inner", "outer", "cross", "join", "group", "order", "limit", "union", "having", "values"]);
-  let m: RegExpExecArray | null;
-  while ((m = rx.exec(doc))) {
-    const tbl = m[1];
-    const alias = m[2];
-    if (alias && !skip.has(alias.toLowerCase())) {
-      map[alias.toLowerCase()] = tbl;
-    }
-  }
-  return map;
-}
 
 function toggleLineComment(view: EditorView): boolean {
   const { state } = view;
@@ -420,31 +406,14 @@ export function DbSql({
             }
           }),
           basicSetup,
-          EditorState.languageData.of(() => [
-            {
-              autocomplete: (ctx: CompletionContext) => {
-                const match = ctx.matchBefore(/[a-zA-Z0-9_]+\.[a-zA-Z0-9_]*/);
-                if (!match) return null;
-                const dot = match.text.indexOf(".");
-                const prefix = match.text.slice(0, dot).toLowerCase();
-                const schema = schemaRef.current;
-                if (!schema) return null;
-                const aliases = extractAliases(ctx.state.doc.toString());
-                const targetTable =
-                  aliases[prefix] ??
-                  Object.keys(schema).find((t) => t.toLowerCase() === prefix);
-                if (!targetTable) return null;
-                const cols =
-                  schema[targetTable] ??
-                  schema[Object.keys(schema).find((t) => t.toLowerCase() === targetTable.toLowerCase()) ?? ""];
-                if (!cols?.length) return null;
-                return {
-                  from: match.from + dot + 1,
-                  options: cols.map((c) => ({ label: c, type: "property", detail: targetTable })),
-                };
-              },
-            },
-          ]),
+          autocompletion({
+            override: [
+              (ctx: CompletionContext) =>
+                buildSqlCompletions(ctx.state.doc.toString(), ctx.pos, schemaRef.current, ctx.explicit),
+            ],
+            maxRenderedOptions: 14,
+            icons: true,
+          }),
           lang.current.of(language),
           EditorView.contentAttributes.of({ "aria-label": "SQL 编辑器" }),
           editorTheme(),

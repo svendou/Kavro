@@ -9,7 +9,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { FileCode2, LoaderCircle, TerminalSquare } from "lucide-react";
 import { hasDesktop, message, request, isWindows } from "./data";
 import type { Auth, Connection, Host, OpenResult, Pane } from "./data";
-import { ActionMenu, Modal } from "./ui";
+import { ActionMenu, Modal, SelectField } from "./ui";
 import { normalizeScript } from "./scriptType";
 import { createPasteEcho } from "./terminalPasteEcho";
 import type { ScriptType } from "./scriptType";
@@ -1206,25 +1206,23 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
           reconnect();
         }}>重新连接</button>}
         {closed && reconnectViaJump && jumpHosts && jumpHosts.length > 0 && (
-          <select
-            className="pill"
-            aria-label="经由跳板机单次连接"
-            title="仅本次会话临时经由跳板机连接，不修改原主机配置"
-            value=""
-            onChange={(e) => {
-              const chosen = e.target.value;
-              if (!chosen) return;
-              setCancelledRetry(true);
-              reconnectViaJump(chosen);
-            }}
-          >
-            <option value="" disabled>经由跳板机连接…</option>
-            {jumpHosts.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.name} ({h.hostname})
-              </option>
-            ))}
-          </select>
+          <span className="terminal-jump-select" title="仅本次会话临时经由跳板机连接，不修改原主机配置">
+            <SelectField
+              label="经由跳板机单次连接"
+              value=""
+              selectedLabel="经由跳板机连接…"
+              fitOptions
+              options={jumpHosts.map((h) => ({
+                value: h.id,
+                label: h.name === h.hostname ? h.name : `${h.name} (${h.hostname})`,
+              }))}
+              change={(chosen) => {
+                if (!chosen) return;
+                setCancelledRetry(true);
+                reconnectViaJump(chosen);
+              }}
+            />
+          </span>
         )}
       </div>}
     </div>
