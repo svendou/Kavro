@@ -3,25 +3,33 @@ export type ColumnSpec = {
   nullable: boolean;
 };
 
-const MYSQL_ALIASES = new Set(["OceanBase (MySQL)", "Aurora MySQL", "PolarDB MySQL", "MariaDB", "TiDB"]);
-const PG_ALIASES = new Set(["Aurora PostgreSQL", "CockroachDB", "YugabyteDB YSQL"]);
-
-export function normalizeSchemaEngine(engine: string): string {
-  if (PG_ALIASES.has(engine) || /postgres|cockroach|yugabyte/i.test(engine)) return "PostgreSQL";
-  if (MYSQL_ALIASES.has(engine) || /mysql|mariadb|tidb|oceanbase/i.test(engine)) return "MySQL";
-  if (/sqlite/i.test(engine)) return "SQLite";
-  return engine;
+export function normalizeSchemaEngine(
+  engine: string,
+  resolveDriver?: (engine: string) => string,
+): string {
+  const mapped = resolveDriver ? resolveDriver(engine) : engine;
+  if (mapped === "PostgreSQL" || /postgres|cockroach|yugabyte/i.test(mapped)) return "PostgreSQL";
+  if (mapped === "MySQL" || /mysql|mariadb|tidb|oceanbase/i.test(mapped)) return "MySQL";
+  if (mapped === "SQLite" || /sqlite/i.test(mapped)) return "SQLite";
+  return mapped;
 }
 
-export function defaultTimestampType(engine: string): string {
-  const norm = normalizeSchemaEngine(engine);
+export function defaultTimestampType(
+  engine: string,
+  resolveDriver?: (engine: string) => string,
+): string {
+  const norm = normalizeSchemaEngine(engine, resolveDriver);
   if (norm === "PostgreSQL") return "TIMESTAMP";
   if (norm === "SQLite") return "TEXT";
   return "DATETIME";
 }
 
-export function sameSchemaEngine(a: string, b: string): boolean {
-  return normalizeSchemaEngine(a) === normalizeSchemaEngine(b);
+export function sameSchemaEngine(
+  a: string,
+  b: string,
+  resolveDriver?: (engine: string) => string,
+): boolean {
+  return normalizeSchemaEngine(a, resolveDriver) === normalizeSchemaEngine(b, resolveDriver);
 }
 
 export function buildColumnAlterSql(
@@ -30,12 +38,13 @@ export function buildColumnAlterSql(
   colRef: string,
   fromSpec: ColumnSpec,
   toSpec: ColumnSpec,
+  resolveDriver?: (engine: string) => string,
 ): string[] {
   const typeChanged = fromSpec.type.toLowerCase() !== toSpec.type.toLowerCase();
   const nullChanged = fromSpec.nullable !== toSpec.nullable;
   if (!typeChanged && !nullChanged) return [];
 
-  if (normalizeSchemaEngine(dstEngine) === "PostgreSQL") {
+  if (normalizeSchemaEngine(dstEngine, resolveDriver) === "PostgreSQL") {
     const sqls: string[] = [];
     if (typeChanged) {
       sqls.push(`ALTER TABLE ${tableRef} ALTER COLUMN ${colRef} TYPE ${toSpec.type};`);
@@ -51,4 +60,43 @@ export function buildColumnAlterSql(
   return [
     `ALTER TABLE ${tableRef} MODIFY COLUMN ${colRef} ${toSpec.type}${toSpec.nullable ? " NULL" : " NOT NULL"};`,
   ];
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function rewriteCreateTableSchema(
+  ddl: string,
+  srcSchema: string | undefined,
+  dstSchema: string | undefined,
+  tableName: string,
+  engine: string,
+  resolveDriver?: (engine: string) => string,
+): { sql: string; rewritten: boolean; warning?: string } {
+  const normalized = ddl.trim().endsWith(";") ? ddl.trim() : ddl.trim() + ";";
+  const from = (srcSchema || "").trim();
+  const to = (dstSchema || "").trim();
+  if (!from || !to || from === to) {
+    return { sql: normalized, rewritten: false };
+  }
+  const pg = normalizeSchemaEngine(engine, resolveDriver) === "PostgreSQL";
+  const q = pg ? '"' : "`";
+  const targetQualified = `${q}${to}${q}.${q}${tableName}${q}`;
+  const re = new RegExp(
+    `(\\bCREATE\\s+(?:TEMP(?:ORARY)?\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?)${q}?${escapeRegExp(from)}${q}?\\s*\\.\\s*${q}?${escapeRegExp(tableName)}${q}?`,
+    "i",
+  );
+  if (re.test(normalized)) {
+    return {
+      sql: normalized.replace(re, `$1${targetQualified}`),
+      rewritten: true,
+      warning: `-- 已将建表 schema 从 ${from} 重写为 ${to}，请检查外键/序列/默认值中的 schema 引用\n`,
+    };
+  }
+  return {
+    sql: normalized,
+    rewritten: false,
+    warning: `-- 请手动确认建表 DDL 的目标 schema（源：${from} -> 目标：${to}）\n`,
+  };
 }

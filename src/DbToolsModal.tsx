@@ -9,7 +9,7 @@ import { download } from "./dbDump";
 import { sqlLit } from "./dbSqlHelpers";
 import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
 import { mapWithConcurrency } from "./asyncPool";
-import { buildColumnAlterSql, defaultTimestampType, sameSchemaEngine } from "./dbSchemaDiff";
+import { buildColumnAlterSql, defaultTimestampType, rewriteCreateTableSchema, sameSchemaEngine } from "./dbSchemaDiff";
 
 type SchemaColsMap = Record<string, Record<string, { type: string; nullable: boolean }>>;
 const schemaColsCache = createMetadataCache<SchemaColsMap>(60_000);
@@ -65,7 +65,7 @@ export function CreateTableModal({
   const [cols, setCols] = useState<ColDraft[]>([
     { id: crypto.randomUUID(), name: "id", type: "BIGINT", nullable: false, pk: true, autoInc: true, def: "", comment: "主键ID" },
     newCol("name", "VARCHAR(128)"),
-    { id: crypto.randomUUID(), name: "created_at", type: defaultTimestampType(p.engine), nullable: false, pk: false, autoInc: false, def: "CURRENT_TIMESTAMP", comment: "创建时间" },
+    { id: crypto.randomUUID(), name: "created_at", type: defaultTimestampType(p.engine, driver), nullable: false, pk: false, autoInc: false, def: "CURRENT_TIMESTAMP", comment: "创建时间" },
   ]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -533,7 +533,7 @@ export function SchemaDiffModal({
     const dst = candidates.find((t) => scope(t) === dstKey);
     if (!src || !dst) return;
     if (scope(src) === scope(dst)) return setError("请选择两个不同的目标数据库进行对比");
-    if (!sameSchemaEngine(src.engine, dst.engine)) {
+    if (!sameSchemaEngine(src.engine, dst.engine, driver)) {
       return setError(`暂不支持跨数据库引擎直接对比（${src.engine} ↔ ${dst.engine}），请选择相同引擎类型。`);
     }
     const myRunId = ++runIdRef.current;
@@ -579,7 +579,10 @@ export function SchemaDiffModal({
           notes.push(`+ 新增表：${tbl}`);
           try {
             const st = await structure(src, tbl, false, true);
-            sqls.push(st.ddl.endsWith(";") ? st.ddl : st.ddl + ";");
+            const srcSchema = driver(src.engine) === "PostgreSQL" ? (src.schema || "public") : src.database;
+            const dstSchema = driver(dst.engine) === "PostgreSQL" ? (dst.schema || "public") : dst.database;
+            const rewritten = rewriteCreateTableSchema(st.ddl, srcSchema, dstSchema, tbl, dst.engine, driver);
+            sqls.push((rewritten.warning ?? "") + rewritten.sql);
           } catch {
             sqls.push(`-- 需要创建表 ${ident(dst, tbl)}`);
           }
@@ -599,6 +602,7 @@ export function SchemaDiffModal({
               quoteIdent(dst, col),
               dstCols[col],
               spec,
+              driver,
             );
             if (alters.length) {
               const nullNote =

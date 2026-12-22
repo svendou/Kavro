@@ -1,3 +1,4 @@
+import { containsDdlStatement } from "./dbSqlHelpers";
 import { lazy, Suspense, useEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -396,7 +397,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       if (!editor && next[0] && !next[0].page.hasMore) {
         setTotalCount(offset + next[0].page.rows.length);
       }
-      if (writing) {
+      if (writing && items.some(containsDdlStatement)) {
         window.dispatchEvent(new CustomEvent("kavro-db-ddl", { detail: scope(p) }));
         await refresh();
       }

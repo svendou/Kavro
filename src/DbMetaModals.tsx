@@ -170,12 +170,14 @@ export function DataDictionaryModal({
 }) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [scanTotal, setScanTotal] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [format, setFormat] = useState<"md" | "html">("md");
   const [error, setError] = useState("");
   const [failedTables, setFailedTables] = useState<string[]>([]);
   const [partialTables, setPartialTables] = useState<DictTable[]>([]);
   const cancelRef = useRef(false);
+  const runIdRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -198,10 +200,13 @@ export function DataDictionaryModal({
 
   async function generate(retryOnly = false) {
     if (busy) return;
+    const myRunId = ++runIdRef.current;
+    const isStale = () => !mountedRef.current || cancelRef.current || runIdRef.current !== myRunId;
     cancelRef.current = false;
     setBusy(true);
     setError("");
     setProgress(0);
+    setScanTotal(retryOnly && failedTables.length ? failedTables.length : tables.length);
     const sqlite = p.engine === "SQLite";
     const pg = driver(p.engine) === "PostgreSQL";
     const dictCacheKey = buildMetaCacheKey(p.id, p.database, p.schema, JSON.stringify([...tables].sort()));
@@ -235,15 +240,12 @@ export function DataDictionaryModal({
               return null;
             } finally {
               doneCount += 1;
-              if (mountedRef.current) setProgress(doneCount);
+              if (!isStale()) setProgress(doneCount);
             }
           },
-          () => cancelRef.current,
+          isStale,
         );
-        if (!mountedRef.current || cancelRef.current) {
-          if (mountedRef.current) setError("已取消导出。");
-          return;
-        }
+        if (isStale()) return;
         const collected = [...baseTables, ...results.filter((item): item is DictTable => item !== null)];
         entry = { tables: collected, skipped: failed.length };
         if (failed.length === 0) {
@@ -266,9 +268,9 @@ export function DataDictionaryModal({
         dismiss();
       }
     } catch (e) {
-      if (mountedRef.current) setError(String(e));
+      if (!isStale()) setError(String(e));
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current && runIdRef.current === myRunId) setBusy(false);
     }
   }
 
@@ -287,8 +289,8 @@ export function DataDictionaryModal({
         />
         {busy && (
           <p className="muted" role="status">
-            正在扫描表结构：{progress} / {tables.length}
-            {tables.length ? ` (${Math.round((progress / tables.length) * 100)}%)` : ""} · 已耗时 {elapsedSec}s
+            正在扫描表结构：{progress} / {scanTotal || tables.length}
+            {(scanTotal || tables.length) ? ` (${Math.round((progress / (scanTotal || tables.length)) * 100)}%)` : ""} · 已耗时 {elapsedSec}s
           </p>
         )}
         <DbErrorBanner message={error} />
@@ -298,8 +300,14 @@ export function DataDictionaryModal({
           type="button"
           className="pill"
           onClick={() => {
-            if (busy) cancelRef.current = true;
-            else dismiss();
+            if (busy) {
+              cancelRef.current = true;
+              runIdRef.current += 1;
+              setBusy(false);
+              setError("已取消导出。");
+            } else {
+              dismiss();
+            }
           }}
         >
           {busy ? "取消扫描" : "取消"}

@@ -51,6 +51,7 @@ export function ErDiagramModal({
       const pg = driver(p.engine) === "PostgreSQL";
       const sampled = tables.slice(0, 24);
       const list: { name: string; cols: { name: string; type: string; pk: boolean }[] }[] = [];
+      const failedTables: string[] = [];
       try {
         const scanned = await mapWithConcurrency(
           sampled,
@@ -67,6 +68,7 @@ export function ErDiagramModal({
                 })),
               };
             } catch (err) {
+              failedTables.push(tbl);
               console.warn("加载 ER 图表结构失败:", err);
               return null;
             }
@@ -129,7 +131,11 @@ export function ErDiagramModal({
           }
         }
         if (!alive) return;
-        erDiagramCache.set(cacheKey, { nodes: list, edges: rels });
+        if (failedTables.length === 0) {
+          erDiagramCache.set(cacheKey, { nodes: list, edges: rels });
+        } else {
+          setError(`部分表读取失败（本次结果未缓存）：${failedTables.slice(0, 8).join("、")}${failedTables.length > 8 ? ` 等 ${failedTables.length} 张` : ""}`);
+        }
         setNodes(list);
         setEdges(rels);
       } catch (e) {

@@ -34,10 +34,36 @@ export function buildGridPrefKey(
   return JSON.stringify([profileId, database ?? "", schema ?? "", table ?? ""]);
 }
 
+function legacyKeyFromJsonKey(key: string): string | undefined {
+  if (!key.startsWith("[")) return undefined;
+  try {
+    const parts = JSON.parse(key);
+    if (Array.isArray(parts) && parts.length === 4 && parts.every((x) => typeof x === "string")) {
+      return parts.join("|");
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export function loadGridViewPref(storage: StorageLike, key: string): DbGridViewPref | undefined {
   if (!key) return undefined;
   const store = readStore(storage);
-  return store[key];
+  if (store[key]) return store[key];
+  const legacyKey = legacyKeyFromJsonKey(key);
+  if (legacyKey && store[legacyKey]) {
+    const migrated = store[legacyKey];
+    store[key] = migrated;
+    delete store[legacyKey];
+    try {
+      storage.setItem(STORAGE_KEY, JSON.stringify(store));
+    } catch {
+      // ignore quota errors
+    }
+    return migrated;
+  }
+  return undefined;
 }
 
 export function saveGridViewPref(

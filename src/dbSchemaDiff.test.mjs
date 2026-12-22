@@ -49,3 +49,18 @@ test("buildColumnAlterSql generates MySQL MODIFY COLUMN statement", () => {
     ["ALTER TABLE `users` MODIFY COLUMN `email` varchar(255) NOT NULL;"],
   );
 });
+
+import { rewriteCreateTableSchema } from "./dbSchemaDiff.ts";
+
+test("rewriteCreateTableSchema rewrites PostgreSQL source schema to destination schema", () => {
+  const res = rewriteCreateTableSchema(
+    'CREATE TABLE "public"."orders" (id bigint PRIMARY KEY);',
+    "public",
+    "staging",
+    "orders",
+    "PostgreSQL",
+  );
+  assert.equal(res.rewritten, true);
+  assert.ok(res.sql.includes('CREATE TABLE "staging"."orders"'));
+  assert.ok(res.warning?.includes("public"));
+});

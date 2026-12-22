@@ -704,5 +704,5 @@
 
 .db-grid tbody tr {
   content-visibility: auto;
-  contain-intrinsic-size: auto 28px;
+  contain-intrinsic-size: auto var(--db-row-height, 28px);
 }

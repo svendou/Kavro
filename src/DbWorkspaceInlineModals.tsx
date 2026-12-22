@@ -155,6 +155,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
           const filtered = filterQuickJumpIndex(quickJumpIndex, quickJumpQuery);
           const jumpHistory = loadQuickJumpHistory(localStorage);
           const visible = sortQuickJumpItems(filtered, jumpHistory).slice(0, 40);
+          const activeJumpIdx = visible.length ? Math.min(quickJumpIdx, visible.length - 1) : 0;
           return (
             <Modal title="快速跳转到对象 (Ctrl+P)" dismiss={() => setQuickJumpOpen(false)}>
               <div className="dialog-content">
@@ -171,14 +172,14 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
                   onKeyDown={(e) => {
                     if (e.key === "ArrowDown" && visible.length) {
                       e.preventDefault();
-                      setQuickJumpIdx((i) => (i + 1) % visible.length);
+                      setQuickJumpIdx((i) => (Math.min(i, visible.length - 1) + 1) % visible.length);
                     } else if (e.key === "ArrowUp" && visible.length) {
                       e.preventDefault();
-                      setQuickJumpIdx((i) => (i - 1 + visible.length) % visible.length);
-                    } else if (e.key === "Enter" && visible[quickJumpIdx]) {
+                      setQuickJumpIdx((i) => (Math.min(i, visible.length - 1) - 1 + visible.length) % visible.length);
+                    } else if (e.key === "Enter" && visible[activeJumpIdx]) {
                       e.preventDefault();
-                      recordQuickJumpHit(localStorage, visible[quickJumpIdx].key);
-                      visible[quickJumpIdx].payload();
+                      recordQuickJumpHit(localStorage, visible[activeJumpIdx].key);
+                      visible[activeJumpIdx].payload();
                       setQuickJumpOpen(false);
                     }
                   }}
@@ -188,7 +189,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
                     <div
                       key={item.key}
                       className="db-saved-row"
-                      data-selected={idx === quickJumpIdx || undefined}
+                      data-selected={idx === activeJumpIdx || undefined}
                     >
                       <button
                         className="db-saved-item"

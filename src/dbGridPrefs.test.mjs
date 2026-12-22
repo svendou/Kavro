@@ -47,3 +47,19 @@ test("removeGridViewPref deletes only the specified table key", () => {
   assert.equal(loadGridViewPref(storage, "k1"), undefined);
   assert.equal(loadGridViewPref(storage, "k2")?.frozenCount, 2);
 });
+
+test("migrates legacy pipe-delimited grid pref key to JSON key", () => {
+  const storage = makeStorage();
+  const legacy = "p1|app|public|orders";
+  storage.setItem(
+    "kavro.db.gridPrefs.v1",
+    JSON.stringify({ [legacy]: { frozenCount: 1, hiddenCols: [2], updatedAt: 500 } }),
+  );
+  const newKey = buildGridPrefKey("p1", "app", "public", "orders");
+  const loaded = loadGridViewPref(storage, newKey);
+  assert.equal(loaded?.frozenCount, 1);
+  assert.deepEqual(loaded?.hiddenCols, [2]);
+  const rawStore = JSON.parse(storage.getItem("kavro.db.gridPrefs.v1"));
+  assert.equal(rawStore[legacy], undefined);
+  assert.ok(rawStore[newKey]);
+});

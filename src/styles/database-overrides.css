@@ -606,6 +606,15 @@
   color: var(--text);
   border-color: var(--accent-border);
 }
+.db-grid-wrap[data-density="compact"] {
+  --db-row-height: 23px;
+}
+.db-grid-wrap[data-density="normal"] {
+  --db-row-height: 28px;
+}
+.db-grid-wrap[data-density="comfortable"] {
+  --db-row-height: 35px;
+}
 .db-grid-wrap[data-density="compact"] .db-grid table :is(td, th) {
   padding: 2px 7px;
   font-size: 12px;

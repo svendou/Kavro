@@ -1172,11 +1172,28 @@ export function DbGrid({
                               const dy = Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp");
                               if (!dx && !dy) return;
                               e.preventDefault();
+                              const nextVisIdx = visIdx + dx;
+                              if (nextVisIdx < 0 || nextVisIdx >= visibleIndices.length) return;
+                              const curRowPos = ids.indexOf(i);
+                              const nextRowPos = curRowPos + dy;
+                              if (curRowPos < 0 || nextRowPos < 0 || nextRowPos >= ids.length) return;
+                              const outsideWin =
+                                virtualEnabled && (nextRowPos < vWin.start || nextRowPos >= vWin.end);
+                              if (outsideWin && gridScrollRef.current) {
+                                const nextTop = Math.max(
+                                  0,
+                                  nextRowPos * rowHeight - Math.floor(viewportHeight / 2),
+                                );
+                                gridScrollRef.current.scrollTop = nextTop;
+                                setScrollTop(nextTop);
+                                pendingFocusRef.current = { rowPos: nextRowPos, visCol: nextVisIdx };
+                                return;
+                              }
                               const tr = e.currentTarget.parentElement as HTMLTableRowElement;
-                              const next = (tr.parentElement as HTMLTableSectionElement).rows[
-                                tr.sectionRowIndex + dy
-                              ];
-                              if (visIdx + dx >= 0) next?.cells[visIdx + dx + 1]?.focus();
+                              const tbody = tr.parentElement as HTMLTableSectionElement;
+                              const offsetRow = virtualEnabled && vWin.offsetTop > 0 ? 1 : 0;
+                              const nextTr = tbody.rows[nextRowPos - (virtualEnabled ? vWin.start : 0) + offsetRow];
+                              nextTr?.cells[nextVisIdx + 1]?.focus();
                             }}
                           >
                             {cell?.[0] === i && cell[1] === j ? (

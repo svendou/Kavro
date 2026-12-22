@@ -18,3 +18,16 @@ test("parseCsv handles quotes, escaped quotes, CRLF, and blank lines", () => {
   });
   assert.deepEqual(parseCsv(""), { columns: [], rows: [] });
 });
+
+import { containsDdlStatement } from "./dbSqlHelpers.ts";
+
+test("containsDdlStatement detects DDL and ignores SELECT/INSERT/UPDATE/DELETE", () => {
+  assert.equal(containsDdlStatement("/* note */ CREATE TABLE t (id INT)"), true);
+  assert.equal(containsDdlStatement("-- c\nALTER TABLE t ADD COLUMN a INT"), true);
+  assert.equal(containsDdlStatement("DROP VIEW v1"), true);
+  assert.equal(containsDdlStatement("TRUNCATE TABLE t"), true);
+  assert.equal(containsDdlStatement("SELECT 'CREATE TABLE x' FROM t"), false);
+  assert.equal(containsDdlStatement("UPDATE t SET name = 'ALTER TABLE' WHERE id = 1"), false);
+  assert.equal(containsDdlStatement("INSERT INTO t VALUES (1)"), false);
+  assert.equal(containsDdlStatement("DELETE FROM t WHERE id = 1"), false);
+});

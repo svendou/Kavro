@@ -32,3 +32,13 @@ export function parseCsv(text: string): { columns: string[]; rows: string[][] } 
   if (!rows.length) return { columns: [], rows: [] };
   return { columns: rows[0].map((c) => c.trim()), rows: rows.slice(1) };
 }
+
+export function containsDdlStatement(sql: string): boolean {
+  const stripped = sql
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/--[^\r\n]*/g, " ")
+    .replace(/#[^\r\n]*/g, " ")
+    .replace(/'(?:''|\\'|[^'])*'/g, "''")
+    .trim();
+  return /^(?:CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i.test(stripped);
+}
