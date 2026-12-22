@@ -120,7 +120,12 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
   const [refreshMenu, setRefreshMenu] = useState<{ x: number; y: number }>();
   const [exporting, setExporting] = useState("");
   const [infoOpen, setInfoOpen] = useState(false);
+  const [infoTab, setInfoTab] = useState<"info" | "ddl">("info");
+  const [infoWidth, setInfoWidth] = useState(280);
   const [infoLoading, setInfoLoading] = useState(false);
+  const [infoDdl, setInfoDdl] = useState("");
+  const [infoDdlLoading, setInfoDdlLoading] = useState(false);
+  const [ddlCopied, setDdlCopied] = useState(false);
   const [tableInfo, setTableInfo] = useState<[string, string][]>([]);
   const [pinnedResults, setPinnedResults] = useState<{ id: string; label: string; result: Result }[]>([]);
   const [activePinnedId, setActivePinnedId] = useState<string | null>(null);
@@ -166,7 +171,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
         ? `SELECT GREATEST(reltuples::bigint, 0), pg_size_pretty(pg_relation_size('${regEsc}')), pg_size_pretty(pg_indexes_size('${regEsc}')), obj_description('${regEsc}'::regclass) FROM pg_class WHERE oid = '${regEsc}'::regclass LIMIT 1`
         : eng === "SQLite"
           ? `SELECT COUNT(*) FROM ${ident(p, name)}`
-          : `SELECT ENGINE, TABLE_ROWS, AUTO_INCREMENT, ROUND(DATA_LENGTH/1024, 1), ROUND(INDEX_LENGTH/1024, 1), TABLE_COLLATION, CREATE_TIME, UPDATE_TIME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${dbEsc}' AND TABLE_NAME = '${tblEsc}' LIMIT 1`;
+          : `SELECT ENGINE, TABLE_ROWS, AUTO_INCREMENT, ROUND(DATA_LENGTH/1024, 1), ROUND(INDEX_LENGTH/1024, 1), TABLE_COLLATION, CREATE_TIME, UPDATE_TIME, TABLE_COMMENT, ROW_FORMAT, ROUND(DATA_FREE/1024, 1) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${dbEsc}' AND TABLE_NAME = '${tblEsc}' LIMIT 1`;
     void query(p, infoSql, 0, 10, false)
       .then((res) => {
         if (!alive) return;
@@ -188,8 +193,10 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             ["行数 (估算)", r[1] ?? "-"],
             ["存储引擎", r[0] ?? "-"],
             ["自动递增", r[2] ?? "-"],
+            ["行格式", r[9] ?? "-"],
             ["数据大小", r[3] ? `${r[3]} KB` : "-"],
             ["索引大小", r[4] ? `${r[4]} KB` : "-"],
+            ["可用空间", r[10] ? `${r[10]} KB` : "-"],
             ["排序规则", r[5] ?? "-"],
             ["创建时间", r[6] ?? "-"],
             ["更新时间", r[7] ?? "-"],
@@ -207,6 +214,28 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       alive = false;
     };
   }, [infoOpen, kind, preview, p, name]);
+  useEffect(() => {
+    if (!infoOpen || infoTab !== "ddl" || kind !== "table" || preview) return;
+    if (schema?.ddl) {
+      setInfoDdl(schema.ddl);
+      return;
+    }
+    let alive = true;
+    setInfoDdlLoading(true);
+    void structure(p, name)
+      .then((s) => {
+        if (alive) setInfoDdl(s.ddl || "-- 暂无建表语句");
+      })
+      .catch((e) => {
+        if (alive) setInfoDdl("-- 获取建表语句失败：" + String(e));
+      })
+      .finally(() => {
+        if (alive) setInfoDdlLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [infoOpen, infoTab, kind, preview, p, name, schema?.ddl]);
   const currentPage = result && page ? Math.floor(result.offset / Math.max(1, page.pageSize)) + 1 : 1;
   useEffect(() => {
     setPageInput(String(currentPage));
@@ -1406,23 +1435,91 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           />
           </div>
           {infoOpen && !editor && !preview && kind === "table" && (
-            <aside className="db-obj-info-pane" aria-label="表对象信息">
+            <aside
+              className="db-obj-info-pane"
+              style={{ width: infoWidth }}
+              aria-label="表对象信息"
+            >
+              <div
+                className="db-obj-info-resize"
+                title="拖动调整侧栏宽度"
+                onPointerDown={(e) => {
+                  const grip = e.currentTarget;
+                  const startX = e.clientX;
+                  const startW = infoWidth;
+                  grip.setPointerCapture(e.pointerId);
+                  grip.onpointermove = (ev) => {
+                    const next = Math.max(200, Math.min(640, startW + (startX - ev.clientX)));
+                    setInfoWidth(next);
+                  };
+                  grip.onpointerup = (ev) => {
+                    grip.onpointermove = null;
+                    grip.onpointerup = null;
+                    if (grip.hasPointerCapture(ev.pointerId)) grip.releasePointerCapture(ev.pointerId);
+                  };
+                }}
+              />
               <div className="db-obj-info-head">
-                <strong>{name}</strong>
+                <strong title={name}>{name}</strong>
                 <IconButton label="关闭对象信息" onClick={() => setInfoOpen(false)}>
                   <X size={13} />
                 </IconButton>
               </div>
+              <div className="db-obj-info-tabs" role="tablist" aria-label="对象详情视图">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={infoTab === "info"}
+                  className={"db-obj-info-tab" + (infoTab === "info" ? " active" : "")}
+                  onClick={() => setInfoTab("info")}
+                >
+                  信息
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={infoTab === "ddl"}
+                  className={"db-obj-info-tab" + (infoTab === "ddl" ? " active" : "")}
+                  onClick={() => setInfoTab("ddl")}
+                >
+                  DDL
+                </button>
+              </div>
               <div className="db-obj-info-body">
-                {infoLoading ? (
-                  <p className="db-inspector-empty">正在读取表信息…</p>
+                {infoTab === "info" ? (
+                  infoLoading ? (
+                    <p className="db-inspector-empty">正在读取表信息…</p>
+                  ) : (
+                    tableInfo.map(([k, v]) => (
+                      <div key={k} className="db-obj-info-row">
+                        <span>{k}</span>
+                        <strong title={v}>{v}</strong>
+                      </div>
+                    ))
+                  )
+                ) : infoDdlLoading ? (
+                  <p className="db-inspector-empty">正在读取建表语句…</p>
                 ) : (
-                  tableInfo.map(([k, v]) => (
-                    <div key={k} className="db-obj-info-row">
-                      <span>{k}</span>
-                      <strong title={v}>{v}</strong>
+                  <div className="db-obj-info-ddl-wrap">
+                    <div className="db-obj-info-ddl-actions">
+                      <button
+                        type="button"
+                        className="pill"
+                        disabled={!infoDdl}
+                        onClick={() => {
+                          void writeText(infoDdl)
+                            .then(() => {
+                              setDdlCopied(true);
+                              setTimeout(() => setDdlCopied(false), 1200);
+                            })
+                            .catch((e) => fail(String(e)));
+                        }}
+                      >
+                        {ddlCopied ? "已复制 DDL" : "复制 DDL"}
+                      </button>
                     </div>
-                  ))
+                    <pre className="db-obj-info-ddl">{infoDdl || "-- 暂无建表语句"}</pre>
+                  </div>
                 )}
               </div>
             </aside>

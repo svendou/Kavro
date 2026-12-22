@@ -173,11 +173,24 @@ function UpdateStatus({ updates, connected }: { updates: UpdateState; connected:
   </>;
 }
 
+function renderInlineMarkdown(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={i}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return <code key={i}>{part.slice(1, -1)}</code>;
+    }
+    return part;
+  });
+}
+
 function ReleaseNotes({ body }: { body: string }) {
   const entries = body.split(/\r?\n/).map((line) => line.trim())
     .filter((line) => line && !line.startsWith("#"));
   return <ul className="current-notes">
-    {entries.map((line, index) => <li key={index}>{line.replace(/^[-*]\s+/, "").replaceAll(String.fromCharCode(96), "")}</li>)}
+    {entries.map((line, index) => <li key={index}>{renderInlineMarkdown(line.replace(/^[-*]\s+/, ""))}</li>)}
   </ul>;
 }
 
@@ -223,7 +236,12 @@ export function AboutKavro({ updates }: { updates: UpdateState }) {
 
 export function UpdateNotice({ updates, connected }: { updates: UpdateState; connected: boolean }) {
   const titleId = useId();
+  const [dragPos, setDragPos] = useState<{ x: number; y: number }>();
+  const dragStart = useRef<{ px: number; py: number; ox: number; oy: number } | null>(null);
   const notice = updates.notice;
+  useEffect(() => {
+    if (!notice) setDragPos(undefined);
+  }, [notice]);
   if (!notice) return null;
   const passive = notice === "automatic-available";
   const available = notice === "available" || passive;
@@ -249,9 +267,34 @@ export function UpdateNotice({ updates, connected }: { updates: UpdateState; con
         onClick={() => void action.run()}>{action.text}</button>}
     </footer>
   </>;
-  if (passive) return <section className="modal medium update-announcement" role="dialog" aria-labelledby={titleId}>
-    <header className="panel-header"><h2 id={titleId} role="status">{title}</h2></header>
+  if (passive) return <section
+    className="modal medium update-announcement"
+    role="dialog"
+    aria-labelledby={titleId}
+    style={dragPos ? { transform: `translate(${dragPos.x}px, ${dragPos.y}px)` } : undefined}
+  >
+    <header
+      className="panel-header"
+      style={{ cursor: "move", userSelect: "none" }}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+        const cur = dragPos ?? { x: 0, y: 0 };
+        dragStart.current = { px: e.clientX, py: e.clientY, ox: cur.x, oy: cur.y };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const s = dragStart.current;
+        if (!s) return;
+        setDragPos({ x: s.ox + (e.clientX - s.px), y: s.oy + (e.clientY - s.py) });
+      }}
+      onPointerUp={(e) => {
+        dragStart.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      }}
+    ><h2 id={titleId} role="status">{title}</h2></header>
     {content}
   </section>;
-  return <Modal title={title} size="medium" dismiss={updates.closeNotice}>{content}</Modal>;
+  return <Modal title={title} size="medium" movable dismiss={updates.closeNotice}>{content}</Modal>;
 }
