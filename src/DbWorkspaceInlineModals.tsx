@@ -32,6 +32,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
   setQuickJumpQuery,
   quickJumpIdx,
   setQuickJumpIdx,
+  queryTick = 0,
   redisTtlModal,
   setRedisTtlModal,
   nodes,
@@ -48,6 +49,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
   setQuickJumpQuery: (v: string) => void;
   quickJumpIdx: number;
   setQuickJumpIdx: Dispatch<SetStateAction<number>>;
+  queryTick?: number;
   redisTtlModal: RedisTtlModalState | undefined;
   setRedisTtlModal: Dispatch<SetStateAction<RedisTtlModalState | undefined>>;
   nodes: N;
@@ -89,7 +91,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
       }
     }
     return items;
-  }, [quickJumpOpen, nodes]);
+  }, [quickJumpOpen, nodes, queryTick]);
 
   return (
     <>

@@ -31,7 +31,7 @@ export function buildGridPrefKey(
   schema?: string,
   table?: string,
 ): string {
-  return [profileId, database ?? "", schema ?? "", table ?? ""].join("|");
+  return JSON.stringify([profileId, database ?? "", schema ?? "", table ?? ""]);
 }
 
 export function loadGridViewPref(storage: StorageLike, key: string): DbGridViewPref | undefined {

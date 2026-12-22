@@ -192,11 +192,40 @@ export function DatabaseWorkspace({
       setError("导入连接失败：" + String(err));
     }
   }
-  const [, setQueryTick] = useState(0);
+  const [queryTick, setQueryTick] = useState(0);
   useEffect(() => {
     const bump = () => setQueryTick((n) => n + 1);
     window.addEventListener(QUERIES_CHANGED_EVENT, bump);
     return () => window.removeEventListener(QUERIES_CHANGED_EVENT, bump);
+  }, []);
+  useEffect(() => {
+    const onDdl = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (typeof detail !== "string" || !detail) return;
+      let profileId = "";
+      try {
+        const parsed = JSON.parse(detail);
+        if (Array.isArray(parsed) && typeof parsed[0] === "string") profileId = parsed[0];
+      } catch {
+        profileId = "";
+      }
+      if (!profileId) return;
+      clearProfileCaches(profileId);
+      const scopePrefix = JSON.stringify([profileId]).slice(0, -1) + ",";
+      for (const k of Array.from(tableMetaLoadedRef.current)) {
+        if (k === profileId || k.startsWith(profileId + "::") || k.startsWith(scopePrefix)) {
+          tableMetaLoadedRef.current.delete(k);
+        }
+      }
+      setTableMetaMap((old) =>
+        Object.fromEntries(Object.entries(old).filter(([k]) => !k.startsWith(scopePrefix))),
+      );
+      setRoutines((old) =>
+        Object.fromEntries(Object.entries(old).filter(([k]) => !k.startsWith(scopePrefix))),
+      );
+    };
+    window.addEventListener("kavro-db-ddl", onDdl);
+    return () => window.removeEventListener("kavro-db-ddl", onDdl);
   }, []);
   const [nodes, setNodes] = useState<Record<string, { p: Target; catalog: Catalog }>>({});
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -1664,6 +1693,7 @@ export function DatabaseWorkspace({
           setQuickJumpQuery={setQuickJumpQuery}
           quickJumpIdx={quickJumpIdx}
           setQuickJumpIdx={setQuickJumpIdx}
+          queryTick={queryTick}
           redisTtlModal={redisTtlModal}
           setRedisTtlModal={setRedisTtlModal}
           nodes={nodes}

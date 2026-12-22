@@ -25,9 +25,11 @@ test("createMetadataCache supports invalidate and clear", () => {
   assert.equal(cache.size(), 0);
 });
 
-test("buildMetaCacheKey produces deterministic pipe-delimited keys", () => {
-  assert.equal(buildMetaCacheKey("p1", "app", "public", "users"), "p1|app|public|users");
-  assert.equal(buildMetaCacheKey("p1"), "p1|||");
+test("buildMetaCacheKey prevents pipe and comma collisions", () => {
+  const k1 = buildMetaCacheKey("p1", "a|b", "public", "users");
+  const k2 = buildMetaCacheKey("p1", "a", "b|public", "users");
+  assert.notEqual(k1, k2);
+  assert.equal(buildMetaCacheKey("p1"), JSON.stringify(["p1", "", "", ""]));
 });
 
 test("clearProfileCaches invalidates only matching profile keys across registered caches", () => {
@@ -35,11 +37,13 @@ test("clearProfileCaches invalidates only matching profile keys across registere
   const c1 = createMetadataCache(10_000);
   const c2 = createMetadataCache(10_000);
   c1.set(buildMetaCacheKey("p1", "db", "public", "users"), 1);
-  c1.set(buildMetaCacheKey("p2", "db", "public", "users"), 2);
-  c2.set(buildMetaCacheKey("p1", "db", "public", "er"), 3);
+  c1.set(buildMetaCacheKey("p10", "db", "public", "users"), 2);
+  c1.set(buildMetaCacheKey("p2", "db", "public", "users"), 3);
+  c2.set(buildMetaCacheKey("p1", "db", "public", "er"), 4);
   assert.equal(clearProfileCaches("p1"), 2);
   assert.equal(c1.get(buildMetaCacheKey("p1", "db", "public", "users")), undefined);
-  assert.equal(c1.get(buildMetaCacheKey("p2", "db", "public", "users")), 2);
+  assert.equal(c1.get(buildMetaCacheKey("p10", "db", "public", "users")), 2);
+  assert.equal(c1.get(buildMetaCacheKey("p2", "db", "public", "users")), 3);
   assert.equal(c2.get(buildMetaCacheKey("p1", "db", "public", "er")), undefined);
   clearAllMetadataCaches();
 });

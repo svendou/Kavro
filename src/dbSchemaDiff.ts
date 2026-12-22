@@ -3,16 +3,21 @@ export type ColumnSpec = {
   nullable: boolean;
 };
 
-export function defaultTimestampType(engine: string): string {
-  if (/postgres/i.test(engine)) return "TIMESTAMP";
-  if (/sqlite/i.test(engine)) return "TEXT";
-  return "DATETIME";
-}
+const MYSQL_ALIASES = new Set(["OceanBase (MySQL)", "Aurora MySQL", "PolarDB MySQL", "MariaDB", "TiDB"]);
+const PG_ALIASES = new Set(["Aurora PostgreSQL", "CockroachDB", "YugabyteDB YSQL"]);
 
 export function normalizeSchemaEngine(engine: string): string {
-  if (/postgres/i.test(engine)) return "PostgreSQL";
+  if (PG_ALIASES.has(engine) || /postgres|cockroach|yugabyte/i.test(engine)) return "PostgreSQL";
+  if (MYSQL_ALIASES.has(engine) || /mysql|mariadb|tidb|oceanbase/i.test(engine)) return "MySQL";
   if (/sqlite/i.test(engine)) return "SQLite";
-  return "MySQL";
+  return engine;
+}
+
+export function defaultTimestampType(engine: string): string {
+  const norm = normalizeSchemaEngine(engine);
+  if (norm === "PostgreSQL") return "TIMESTAMP";
+  if (norm === "SQLite") return "TEXT";
+  return "DATETIME";
 }
 
 export function sameSchemaEngine(a: string, b: string): boolean {

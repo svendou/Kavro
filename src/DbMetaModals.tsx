@@ -204,7 +204,7 @@ export function DataDictionaryModal({
     setProgress(0);
     const sqlite = p.engine === "SQLite";
     const pg = driver(p.engine) === "PostgreSQL";
-    const dictCacheKey = buildMetaCacheKey(p.id, p.database, p.schema, tables.join(","));
+    const dictCacheKey = buildMetaCacheKey(p.id, p.database, p.schema, JSON.stringify([...tables].sort()));
     try {
       let entry = retryOnly ? undefined : dictTablesCache.get(dictCacheKey);
       if (!entry) {

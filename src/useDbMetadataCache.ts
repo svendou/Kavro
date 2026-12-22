@@ -12,7 +12,7 @@ const cacheRegistry = new Set<PrefixInvalidatable>();
 
 export function clearProfileCaches(profileId: string): number {
   if (!profileId) return 0;
-  const prefix = `${profileId}|`;
+  const prefix = JSON.stringify([profileId]).slice(0, -1) + ",";
   let removed = 0;
   for (const cache of cacheRegistry) {
     removed += cache.invalidatePrefix(prefix);
@@ -75,5 +75,5 @@ export function buildMetaCacheKey(
   schema?: string,
   extra?: string,
 ): string {
-  return [profileId, database ?? "", schema ?? "", extra ?? ""].join("|");
+  return JSON.stringify([profileId, database ?? "", schema ?? "", extra ?? ""]);
 }

@@ -32,7 +32,7 @@ export function ErDiagramModal({
   const [refreshTick, setRefreshTick] = useState(0);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
-  const cacheKey = buildMetaCacheKey(p.id, p.database, p.schema, tables.slice(0, 24).join(","));
+  const cacheKey = buildMetaCacheKey(p.id, p.database, p.schema, JSON.stringify(tables.slice(0, 24).sort()));
 
   useEffect(() => {
     let alive = true;

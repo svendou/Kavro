@@ -166,6 +166,7 @@ export function DbGrid({
   const pendingResizeRef = useRef<{ col: number; size: number } | null>(null);
   const loadedPrefKeyRef = useRef<string>("");
   const pendingScrollRef = useRef<{ top: number; height: number } | null>(null);
+  const pendingFocusRef = useRef<{ rowPos: number; visCol: number } | null>(null);
 
   const visibleIndices = useMemo(
     () => columns.map((_, idx) => idx).filter((idx) => !hiddenCols.has(idx)),
@@ -257,6 +258,19 @@ export function DbGrid({
     [virtualEnabled, ids, vWin.start, vWin.end],
   );
   const bottomSpacer = virtualEnabled ? Math.max(0, vWin.totalHeight - vWin.end * rowHeight) : 0;
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target) return;
+    const localIdx = target.rowPos - (virtualEnabled ? vWin.start : 0);
+    if (localIdx < 0 || localIdx >= renderedIds.length) return;
+    const tbody = gridScrollRef.current?.querySelector("tbody");
+    const tr = tbody?.rows[localIdx + (virtualEnabled && vWin.offsetTop > 0 ? 1 : 0)];
+    const td = tr?.cells[target.visCol + 1];
+    if (td) {
+      td.focus();
+      pendingFocusRef.current = null;
+    }
+  }, [virtualEnabled, vWin.start, vWin.end, vWin.offsetTop, renderedIds.length]);
 
   function autoFitColumn(j: number) {
     const colName = columns[j] ?? "";
@@ -1203,9 +1217,26 @@ export function DbGrid({
                                           e.preventDefault();
                                           snapshot.current = edits;
                                           select(r);
+                                          setFocusedCell([r, k]);
+                                          const outsideWin =
+                                            virtualEnabled && (rowPos < vWin.start || rowPos >= vWin.end);
+                                          if (outsideWin && gridScrollRef.current) {
+                                            const nextTop = Math.max(
+                                              0,
+                                              rowPos * rowHeight - Math.floor(viewportHeight / 2),
+                                            );
+                                            gridScrollRef.current.scrollTop = nextTop;
+                                            setScrollTop(nextTop);
+                                            pendingFocusRef.current = { rowPos, visCol: nextVisPos };
+                                          }
                                           if (next.length > 160 || /[\r\n]/.test(next)) {
-                                            const tr = e.currentTarget.closest("tbody")?.rows[rowPos - (virtualEnabled ? vWin.start : 0)];
-                                            tr?.cells[nextVisPos + 1]?.focus();
+                                            if (!outsideWin) {
+                                              const offsetRow = virtualEnabled && vWin.offsetTop > 0 ? 1 : 0;
+                                              const tr = e.currentTarget.closest("tbody")?.rows[
+                                                rowPos - (virtualEnabled ? vWin.start : 0) + offsetRow
+                                              ];
+                                              tr?.cells[nextVisPos + 1]?.focus();
+                                            }
                                             setCell(undefined);
                                           } else setCell([r, k]);
                                           return;

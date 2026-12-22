@@ -483,11 +483,13 @@ export function SchemaDiffModal({
   const [diffSql, setDiffSql] = useState("");
   const [error, setError] = useState("");
   const cancelRef = useRef(false);
+  const runIdRef = useRef(0);
 
   async function loadCols(
     t: Target,
     forceRefresh = false,
     onProgress?: (done: number, total: number) => void,
+    isStale?: () => boolean,
   ): Promise<{ map: SchemaColsMap; failed: string[] }> {
     const key = buildMetaCacheKey(t.id, t.database, t.schema, "schema-cols");
     if (forceRefresh) schemaColsCache.invalidate(key);
@@ -517,10 +519,10 @@ export function SchemaDiffModal({
         console.warn("SchemaDiff 无法读取的表:", tbl, err);
       } finally {
         done += 1;
-        onProgress?.(done, tables.length);
+        if (!isStale?.()) onProgress?.(done, tables.length);
       }
-    }, () => cancelRef.current);
-    if (!failed.length && !cancelRef.current) {
+    }, () => cancelRef.current || Boolean(isStale?.()));
+    if (!failed.length && !cancelRef.current && !isStale?.()) {
       schemaColsCache.set(key, map);
     }
     return { map, failed };
@@ -534,6 +536,8 @@ export function SchemaDiffModal({
     if (!sameSchemaEngine(src.engine, dst.engine)) {
       return setError(`暂不支持跨数据库引擎直接对比（${src.engine} ↔ ${dst.engine}），请选择相同引擎类型。`);
     }
+    const myRunId = ++runIdRef.current;
+    const isStale = () => runIdRef.current !== myRunId || cancelRef.current;
     cancelRef.current = false;
     setBusy(true);
     setError("");
@@ -546,20 +550,18 @@ export function SchemaDiffModal({
       let dstDone = 0;
       let dstTotal = 0;
       const updateStatus = () => {
+        if (isStale()) return;
         const total = srcTotal + dstTotal;
         if (!total) return;
         const done = srcDone + dstDone;
         setScanStatus(`正在扫描表结构：${done} / ${total} (${Math.round((done / total) * 100)}%)`);
       };
       const [srcRes, dstRes] = await Promise.all([
-        loadCols(src, forceRefresh, (d, total) => { srcDone = d; srcTotal = total; updateStatus(); }),
-        loadCols(dst, forceRefresh, (d, total) => { dstDone = d; dstTotal = total; updateStatus(); }),
+        loadCols(src, forceRefresh, (d, total) => { srcDone = d; srcTotal = total; updateStatus(); }, isStale),
+        loadCols(dst, forceRefresh, (d, total) => { dstDone = d; dstTotal = total; updateStatus(); }, isStale),
       ]);
+      if (isStale()) return;
       setScanStatus("");
-      if (cancelRef.current) {
-        setError("已取消对比扫描。");
-        return;
-      }
       const partialFailures = [
         ...srcRes.failed.map((t) => `源库:${t}`),
         ...dstRes.failed.map((t) => `目标库:${t}`),
@@ -621,13 +623,16 @@ export function SchemaDiffModal({
           sqls.push(`-- DROP TABLE ${ident(dst, tbl)};`);
         }
       }
+      if (isStale()) return;
       setSummary(notes.length ? notes : ["两个数据库表结构完全一致"]);
       setDiffSql(sqls.join("\n"));
     } catch (e) {
-      setError("对比失败：" + String(e));
+      if (!isStale()) setError("对比失败：" + String(e));
     } finally {
-      setBusy(false);
-      setScanStatus("");
+      if (runIdRef.current === myRunId) {
+        setBusy(false);
+        setScanStatus("");
+      }
     }
   }
 
@@ -651,7 +656,17 @@ export function SchemaDiffModal({
             {busy ? "对比中…" : "开始对比"}
           </button>
           {busy ? (
-            <button type="button" className="pill" onClick={() => { cancelRef.current = true; }}>
+            <button
+              type="button"
+              className="pill"
+              onClick={() => {
+                cancelRef.current = true;
+                runIdRef.current += 1;
+                setBusy(false);
+                setScanStatus("");
+                setError("已取消对比扫描。");
+              }}
+            >
               取消扫描
             </button>
           ) : (

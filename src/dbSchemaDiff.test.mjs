@@ -3,16 +3,27 @@ import test from "node:test";
 import {
   buildColumnAlterSql,
   defaultTimestampType,
+  normalizeSchemaEngine,
   sameSchemaEngine,
 } from "./dbSchemaDiff.ts";
 
-test("defaultTimestampType returns engine-compatible type", () => {
+test("defaultTimestampType returns engine-compatible type including aliases", () => {
   assert.equal(defaultTimestampType("PostgreSQL"), "TIMESTAMP");
+  assert.equal(defaultTimestampType("CockroachDB"), "TIMESTAMP");
+  assert.equal(defaultTimestampType("YugabyteDB YSQL"), "TIMESTAMP");
+  assert.equal(defaultTimestampType("Aurora PostgreSQL"), "TIMESTAMP");
   assert.equal(defaultTimestampType("SQLite"), "TEXT");
   assert.equal(defaultTimestampType("MySQL"), "DATETIME");
+  assert.equal(defaultTimestampType("OceanBase (MySQL)"), "DATETIME");
 });
 
-test("sameSchemaEngine checks normalized engine family", () => {
+test("sameSchemaEngine normalizes CockroachDB/YugabyteDB/Aurora/OceanBase aliases", () => {
+  assert.equal(normalizeSchemaEngine("CockroachDB"), "PostgreSQL");
+  assert.equal(normalizeSchemaEngine("YugabyteDB YSQL"), "PostgreSQL");
+  assert.equal(sameSchemaEngine("PostgreSQL", "CockroachDB"), true);
+  assert.equal(sameSchemaEngine("Aurora PostgreSQL", "YugabyteDB YSQL"), true);
+  assert.equal(sameSchemaEngine("MySQL", "OceanBase (MySQL)"), true);
+  assert.equal(sameSchemaEngine("PolarDB MySQL", "Aurora MySQL"), true);
   assert.equal(sameSchemaEngine("MySQL", "MariaDB"), true);
   assert.equal(sameSchemaEngine("PostgreSQL", "MySQL"), false);
   assert.equal(sameSchemaEngine("SQLite", "PostgreSQL"), false);
@@ -20,7 +31,7 @@ test("sameSchemaEngine checks normalized engine family", () => {
 
 test("buildColumnAlterSql generates separate PostgreSQL TYPE and NULL statements", () => {
   assert.deepEqual(
-    buildColumnAlterSql("PostgreSQL", '"users"', '"email"', { type: "varchar(128)", nullable: true }, { type: "varchar(128)", nullable: false }),
+    buildColumnAlterSql("CockroachDB", '"users"', '"email"', { type: "varchar(128)", nullable: true }, { type: "varchar(128)", nullable: false }),
     ['ALTER TABLE "users" ALTER COLUMN "email" SET NOT NULL;'],
   );
   assert.deepEqual(
