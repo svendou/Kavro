@@ -638,7 +638,7 @@ pub async fn remote_read(
     state: tauri::State<'_, crate::Workspace>,
 ) -> Result<Page, String> {
     let started = std::time::Instant::now();
-    let (_cancel_guard, cancel_notify) = crate::db_cancel::register(request_id);
+    let (_cancel_guard, cancel_notify) = crate::db_cancel::register(request_id)?;
     let work = tokio::time::timeout(
         std::time::Duration::from_secs(profile.timeout.unwrap_or(20).clamp(1, 120)),
         async move {

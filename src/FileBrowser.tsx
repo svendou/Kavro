@@ -481,8 +481,8 @@ export function FileBrowser({ peer, bookmarkHost, remote, serverName, session, e
     data-file-directory={!dir.pending && dir.data?.path !== "此电脑" ? dir.data?.path : undefined}>
     {tool && <FileTools tool={tool} close={() => setTool(undefined)} refresh={() => dir.refresh()} />}
     <form className="file-toolbar" onSubmit={(event) => { event.preventDefault(); go(input ?? dir.data?.path ?? ""); }}>
-      {remote && serverName ? <span className="file-server" title={serverName} aria-label={"远端服务器 " + serverName}>
-        <i className="status-dot connected" aria-hidden="true" />{serverName}</span> : <span>{remote ? "远端" : "本地"}</span>}
+      {remote && serverName ? <span className="file-server" title={"远端服务器 · " + serverName} aria-label={"远端服务器 " + serverName}>
+        <i className="status-dot connected" aria-hidden="true" />远端</span> : <span>{remote ? "远端" : "本地"}</span>}
       {([-1, 1] as const).map(step => {
         const index = trail.index + step;
         const path = trail.key === historyKey ? trail.paths[index] : undefined;

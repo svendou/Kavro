@@ -604,10 +604,20 @@ pub struct DeleteItem {
     recursive: bool,
 }
 
+impl DeleteItem {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn is_recursive(&self) -> bool {
+        self.recursive
+    }
+}
+
 #[derive(Serialize)]
 pub struct DeleteProgress {
-    processed: usize,
-    deleted: usize,
+    pub processed: usize,
+    pub deleted: usize,
 }
 
 pub async fn delete_files(

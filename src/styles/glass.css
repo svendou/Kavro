@@ -303,8 +303,8 @@
 
 .file-dock.island { background: transparent; border: 0; }
 .file-sides { gap: 8px; }
-.file-toolbar { flex-wrap: wrap; min-height: var(--workbench-heading); padding: 3px 8px; }
-.file-path { display: flex; flex: 1 1 104px; min-width: 0; }
+.file-toolbar { flex-wrap: nowrap; min-height: var(--workbench-heading); padding: 3px 8px; }
+.file-path { display: flex; flex: 1 1 60px; min-width: 0; }
 .file-path > input, .file-path-display {
   min-width: 0;
   width: 100%;

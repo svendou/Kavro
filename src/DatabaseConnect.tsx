@@ -190,12 +190,8 @@ export function DatabaseConnect({
         setTab("网络与高级");
         throw Error("客户端证书和密钥需要一起设置");
       }
-      if (
-        !form.disableTls &&
-        (form.sshHost || form.proxyHost) &&
-        !["Elasticsearch", "ClickHouse", "OpenSearch"].includes(engine)
-      )
-        throw Error("当前转发无法校验目标主机证书，请更改转发或 SSL 配置");
+      if (!form.disableTls && (form.sshHost || form.proxyHost))
+        throw Error("当前转发方式暂无法校验目标主机证书，请关闭 TLS 或改为直连");
       if (form.socket && (form.sshHost || form.proxyHost)) throw Error("本地套接字不能与转发同时使用");
       await connect(
         { ...form, session, sshConnection, rememberPassword, clearStoredPassword: passwordDirty.current && !form.password },

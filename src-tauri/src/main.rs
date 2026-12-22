@@ -6,6 +6,7 @@ mod db_cancel;
 mod remote_db;
 mod docker;
 mod files;
+mod files_delete;
 mod github;
 mod latency;
 mod lock;
@@ -1155,6 +1156,16 @@ async fn delete_files(
     state: State<'_, Workspace>,
 ) -> Reply<Vec<Option<String>>> {
     let remote = id.as_deref().map(|id| state.remote(id)).transpose()?;
+    if let Some(remote) = &remote {
+        if let Some(errors) = files_delete::try_fast_remote_delete(remote, &directory, &items).await {
+            let total = errors.len();
+            let _ = progress.send(files::DeleteProgress {
+                processed: total,
+                deleted: total,
+            });
+            return Ok(errors);
+        }
+    }
     let sftp = match &remote {
         Some(remote) => Some(remote.sftp().await?),
         None => None,

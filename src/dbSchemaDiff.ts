@@ -88,10 +88,27 @@ export function rewriteCreateTableSchema(
     "i",
   );
   if (re.test(normalized)) {
+    const rewrittenSql = normalized.replace(re, `$1${targetQualified}`);
+    const escapedFrom = escapeRegExp(from);
+    const residualRe = new RegExp(
+      '(?:"' + escapedFrom + '"|\x60' + escapedFrom + '\x60|\\b' + escapedFrom + ')\\s*\\.',
+      "i",
+    );
+    if (residualRe.test(rewrittenSql.slice(rewrittenSql.indexOf("(")))) {
+      const commented = rewrittenSql
+        .split("\n")
+        .map((line) => `-- ${line}`)
+        .join("\n");
+      return {
+        sql: commented,
+        rewritten: false,
+        warning: `-- 检测到建表 DDL 中包含残余源 schema（${from}）引用（如外键/序列/索引），已注释为人工核查草稿，请调整后再执行\n`,
+      };
+    }
     return {
-      sql: normalized.replace(re, `$1${targetQualified}`),
+      sql: rewrittenSql,
       rewritten: true,
-      warning: `-- 已将建表 schema 从 ${from} 重写为 ${to}，请检查外键/序列/默认值中的 schema 引用\n`,
+      warning: `-- 已将建表 schema 从 ${from} 重写为 ${to}，请核对约束与索引\n`,
     };
   }
   return {

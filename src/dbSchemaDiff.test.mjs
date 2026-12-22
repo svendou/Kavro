@@ -64,3 +64,16 @@ test("rewriteCreateTableSchema rewrites PostgreSQL source schema to destination 
   assert.ok(res.sql.includes('CREATE TABLE "staging"."orders"'));
   assert.ok(res.warning?.includes("public"));
 });
+
+test("rewriteCreateTableSchema comments out DDL when residual source schema references remain", () => {
+  const res = rewriteCreateTableSchema(
+    'CREATE TABLE "public"."orders" (id bigint DEFAULT nextval(\'public.orders_id_seq\'));',
+    "public",
+    "staging",
+    "orders",
+    "PostgreSQL",
+  );
+  assert.equal(res.rewritten, false);
+  assert.ok(res.sql.startsWith("-- CREATE TABLE"));
+  assert.ok(res.warning?.includes("残余源 schema"));
+});

@@ -505,7 +505,9 @@ export function SchemaDiffModal({
     if (forceRefresh) schemaColsCache.invalidate(key);
     const cached = schemaColsCache.get(key);
     if (cached) return { map: cached, failed: [] };
-    const cat = await discover(t);
+    const discoverReqId = crypto.randomUUID();
+    activeReqsRef.current.add(discoverReqId);
+    const cat = await discover(t, discoverReqId).finally(() => activeReqsRef.current.delete(discoverReqId));
     const tables = cat.objects.filter((o) => o.kind === "table").map((o) => o.name);
     const map: SchemaColsMap = {};
     const failed: string[] = [];

@@ -84,7 +84,7 @@ export async function query(
     throw e;
   }
 }
-export async function discover(p: Target): Promise<Catalog> {
+export async function discover(p: Target, requestId?: string): Promise<Catalog> {
   if (p.engine === "SQLite")
     return request("database_inspect", { request: { path: p.path, readOnly: true } });
   const path = caption(p),
@@ -121,7 +121,7 @@ export async function discover(p: Target): Promise<Catalog> {
   const rows: Page["rows"] = [];
   for (;;) {
     if (rows.length >= 10000) throw Error("对象数量超过 10000，已停止加载");
-    const result = await query(p, sql, rows.length, 500, false, undefined, true);
+    const result = await query(p, sql, rows.length, 500, false, undefined, true, requestId);
     rows.push(...result.rows);
     if (!result.hasMore || !result.rows.length) break;
   }
@@ -161,6 +161,10 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
         : "SHOW INDEX FROM " + table,
     0,
     1000,
+    false,
+    undefined,
+    false,
+    requestId,
   );
   const keys = fields.rows
     .filter((r) => (local ? Number(r[5]) > 0 : pg ? r[5] === "t" : r[4] === "PRI"))
@@ -177,6 +181,10 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
         " AND contype IN ('p','f','u','c','x') ORDER BY conname",
       0,
       1000,
+      false,
+      undefined,
+      false,
+      requestId,
     );
     if (constraints.hasMore) throw Error("约束过多");
     const parts = fields.rows.map(([n, t, required, d, , , identity, generated]) => {
@@ -225,7 +233,7 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
       1000,
     );
     ddl = definitions.rows.map(([definition]) => definition + ";").join("\n");
-  } else if (withDdl) ddl = (await query(p, "SHOW CREATE TABLE " + table)).rows[0]?.[1] ?? "";
+  } else if (withDdl) ddl = (await query(p, "SHOW CREATE TABLE " + table, 0, 100, false, undefined, false, requestId)).rows[0]?.[1] ?? "";
   if (!keys.length) {
     if (local) {
       const unique = indexes.rows.find((r) => r[2] === "1" && r[4] === "0");

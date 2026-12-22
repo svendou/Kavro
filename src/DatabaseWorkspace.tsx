@@ -376,7 +376,13 @@ export function DatabaseWorkspace({
     const p = { ...input, id: input.id || crypto.randomUUID() };
     if (p.sshHost && action !== "saveOnly") {
       p.session = sessions.find((s) => s.id === p.sshHost)?.session;
-      if (!p.session) throw Error("SSH 资产未连接");
+      if (!p.session && !p.sshConnection) {
+        const savedSsh = sshHosts.find((h) => h.id === p.sshHost);
+        if (savedSsh) {
+          p.sshConnection = attachJumpConnection(savedSsh, sshHosts, sshSettings);
+        }
+      }
+      if (!p.session && !p.sshConnection) throw Error("未找到选中的 SSH 资产");
     }
     if (action === "quick" && !p.rememberPassword && p.engine !== "SQLite") {
       setEditing(cleanProfiles([p])[0]);
