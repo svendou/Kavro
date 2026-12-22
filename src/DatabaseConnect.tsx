@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Copy, Eye, EyeOff, FolderOpen, Link2, Plug } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { request } from "./data";
+import { request, type Connection, type Host } from "./data";
+import type { Preferences } from "./preferences";
+import { attachJumpConnection } from "./sshJump";
 
 import { advancedDefaults, driver, type SshSessionOption } from "./dbProfiles";
 import { buildDatabaseUrl, parseDatabaseUrl } from "./dbUrl";
@@ -28,6 +30,7 @@ export const initial = {
 export type Profile = typeof initial & { colorTag?: string; group?: string };
 export type Credentials = Profile & {
   password: string;
+  sshConnection?: Connection;
   session?: string;
   rememberPassword?: boolean;
   clearStoredPassword?: boolean;
@@ -65,8 +68,12 @@ export function DatabaseConnect({
   back,
   cancel,
   sessions,
+  sshHosts = [],
+  sshSettings,
 }: {
   sessions: SshSessionOption[];
+  sshHosts?: Host[];
+  sshSettings?: Preferences["ssh"];
   profile: Profile;
   busy: boolean;
   connect: (p: Credentials, action: "test" | "save" | "saveOnly") => Promise<void>;
@@ -176,7 +183,9 @@ export function DatabaseConnect({
         throw Error(engine === "Oracle" ? "请输入服务名" : "请填写初始数据库");
       }
       const session = form.sshHost ? sessions.find((s) => s.id === form.sshHost)?.session : undefined;
-      if (mode !== "saveOnly" && form.sshHost && !session) throw Error("请先连接选中的 SSH 资产");
+      const savedSshHost = form.sshHost && !session ? sshHosts.find((h) => h.id === form.sshHost) : undefined;
+      const sshConnection = savedSshHost ? attachJumpConnection(savedSshHost, sshHosts, sshSettings) : undefined;
+      if (mode !== "saveOnly" && form.sshHost && !session && !sshConnection) throw Error("请先选择有效的 SSH 资产");
       if (!form.disableTls && !!form.cert !== !!form.key) {
         setTab("网络与高级");
         throw Error("客户端证书和密钥需要一起设置");
@@ -189,7 +198,7 @@ export function DatabaseConnect({
         throw Error("当前转发无法校验目标主机证书，请更改转发或 SSL 配置");
       if (form.socket && (form.sshHost || form.proxyHost)) throw Error("本地套接字不能与转发同时使用");
       await connect(
-        { ...form, session, rememberPassword, clearStoredPassword: passwordDirty.current && !form.password },
+        { ...form, session, sshConnection, rememberPassword, clearStoredPassword: passwordDirty.current && !form.password },
         mode === "saveOnly" ? "saveOnly" : test ? "test" : "save",
       );
       if (test) {
@@ -575,11 +584,18 @@ export function DatabaseConnect({
                     value={form.sshHost}
                     change={(sshHost) => change({ sshHost })}
                     options={[
-                      { value: "", label: "选择已连接的资产" },
-                      ...sessions.map((s) => ({ value: s.id, label: s.name })),
+                      { value: "", label: "选择 SSH 资产（支持自动隧道与跳板链）" },
+                      ...sessions.map((s) => ({ value: s.id, label: `已连接 · ${s.name}` })),
+                      ...sshHosts
+                        .filter((h) => !sessions.some((s) => s.id === h.id))
+                        .map((h) => ({ value: h.id, label: `${h.name}（自动隧道）` })),
                     ]}
                     selectedLabel={
-                      form.sshHost && !sessions.some((s) => s.id === form.sshHost) ? "资产未连接" : undefined
+                      form.sshHost &&
+                      !sessions.some((s) => s.id === form.sshHost) &&
+                      !sshHosts.some((h) => h.id === form.sshHost)
+                        ? "未找到该 SSH 资产"
+                        : undefined
                     }
                   />
                 </label>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, Copy, Files, FolderPlus, PanelLeft, Plus, Search, Server, Zap } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Copy, Files, FolderPlus, PanelLeft, Plus, Radio, Search, Server, Terminal, Zap } from "lucide-react";
 import type { Preferences } from "./preferences";
 import {
   assetFolderDragType,
@@ -183,11 +183,14 @@ export function Assets({ hosts, folders, selected, connectedCounts, transferring
 }) {
   const [context, setContext] = useState<{ id?: string; group?: string; x: number; y: number; opener?: HTMLButtonElement }>();
   const [filter, setFilter] = useState("");
+  const [onlineOnly, setOnlineOnly] = useState(false);
   const tree = folderTree(folders);
   const groups = new Map<string, Host[]>();
   const empty = !hosts.length && !folders.length;
   const query = filter.trim().toLocaleLowerCase();
+  const filtering = Boolean(query) || onlineOnly;
   for (const host of hosts) {
+    if (onlineOnly && (connectedCounts.get(host.id) ?? 0) === 0) continue;
     if (query && ![host.name, host.hostname, host.username, tree.label(host.group)]
       .some((value) => value.toLocaleLowerCase().includes(query))) continue;
     const group = groups.get(host.group) ?? [];
@@ -204,14 +207,14 @@ export function Assets({ hosts, folders, selected, connectedCounts, transferring
   }
   const ungrouped = groups.get(rootGroup) ?? [];
   const visible = new Set<string>();
-  if (query) {
+  if (filtering) {
     for (const folder of folders) {
-      if (groups.has(folder.id) || tree.label(folder.id).toLocaleLowerCase().includes(query)) {
+      if (groups.has(folder.id) || (!onlineOnly && query && tree.label(folder.id).toLocaleLowerCase().includes(query))) {
         for (const ancestor of tree.lineage(folder.id)) visible.add(ancestor.id);
       }
     }
   }
-  const noMatches = !ungrouped.length && !(query ? visible.size : folders.length);
+  const noMatches = !ungrouped.length && !(filtering ? visible.size : folders.length);
   function hostRow(host: Host) {
     const sessionCount = connectedCounts.get(host.id) ?? 0;
     const isConnected = sessionCount > 0;
@@ -232,11 +235,15 @@ export function Assets({ hosts, folders, selected, connectedCounts, transferring
         onDoubleClick={() => onPick(host)}
         title={host.name + " · " + host.username + "@" + host.hostname + ":" + host.port + (jumpHostLabel(host, hosts) ? " · " + jumpHostLabel(host, hosts) : "") + "（双击新建会话）"}>
         <span className={"host-badge" + (isConnected ? " connected" : "")} aria-hidden="true">
-          <Server size={13} />
+          <Terminal size={14} />
         </span>
         <span className="host-meta">
           <strong>{host.name}</strong>
-          <small className="host-endpoint mono">{host.username}@{host.hostname}</small>
+          {jumpHostLabel(host, hosts) && (
+            <small className="asset-jump-badge" title={jumpHostLabel(host, hosts)}>
+              ↗ {jumpHostLabel(host, hosts).replace(/^经由\s*/, "")}
+            </small>
+          )}
         </span>
         {transferring.has(host.id) && <Files size={12} className="transfer-active" role="img" aria-label="传输中" />}
         {isConnected && <span className="host-live" role="img" aria-label={`已连接 ${sessionCount} 个会话`} title={`已连接 ${sessionCount} 个会话`}>
@@ -253,11 +260,11 @@ export function Assets({ hosts, folders, selected, connectedCounts, transferring
   }
   function folderRow(folder: Folder) {
     const { id: group, name } = folder;
-    if (query && !visible.has(group)) return null;
+    if (filtering && !visible.has(group)) return null;
     const children = groups.get(group) ?? [];
     const count = folderCounts.get(group) ?? 0;
     const subfolders = tree.children(group);
-    const expanded = Boolean(query) || expandedFolders[group] === true;
+    const expanded = filtering || expandedFolders[group] === true;
     return <section className="asset-group" key={group}>
         <div className="asset-folder" onContextMenu={(event) => {
           event.preventDefault();
@@ -296,7 +303,20 @@ export function Assets({ hosts, folders, selected, connectedCounts, transferring
   return <aside className="island assets">
     <header className="panel-header" {...folderDrop(hostDragType, (profile) => moveHost(profile, rootGroup),
       folderPlacement(assetFolderDragType, tree, undefined, moveFolder, true))}><div className="panel-title"><Server size={16} /><h2>资产列表</h2></div><div className="panel-actions"><IconButton label="新建文件夹" onClick={() => addFolder()}><FolderPlus size={15} /></IconButton><IconButton label="添加 SSH 主机" onClick={() => add()}><Plus size={17} /></IconButton><IconButton label="收起资产列表" onClick={collapse}><PanelLeft size={16} /></IconButton></div></header>
-    {!empty && <div className="asset-filter"><Search size={15} /><input value={filter} onChange={(event) => { setFilter(event.target.value); setContext(undefined); }} placeholder="搜索主机、IP 或分组" aria-label="搜索资产列表" /></div>}
+    {!empty && <div className="asset-filter">
+      <Search size={15} />
+      <input value={filter} onChange={(event) => { setFilter(event.target.value); setContext(undefined); }} placeholder="搜索主机、IP 或分组" aria-label="搜索资产列表" />
+      <button
+        type="button"
+        className={"asset-online-toggle" + (onlineOnly ? " active" : "")}
+        aria-pressed={onlineOnly}
+        title={onlineOnly ? "显示全部主机" : "仅看已连接主机"}
+        aria-label={onlineOnly ? "显示全部主机" : "仅看已连接主机"}
+        onClick={() => setOnlineOnly((v) => !v)}
+      >
+        <Radio size={13} />
+      </button>
+    </div>}
     <div className={"asset-list" + (noMatches ? " is-empty" : "")}
       {...folderDrop(hostDragType, (profile) => moveHost(profile, rootGroup))} onContextMenu={(event) => {
       event.preventDefault();

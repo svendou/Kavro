@@ -42,7 +42,7 @@ import type { ExpiryRenewal } from "./expiry";
 import { useAutomaticSync } from "./automaticSync";
 import { useWindowSizing } from "./windowSizing";
 import { Assets, BroadcastDialog, CredentialPrompt, HostDialog, type BroadcastTarget, type Prompt } from "./AppShellComponents";
-import { attachJumpConnection, buildSshCommand, clearDeletedJumpHost, dependentJumpHosts } from "./sshJump";
+import { attachJumpConnection, buildSshCommand, clearDeletedJumpHost, dependentJumpHosts, jumpHostCandidates } from "./sshJump";
 
 const QuickCommands = lazy(() => import("./QuickCommands").then(m => ({ default: m.QuickCommands })));
 const Telemetry = lazy(() => import("./Inspector").then(m => ({ default: m.Telemetry })));
@@ -1267,7 +1267,12 @@ function App() {
                       registerBroadcastReceiver={registerBroadcastReceiver} forwardTerminalInput={forwardTerminalInput}
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
                       onReconnected={() => reconnectAttempts.current.delete(entry.id)}
-                      reconnect={entry.host && !entry.container ? (automatic) => reconnect(entry, undefined, pane.id, automatic) : undefined} /></Suspense>}
+                      reconnect={entry.host && !entry.container ? (automatic) => reconnect(entry, undefined, pane.id, automatic) : undefined}
+                      jumpHosts={entry.host && !entry.container ? jumpHostCandidates(entry.host.id, hosts) : undefined}
+                      reconnectViaJump={entry.host && !entry.container ? (jumpHostId) => {
+                        const base = hosts.find((item) => item.id === entry.host?.id) ?? entry.host;
+                        if (base) reconnect(entry, { ...base, jumpHost: jumpHostId }, pane.id, false);
+                      } : undefined} /></Suspense>}
                   </div>)}
                   {dividers.map((divider) => <div key={divider.id}
                     className={"pane-divider " + divider.direction}
@@ -1279,7 +1284,7 @@ function App() {
                 </div>;
                 })}
               </div>
-              <div hidden={page !== "database"}><Suspense fallback={null}><DatabaseWorkspace sidebar={databaseSidebar} sessions={dockerHosts.map(t=>({id:t.host!.id,name:t.name,session:t.panes.find(p=>online[p.id])!.id}))} /></Suspense></div>
+              <div hidden={page !== "database"}><Suspense fallback={null}><DatabaseWorkspace sidebar={databaseSidebar} sessions={dockerHosts.map(t=>({id:t.host!.id,name:t.name,session:t.panes.find(p=>online[p.id])!.id}))} sshHosts={hosts} sshSettings={preferences.ssh} /></Suspense></div>
               {page === "docker" && <Suspense fallback={<span role="status">正在加载容器…</span>}><Docker session={dockerSession} host={dockerHost?.host} openContainer={(id, name) => openContainer(id, name, dockerSession, dockerHost?.host)}
                 showOutput={showOutput} showLogs={showLogs} notify={notify}
                 tools={dockerHost ? <div className="docker-host"><SelectField label="Docker SSH 会话" value={dockerHost.id} variant="connected-host"

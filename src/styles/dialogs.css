@@ -62,26 +62,30 @@
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; } }
 
 /* Connection state and action surfaces */
-.host-open { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; padding: 5px 6px; border: 0; border-radius: var(--control-radius); background: transparent; text-align: left; }
+.host-open { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; padding: 4px 6px; border: 0; border-radius: var(--control-radius); background: transparent; text-align: left; }
 .host-badge {
-  width: 26px;
-  height: 26px;
+  width: 18px;
+  height: 18px;
   display: grid;
   place-items: center;
   flex: none;
-  border-radius: 8px;
-  background: var(--surface-card);
+  border-radius: 4px;
   color: var(--muted);
-  box-shadow: var(--glass-card-bevel);
-  transition: background-color var(--micro-duration) var(--micro-easing), color var(--micro-duration) var(--micro-easing);
+  background: transparent;
+  box-shadow: none;
+  opacity: .82;
+  transition: color var(--micro-duration) var(--micro-easing), opacity var(--micro-duration) var(--micro-easing);
 }
 .host-badge.connected {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), var(--glass-card-bevel);
+  color: var(--good);
+  background: transparent;
+  box-shadow: none;
+  opacity: 1;
 }
-.host-meta { flex: 1; min-width: 0; display: grid; gap: 1px; }
-.host-meta strong { font-size: 12.5px; line-height: 1.25; font-weight: 590; }
+.asset-row.host:hover .host-badge { opacity: 1; color: var(--text); }
+.asset-row.host:hover .host-badge.connected { color: var(--good); }
+.host-meta { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.host-meta strong { font-size: 13px; line-height: 1.3; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-endpoint {
   display: block;
   overflow: hidden;
@@ -105,7 +109,7 @@
   font-weight: 600;
 }
 .host-live:not(:has(span)) { padding: 0 2px; background: transparent; }
-.asset-row.host { padding: 2px 3px; gap: 2px; }
+.asset-row.host { padding: 1px 3px; gap: 2px; min-height: 30px; }
 .asset-list .host-open { padding-inline-start: 6px; }
 .asset-list .group-row > .folder-icon { flex: none; inline-size: 16px; }
 .asset-list .folder-children > .asset-group { margin-top: 0; }

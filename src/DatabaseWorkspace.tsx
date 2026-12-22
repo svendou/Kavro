@@ -28,7 +28,9 @@ import {
   type Profile,
   type Credentials,
 } from "./DatabaseConnect";
-import { request } from "./data";
+import { request, type Host } from "./data";
+import type { Preferences } from "./preferences";
+import { attachJumpConnection } from "./sshJump";
 import "./styles/database.css";
 
 import { ActionMenu, IconButton, Modal, SelectField } from "./ui";
@@ -82,9 +84,13 @@ type Menu = { x: number; y: number; items: { label: string; action: () => void }
 export function DatabaseWorkspace({
   sidebar,
   sessions,
+  sshHosts = [],
+  sshSettings,
 }: {
   sidebar: HTMLDivElement | null;
   sessions: SshSessionOption[];
+  sshHosts?: Host[];
+  sshSettings?: Preferences["ssh"];
 }) {
   function load() {
     try {
@@ -1512,6 +1518,8 @@ export function DatabaseWorkspace({
           }
           profile={editing}
           sessions={sessions}
+          sshHosts={sshHosts}
+          sshSettings={sshSettings}
           busy={formBusy}
           connect={async (p, a) => {
             setFormBusy(true);

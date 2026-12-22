@@ -70,7 +70,7 @@ pub(super) async fn routed(
     state: &crate::Workspace,
     window: &str,
 ) -> Result<(Pools, Option<std::sync::Arc<super::Route>>), String> {
-    if p.session.is_empty() && p.proxy_host.is_empty() {
+    if p.session.is_empty() && p.proxy_host.is_empty() && p.ssh_connection.is_none() {
         return pool(p, window).map(|pool| (pool, None));
     }
     if !p.session.is_empty() {

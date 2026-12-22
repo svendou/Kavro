@@ -40,7 +40,7 @@ impl RemoteCommandError {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
     #[serde(default)]
@@ -61,7 +61,7 @@ pub struct Connection {
     jump: Option<Box<Connection>>,
 }
 
-#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct ConnectSettings {
     timeout: Option<u64>,

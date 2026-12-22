@@ -3,7 +3,7 @@ import { DbErrorBanner } from "./DbModalFeedback";
 import { Copy, Minus, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
-import { discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, type Target, wire } from "./dbClient";
+import { cancelDbQuery, discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, type Target, wire } from "./dbClient";
 import { driver } from "./dbProfiles";
 import { download } from "./dbDump";
 import { sqlLit } from "./dbSqlHelpers";
@@ -484,6 +484,16 @@ export function SchemaDiffModal({
   const [error, setError] = useState("");
   const cancelRef = useRef(false);
   const runIdRef = useRef(0);
+  const activeReqsRef = useRef(new Set<string>());
+
+  function cancelActiveRequests() {
+    for (const reqId of activeReqsRef.current) {
+      void cancelDbQuery(reqId);
+    }
+    activeReqsRef.current.clear();
+  }
+
+  useEffect(() => () => cancelActiveRequests(), []);
 
   async function loadCols(
     t: Target,
@@ -502,8 +512,10 @@ export function SchemaDiffModal({
     let done = 0;
     onProgress?.(0, tables.length);
     await mapWithConcurrency(tables, 4, async (tbl) => {
+      const reqId = crypto.randomUUID();
+      activeReqsRef.current.add(reqId);
       try {
-        const meta = await structure(t, tbl, false, false);
+        const meta = await structure(t, tbl, false, false, reqId);
         const sqlite = t.engine === "SQLite";
         const pg = driver(t.engine) === "PostgreSQL";
         const cols: Record<string, { type: string; nullable: boolean }> = {};
@@ -518,6 +530,7 @@ export function SchemaDiffModal({
         failed.push(tbl);
         console.warn("SchemaDiff 无法读取的表:", tbl, err);
       } finally {
+        activeReqsRef.current.delete(reqId);
         done += 1;
         if (!isStale?.()) onProgress?.(done, tables.length);
       }
@@ -666,6 +679,7 @@ export function SchemaDiffModal({
               onClick={() => {
                 cancelRef.current = true;
                 runIdRef.current += 1;
+                cancelActiveRequests();
                 setBusy(false);
                 setScanStatus("");
                 setError("已取消对比扫描。");

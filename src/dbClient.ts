@@ -42,6 +42,11 @@ export function ident(p: Target, name: string) {
 const TRANSIENT_NET_ERR =
   /connection (?:closed|reset|lost|refused|aborted)|broken pipe|unexpected eof|eof|timed out|gone away|server has gone/i;
 
+export function cancelDbQuery(requestId: string): Promise<boolean> {
+  if (!requestId) return Promise.resolve(false);
+  return request<boolean>("cancel_db_query", { requestId }).catch(() => false);
+}
+
 export async function query(
   p: Target,
   sql: string,
@@ -50,6 +55,7 @@ export async function query(
   write = false,
   object?: string,
   catalog = false,
+  requestId?: string,
 ): Promise<Page> {
   const exec = () =>
     p.engine === "SQLite"
@@ -66,6 +72,7 @@ export async function query(
           pageSize: size,
           object,
           catalog,
+          ...(requestId && !write ? { requestId } : {}),
         });
   try {
     return await exec();
@@ -123,7 +130,7 @@ export async function discover(p: Target): Promise<Catalog> {
     : { path, objects: rows.map(([name, t]) => ({ name: name!, kind: t === "VIEW" ? "view" : "table" })) };
 }
 export type Structure = { fields: Page; indexes: Page; ddl: string; keys: string[]; foreign: string[] };
-export async function structure(p: Target, name: string, defer = false, withDdl = true): Promise<Structure> {
+export async function structure(p: Target, name: string, defer = false, withDdl = true, requestId?: string): Promise<Structure> {
   const table = ident(p, name);
   const local = p.engine === "SQLite",
     pg = driver(p.engine) === "PostgreSQL";
@@ -140,6 +147,10 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
         : "SHOW FULL COLUMNS FROM " + table,
     0,
     1000,
+    false,
+    undefined,
+    false,
+    requestId,
   );
   const indexes = await query(
     p,

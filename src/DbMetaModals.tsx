@@ -3,7 +3,7 @@ import { DbErrorBanner } from "./DbModalFeedback";
 import { Copy, Download, RefreshCw } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Modal, SelectField } from "./ui";
-import { ident, query, structure, type Target } from "./dbClient";
+import { cancelDbQuery, ident, query, structure, type Target } from "./dbClient";
 import { driver } from "./dbProfiles";
 import { download } from "./dbDump";
 import { generateDataDictionary, type DictTable } from "./dbExtraUtils";
@@ -179,12 +179,21 @@ export function DataDictionaryModal({
   const cancelRef = useRef(false);
   const runIdRef = useRef(0);
   const mountedRef = useRef(true);
+  const activeReqsRef = useRef(new Set<string>());
+
+  function cancelActiveRequests() {
+    for (const reqId of activeReqsRef.current) {
+      void cancelDbQuery(reqId);
+    }
+    activeReqsRef.current.clear();
+  }
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       cancelRef.current = true;
+      cancelActiveRequests();
     };
   }, []);
 
@@ -221,8 +230,10 @@ export function DataDictionaryModal({
           targets,
           4,
           async (tbl) => {
+            const reqId = crypto.randomUUID();
+            activeReqsRef.current.add(reqId);
             try {
-              const meta = await structure(p, tbl, false, false);
+              const meta = await structure(p, tbl, false, false, reqId);
               return {
                 name: tbl,
                 columns: meta.fields.rows.map((r) => ({
@@ -239,6 +250,7 @@ export function DataDictionaryModal({
               console.warn("导出数据字典跳过无法读取的表:", tbl, err);
               return null;
             } finally {
+              activeReqsRef.current.delete(reqId);
               doneCount += 1;
               if (!isStale()) setProgress(doneCount);
             }
@@ -303,6 +315,7 @@ export function DataDictionaryModal({
             if (busy) {
               cancelRef.current = true;
               runIdRef.current += 1;
+              cancelActiveRequests();
               setBusy(false);
               setError("已取消导出。");
             } else {

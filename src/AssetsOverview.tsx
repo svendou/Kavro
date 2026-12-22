@@ -74,7 +74,7 @@ type Props = {
   openCommands: () => void;
 };
 
-type SortKey = "name" | "latency" | "createdAt" | "expiresAt";
+type SortKey = "name" | "latency" | "hostname" | "port" | "createdAt" | "expiresAt";
 type Anchor = { key: string; x: number; y: number; opener?: HTMLButtonElement };
 
 function createdDate(value?: string) {
@@ -218,9 +218,9 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
       {connected.has(host.id) && <i className="status-dot connected" role="img" aria-label="已有连接" title="已有连接" />}</>,
       () => connect(host), actions(host), host.name, hostDragType);
   }
-  function sortHeader(key: SortKey, label: string) {
+  function sortHeader(key: SortKey, label: string, className?: string) {
     const current = sort?.key === key ? sort : undefined;
-    return <th role="columnheader" scope="col" aria-sort={current ? current.descending ? "descending" : "ascending" : undefined}>
+    return <th role="columnheader" scope="col" className={className} aria-sort={current ? current.descending ? "descending" : "ascending" : undefined}>
       <button type="button" className="asset-sort" onClick={() => setSort({ key, descending: current ? !current.descending : false })}>
         {label}{current && (current.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
       </button>
@@ -297,7 +297,7 @@ export function AssetsOverview({ shown, hosts, folders, connected, connect, acti
       <table className="asset-table" role="table" aria-label="资产列表">
         <thead role="rowgroup"><tr role="row">
           {sortHeader("name", "名称")}{sortHeader("latency", "延迟")}
-          <th role="columnheader" scope="col" className="asset-address">主机地址</th><th role="columnheader" scope="col" className="asset-port">端口</th><th role="columnheader" scope="col">用户</th>
+          {sortHeader("hostname", "主机地址", "asset-address")}{sortHeader("port", "端口", "asset-port")}<th role="columnheader" scope="col">用户</th>
           {sortHeader("createdAt", "创建时间")}{sortHeader("expiresAt", "到期时间")}
           <th role="columnheader" scope="col">备注</th>
         </tr></thead>

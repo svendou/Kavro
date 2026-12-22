@@ -2,6 +2,7 @@
 
 mod credentials;
 mod database;
+mod db_cancel;
 mod remote_db;
 mod docker;
 mod files;
@@ -1480,6 +1481,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             database_inspect,
             remote_db::remote_read,
+            db_cancel::cancel_db_query,
             remote_db::browse::database_document,
             remote_db::remote_disconnect,
             remote_db::grid::database_changes,

@@ -59,12 +59,14 @@ type Props = {
   retry: number;
   onReconnected: () => void;
   reconnect?: (automatic?: boolean) => void;
+  jumpHosts?: Host[];
+  reconnectViaJump?: (jumpHostId: string) => void;
   registerBroadcastReceiver: (id: string, receive: (input: BroadcastInput) => void) => () => void;
   forwardTerminalInput: (source: string, input: BroadcastInput) => boolean;
   tool?: TerminalTool;
 };
 
-export function TerminalPane({ pane, connectionName, visible, autoFocus, preferences, dark, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
+export function TerminalPane({ pane, connectionName, visible, autoFocus, preferences, dark, zoom, onPath, onStatus, onExit, trust, saveTrust, askCredential, onFocus, notify, reconnect, jumpHosts, reconnectViaJump, retry, onReconnected, tool, registerBroadcastReceiver, forwardTerminalInput, onScriptPick }: Props) {
   const [globalSearch, setGlobalSearch] = useState(false);
   const holder = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef(autoFocus);
@@ -1203,6 +1205,27 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
           setCancelledRetry(true);
           reconnect();
         }}>重新连接</button>}
+        {closed && reconnectViaJump && jumpHosts && jumpHosts.length > 0 && (
+          <select
+            className="pill"
+            aria-label="经由跳板机单次连接"
+            title="仅本次会话临时经由跳板机连接，不修改原主机配置"
+            value=""
+            onChange={(e) => {
+              const chosen = e.target.value;
+              if (!chosen) return;
+              setCancelledRetry(true);
+              reconnectViaJump(chosen);
+            }}
+          >
+            <option value="" disabled>经由跳板机连接…</option>
+            {jumpHosts.map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name} ({h.hostname})
+              </option>
+            ))}
+          </select>
+        )}
       </div>}
     </div>
   );

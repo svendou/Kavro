@@ -1,3 +1,4 @@
+use crate::lock::MutexExt;
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sqlx::{Column, Executor, Row, TypeInfo};
@@ -46,6 +47,7 @@ async fn route(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     if p.session.is_empty()
+        && p.ssh_connection.is_none()
         && (p.proxy_host.is_empty()
             || matches!(
                 p.engine.as_str(),
@@ -61,16 +63,24 @@ async fn route(
         .await
         .map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let task = if !p.session.is_empty() {
-        let remote = state
-            .0
-            .lock()
-            .unwrap()
-            .entries
-            .get(&p.session)
-            .filter(|s| s.window == label && !*s.shutdown.borrow())
-            .map(|s| s.remote.clone())
-            .ok_or("SSH 会话已断开")?;
+    let task = if !p.session.is_empty() || p.ssh_connection.is_some() {
+        let remote = if !p.session.is_empty() {
+            state
+                .0
+                .lock_recover()
+                .entries
+                .get(&p.session)
+                .filter(|s| s.window == label && !*s.shutdown.borrow())
+                .map(|s| s.remote.clone())
+                .ok_or("SSH 会话已断开")?
+        } else {
+            let ssh_conn = p.ssh_connection.clone().ok_or("缺少 SSH 隧道配置")?;
+            let connected = crate::ssh::Remote::connect(ssh_conn, |_| {}).await?;
+            match connected {
+                Ok((remote, _)) => std::sync::Arc::new(remote),
+                Err(open_res) => return Err(crate::ssh_jump::map_jump_open_result(open_res)),
+            }
+        };
         let host = p.host.clone();
         let target_port = p.port;
         tokio::spawn(async move {
@@ -183,6 +193,8 @@ pub struct Profile {
     proxy_password: String,
     #[serde(default)]
     session: String,
+    #[serde(default, rename = "sshConnection")]
+    ssh_connection: Option<crate::ssh::Connection>,
 }
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -621,11 +633,13 @@ pub async fn remote_read(
     catalog: Option<bool>,
     page_size: Option<usize>,
     object: Option<String>,
+    request_id: Option<String>,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::Workspace>,
 ) -> Result<Page, String> {
     let started = std::time::Instant::now();
-    let mut page = tokio::time::timeout(
+    let (_cancel_guard, cancel_notify) = crate::db_cancel::register(request_id);
+    let work = tokio::time::timeout(
         std::time::Duration::from_secs(profile.timeout.unwrap_or(20).clamp(1, 120)),
         async move {
             let mut profile = profile;
@@ -658,8 +672,15 @@ pub async fn remote_read(
             }
         },
     )
-    .await
-    .map_err(|_| "连接或查询超时")??;
+;
+    let mut page = if let Some(notify) = cancel_notify {
+        tokio::select! {
+            _ = notify.notified() => return Err("查询已取消".to_owned()),
+            res = work => res.map_err(|_| "连接或查询超时")??,
+        }
+    } else {
+        work.await.map_err(|_| "连接或查询超时")??
+    };
     page.elapsed_ms = started.elapsed().as_millis();
     Ok(page)
 }
