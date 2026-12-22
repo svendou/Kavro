@@ -22,7 +22,8 @@ const loadEditor = () => import("./FileEditor");
 const FileEditor = lazy(() => loadEditor().then(({ FileEditor }) => ({ default: FileEditor })));
 
 type Transfer = { session: string; localDir: string; remoteDir: string; name: string; upload: boolean; regular?: boolean; size?: number; file?: File };
-type TransferConflict = { server: string; name: string; directory: string; upload: boolean; folder: boolean; resolve: (overwrite: boolean) => void };
+type ConflictDecision = "overwrite" | "overwrite_all" | "skip" | "skip_all";
+type TransferConflict = { server: string; name: string; directory: string; upload: boolean; folder: boolean; remaining: number; resolve: (decision: ConflictDecision) => void };
 type TransferResult = { text: string; error?: boolean; path?: string };
 type TransferOutcome = TransferResult & { at: number };
 type TransferBatch = {
@@ -162,7 +163,8 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   const running = useRef(new Map<string, { cancelled: boolean; token?: string; conflict?: TransferConflict }>());
   const transferKey = serverId ?? session;
   const currentBatch = transferKey ? batches.get(transferKey) : undefined;
-  const conflictKey = selectedConflict;
+  const firstConflictKey = Array.from(batches.entries()).find(([, batch]) => Boolean(batch.conflict))?.[0];
+  const conflictKey = (selectedConflict && batches.get(selectedConflict)?.conflict ? selectedConflict : undefined) ?? firstConflictKey;
   const conflict = conflictKey ? batches.get(conflictKey)?.conflict : undefined;
   const readingClipboard = useRef(false);
   const clipboardTarget = useRef<{ session: string; remoteDir: string } | undefined>(undefined);
@@ -322,7 +324,9 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           check();
         }
       }
-      for (const entry of pending) {
+      let conflictPolicy: "overwrite_all" | "skip_all" | undefined;
+      for (let pendingIdx = 0; pendingIdx < pending.length; pendingIdx++) {
+        const entry = pending[pendingIdx];
         const { file, ...target } = entry;
         const index = targets.indexOf(entry);
         setStateAt(index, "传输中");
@@ -376,21 +380,45 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
         try {
         let report: Report;
         try {
-          report = await send(false);
+          report = await send(conflictPolicy === "overwrite_all");
         } catch (error) {
           const failure = message(error);
           const folder = failure === "KAVRO_DIRECTORY_EXISTS";
           if (!folder && failure !== "KAVRO_TARGET_EXISTS") throw error;
           check();
           task.token = undefined;
-          const overwrite = await new Promise<boolean>((resolve) => {
-            const conflict = { server, name: target.name, directory: target.upload ? target.remoteDir : target.localDir, upload: target.upload, folder, resolve };
-            task.conflict = conflict;
-            updateBatch(key, (batch) => ({ ...batch, token: undefined, conflict, progress: undefined, rate: undefined }));
-          });
+          let decision: ConflictDecision;
+          if (conflictPolicy === "skip_all") {
+            decision = "skip";
+          } else if (conflictPolicy === "overwrite_all") {
+            decision = "overwrite";
+          } else {
+            setStateAt(index, "等待确认");
+            const remaining = pending.length - pendingIdx;
+            decision = await new Promise<ConflictDecision>((resolve) => {
+              const conflict: TransferConflict = {
+                server,
+                name: target.name,
+                directory: target.upload ? target.remoteDir : target.localDir,
+                upload: target.upload,
+                folder,
+                remaining,
+                resolve,
+              };
+              task.conflict = conflict;
+              updateBatch(key, (batch) => ({ ...batch, token: undefined, conflict, progress: undefined, rate: undefined }));
+            });
+          }
           task.conflict = undefined;
           check();
-          if (!overwrite) { skipped++; setStateAt(index, "已跳过"); continue; }
+          if (decision === "skip_all") conflictPolicy = "skip_all";
+          if (decision === "overwrite_all") conflictPolicy = "overwrite_all";
+          if (decision === "skip" || decision === "skip_all") {
+            skipped++;
+            setStateAt(index, "已跳过");
+            continue;
+          }
+          setStateAt(index, "传输中");
           report = await send(true);
         }
         const [fileCount,failed] = report;
@@ -434,8 +462,8 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   function removeQueued(itemId: string) {
     setQueued(scheduler.remove(itemId));
   }
-  function finishConflict(overwrite: boolean) {
-    conflict?.resolve(overwrite);
+  function finishConflict(decision: ConflictDecision) {
+    conflict?.resolve(decision);
     if (conflictKey) updateBatch(conflictKey, (batch) => ({ ...batch, conflict: undefined }));
     setSelectedConflict(undefined);
   }
@@ -595,7 +623,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     if (!task) return;
     task.cancelled = true;
     updateBatch(key, (batch) => ({ ...batch, cancelling: true, conflict: undefined }));
-    task.conflict?.resolve(false);
+    task.conflict?.resolve("skip");
     if (selectedConflict === key) setSelectedConflict(undefined);
     if (task.token) void request("cancel_transfer", { token: task.token }).catch(() => undefined);
   }
@@ -666,14 +694,16 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       </div>
       {queue}
     </>}
-    {conflict && <Modal title={conflict.folder ? "确认合并文件夹" : "确认替换"} dismiss={() => finishConflict(false)}>
+    {conflict && <Modal title={conflict.folder ? "文件夹冲突" : "文件冲突"} dismiss={() => finishConflict("skip")}>
       <div className="dialog-content file-conflict">
-        <p>{conflict.server} · {conflict.upload ? "远端" : "本地"}目录中已存在「{conflict.name}」。{conflict.folder ? "合并将覆盖目标中的同名文件，并保留其他文件。" : "要替换现有项目吗？"}</p>
+        <p>{conflict.server} · {conflict.upload ? "远端" : "本地"}目录中已存在「{conflict.name}」。{conflict.folder ? "合并将覆盖目标中的同名文件，并保留其他文件。" : "是否覆盖现有文件？"}</p>
         <code>{conflict.directory}</code>
       </div>
       <footer className="dialog-actions">
-        <button type="button" className="pill" onClick={() => finishConflict(false)}>跳过</button>
-        <button type="button" className="pill danger" onClick={() => finishConflict(true)}>{conflict.folder ? "合并并继续" : "替换"}</button>
+        {conflict.remaining > 1 && <button type="button" className="pill" onClick={() => finishConflict("skip_all")}>全部跳过</button>}
+        <button type="button" className="pill" onClick={() => finishConflict("skip")}>跳过</button>
+        <button type="button" className="pill primary" onClick={() => finishConflict("overwrite")}>{conflict.folder ? "合并此项" : "覆盖此项"}</button>
+        {conflict.remaining > 1 && <button type="button" className="pill danger" onClick={() => finishConflict("overwrite_all")}>{conflict.folder ? "全部合并" : "全部覆盖"}</button>}
       </footer>
     </Modal>}
     {permission && <FilePermissions target={permission} close={() => setPermission(undefined)} saved={() => {
