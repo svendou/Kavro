@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Copy, Download, Minus, Plus, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";

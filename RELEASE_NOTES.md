@@ -1,6 +1,5 @@
-# Kavro v0.7.38
+# Kavro v0.7.39
 
-- **增强数据库连接 URL 特殊字符容错**：`src/dbUrl.ts` 在解析前先安全规范化 userinfo 段落，支持直接粘贴含未转义 `#`、`?`、`@`、`%` 的密码（包括 IPv6 主机），并补充单元测试。
-- **全面加固 Rust 生产代码共享锁**：将 `credentials.rs`、`terminal.rs`、`settings.rs`、`github.rs`、`logs.rs`、`local_terminal.rs`、`main.rs`、`ssh.rs` 中的 `.lock().unwrap()` 统一替换为毒锁恢复，消除单次异常引发的连锁 panic 风险。
-- **规范 `remote_db::read` 作用域**：将仅供测试使用的 `read` 从 `#[allow(dead_code)]` 改为 `#[cfg(test)]`，不再编入生产产物。
-- **消除 `dbClient` 动静态混用导入**：清理 `DatabaseWorkspace.tsx` 与 `DbToolsModal.tsx` 中重复的动态 `import("./dbClient")`，统一复用顶部静态导入，消除 Vite chunk 告警。
+- **抽离行内 Markdown 解析模块并补充单测**：将 `Updates.tsx` 中的 `renderInlineMarkdown` 拆分为独立纯函数模块 `src/inlineMarkdown.ts`，补齐 `src/inlineMarkdown.test.mjs` 覆盖加粗、行内代码、未闭合与空分隔符边界。
+- **开始拆分 `DbGrid.tsx`**：将「列显示设置」弹窗独立为 `src/DbGridColsModal.tsx`，降低数据表主组件体积与后续改动耦合。
+- **统一源码编码与行尾规范**：将 `src/DbToolsModal.tsx` 由 UTF-8 BOM + CRLF 统一规范为 UTF-8 无 BOM + LF，与 `.gitattributes` 保持一致。

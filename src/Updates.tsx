@@ -7,6 +7,7 @@ import type { Update } from "@tauri-apps/plugin-updater";
 import { bytes, hasDesktop, message, request } from "./data";
 import { finishConfigWrites } from "./settings";
 import { Modal } from "./ui";
+import { tokenizeInlineMarkdown } from "./inlineMarkdown";
 import notes from "../RELEASE_NOTES.md?raw";
 
 const releases = "https://github.com/svendou/Kavro/releases/latest";
@@ -174,15 +175,10 @@ function UpdateStatus({ updates, connected }: { updates: UpdateState; connected:
 }
 
 function renderInlineMarkdown(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-  return parts.map((part, i) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <strong key={i}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return <code key={i}>{part.slice(1, -1)}</code>;
-    }
-    return part;
+  return tokenizeInlineMarkdown(text).map((tok, i) => {
+    if (tok.kind === "bold") return <strong key={i}>{tok.value}</strong>;
+    if (tok.kind === "code") return <code key={i}>{tok.value}</code>;
+    return tok.value;
   });
 }
 
