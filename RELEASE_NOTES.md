@@ -1,6 +1,6 @@
-# Kavro v0.7.42
+# Kavro v0.7.43
 
-- **全局元数据缓存注册表与自动失效**：`useDbMetadataCache.ts` 新增 `invalidatePrefix`、`clearProfileCaches` 与 `clearAllMetadataCaches`，5 大元数据弹窗缓存自动注册，在断开连接、新建表及工具弹窗执行变更后自动清除对应连接缓存。
-- **数据表行窗口虚拟渲染**：新增 `src/dbVirtualWindow.ts`（含单测，总计 53 项），`DbGrid.tsx` 在超过 200 行时自动启用虚拟窗口渲染，并在切换表/分页/结果集时自动复位滚动条至顶部。
-- **抽离工作区弹窗联合类型**：将 24 种 `toolModal` 类型提取至 `src/dbWorkspaceTypes.ts`。
-- **新增发布前自检脚本**：提供 `scripts/pre-release-check.sh`（自动 `rebase origin/main`、`npm test`、`tsc --noEmit`），避免与 CI 自动提交分叉。
+- **核心数据库组件进一步模块化**：抽离 `DbWorkspaceModals.tsx`（21 个懒加载工具弹窗）、`DbGridDialogs.tsx`（单元格编辑/详情/预览弹窗）、`DbObjectInfoPane.tsx`（表对象信息与 DDL 侧栏，补齐 `onpointercancel` 清理）、`DbGridFindBar.tsx`（查找与批量替换栏）及 `dbWorkspaceCatalog.tsx`。
+- **抽离 `dbGridUtils.ts` 纯函数并补全单测**：统一迁移 `estimateColumnWidth`、`toHex`、`isImagePreviewable`、`parseEnumOptions`、`isDateTimeType`、`isBoolType`、`isJsonLike`，单元测试增至 57 项。
+- **虚拟滚动查找自动定位与超大 DDL 保护**：`DbGrid` 新增 `jumpToMatch` 在虚拟滚动下自动滚入匹配行；`ddlHighlight.ts` 增加 100 KB 高亮保护阈值避免主线程阻塞。
+- **补齐提示框无障碍语义**：`DbAnalysisModals.tsx` 与 `DbTransferModals.tsx` 中「请先连接至少两个数据库」提示框补齐 `role="status"`。

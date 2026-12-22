@@ -19,7 +19,12 @@ export const DDL_KEYWORDS = new Set([
 const DDL_TOKEN_RE =
   /(\/\*[\s\S]*?\*\/|--[^\n]*|`(?:``|[^`])*`|"(?:""|[^"])*"|'(?:''|\\.|[^'\\])*'|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
 
+export const MAX_DDL_HIGHLIGHT_LENGTH = 100_000;
+
 export function tokenizeDdl(ddl: string): DdlToken[] {
+  if (ddl.length > MAX_DDL_HIGHLIGHT_LENGTH) {
+    return [{ kind: "plain", value: ddl }];
+  }
   const parts = ddl.split(DDL_TOKEN_RE);
   const tokens: DdlToken[] = [];
   for (const tok of parts) {

@@ -377,7 +377,7 @@ export function DataDiffModal({
             </button>
           </div>
         ) : (
-          <div className="warning-box">请先连接至少两个数据库后再进行表数据对比</div>
+          <div className="warning-box" role="status">请先连接至少两个数据库后再进行表数据对比</div>
         )}
         <DbErrorBanner message={error} />
         {summary && <div className="db-ok-box">{summary}</div>}

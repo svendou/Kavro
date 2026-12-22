@@ -405,7 +405,7 @@ export function DataTransferModal({
             </label>
           </>
         ) : (
-          <div className="warning-box">请先连接至少两个数据库后再使用跨库数据传输</div>
+          <div className="warning-box" role="status">请先连接至少两个数据库后再使用跨库数据传输</div>
         )}
         {progress && <div className="db-ok-box">{progress}</div>}
         <DbErrorBanner message={error} />

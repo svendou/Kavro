@@ -40,6 +40,7 @@ import { loadSessionTabs, saveSessionTabs, type SessionTabSnapshot } from "./use
 import { DbErrorBanner } from "./DbModalFeedback";
 import { clearProfileCaches } from "./useDbMetadataCache";
 import type { DbToolModalState } from "./dbWorkspaceTypes";
+import { DbWorkspaceModals } from "./DbWorkspaceModals";
 import { updateConfig } from "./settings";
 import { dump, download } from "./dbDump";
 import { targetLabel } from "./dbClient";
@@ -52,120 +53,9 @@ import {
   saveQuery,
   type SavedQuery,
 } from "./savedQueries";
-const CreateTableModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.CreateTableModal })),
-);
-const RunSqlFileModal = lazy(() =>
-  import("./DbTransferModals").then((m) => ({ default: m.RunSqlFileModal })),
-);
-const ImportDataModal = lazy(() =>
-  import("./DbTransferModals").then((m) => ({ default: m.ImportDataModal })),
-);
-const FindInDbModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.FindInDbModal })),
-);
-const ProcesslistModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.ProcesslistModal })),
-);
-const SchemaDiffModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.SchemaDiffModal })),
-);
-const ObjectInfoModal = lazy(() =>
-  import("./DbMetaModals").then((m) => ({ default: m.ObjectInfoModal })),
-);
-const CopyTableModal = lazy(() =>
-  import("./DbTransferModals").then((m) => ({ default: m.CopyTableModal })),
-);
-const DataTransferModal = lazy(() =>
-  import("./DbTransferModals").then((m) => ({ default: m.DataTransferModal })),
-);
-const CreateDatabaseModal = lazy(() =>
-  import("./DbToolsModal").then((m) => ({ default: m.CreateDatabaseModal })),
-);
-const DataDictionaryModal = lazy(() =>
-  import("./DbMetaModals").then((m) => ({ default: m.DataDictionaryModal })),
-);
-const TableSpaceModal = lazy(() =>
-  import("./DbMetaModals").then((m) => ({ default: m.TableSpaceModal })),
-);
-const ShortcutsModal = lazy(() =>
-  import("./DbMetaModals").then((m) => ({ default: m.ShortcutsModal })),
-);
-const ErDiagramModal = lazy(() =>
-  import("./DbAnalysisModals").then((m) => ({ default: m.ErDiagramModal })),
-);
-const DataDiffModal = lazy(() =>
-  import("./DbAnalysisModals").then((m) => ({ default: m.DataDiffModal })),
-);
-const RedisNewKeyModal = lazy(() =>
-  import("./DbRedisModals").then((m) => ({ default: m.RedisNewKeyModal })),
-);
-const RedisInfoModal = lazy(() =>
-  import("./DbRedisModals").then((m) => ({ default: m.RedisInfoModal })),
-);
-const RedisBigKeysModal = lazy(() =>
-  import("./DbRedisModals").then((m) => ({ default: m.RedisBigKeysModal })),
-);
-const MockDataModal = lazy(() =>
-  import("./DbAnalysisModals").then((m) => ({ default: m.MockDataModal })),
-);
-const UserGrantsModal = lazy(() =>
-  import("./DbAnalysisModals").then((m) => ({ default: m.UserGrantsModal })),
-);
-const RedisPubSubModal = lazy(() =>
-  import("./DbRedisModals").then((m) => ({ default: m.RedisPubSubModal })),
-);
-const BackupPresetsModal = lazy(() =>
-  import("./DbAnalysisModals").then((m) => ({ default: m.BackupPresetsModal })),
-);
-const databaseCategories: Record<string, string[]> = {
-  常用: ["MySQL", "PostgreSQL", "SQL Server", "Oracle", "MariaDB"],
-  兼容数据库: [
-    "TiDB",
-    "OceanBase (MySQL)",
-    "Aurora MySQL",
-    "Aurora PostgreSQL",
-    "CockroachDB",
-    "YugabyteDB YSQL",
-    "PolarDB MySQL",
-  ],
-  轻量数据库: ["SQLite", "Redis", "Valkey", "KeyDB", "MongoDB"],
-  分析与搜索: ["ClickHouse", "Elasticsearch", "OpenSearch"],
-};
 import { DbIcon } from "./DbIcons";
 import { Grid2x2, List, RefreshCw, Pencil, Unplug, Plug, Download, SquareX } from "lucide-react";
-function menuIcon(label: string) {
-  const Icon =
-    (
-      {
-        新建查询: FileCode2,
-        新建数据库: Database,
-        新建表: Table2,
-        "ER 关系图": Layers3,
-        "表数据对比 (Data Diff)": TableProperties,
-        "结构对比 (Schema Diff)": Layers3,
-        "数据传输 (跨库)": Database,
-        "对象信息": Eye,
-        "会话监控": Server,
-        "Redis 命令": FileCode2,
-        "新增 Redis 键": Plus,
-        "删除此目录下所有键": Trash2,
-        "删除数据库": Trash2,
-        打开连接: Plug,
-        断开连接: Unplug,
-        取消连接: SquareX,
-        刷新: RefreshCw,
-        编辑连接: Pencil,
-        删除连接: Trash2,
-        复制名称: Copy,
-        删除表: Trash2,
-        清空表: Trash2,
-        设计表: TableProperties,
-        打开数据: Table2,
-      } as Record<string, typeof FileCode2>
-    )[label] ?? (label.startsWith("清空表") || label.startsWith("删除表") ? Trash2 : label === "复制 DDL" ? FileCode2 : Download);
-  return <Icon size={14} />;
-}
+import { databaseCategories, menuIcon } from "./dbWorkspaceCatalog";
 type Tab = {
   id: string;
   p: Target;
@@ -1824,179 +1714,16 @@ export function DatabaseWorkspace({
             </form>
           </Modal>
         )}
-        <Suspense>
-          {toolModal?.kind === "createTable" && (
-            <CreateTableModal
-              p={toolModal.p}
-              dismiss={() => setToolModal(undefined)}
-              created={async (tableName) => {
-                clearProfileCaches(toolModal.p.id);
-                await fetchCatalog(toolModal.p);
-                open(toolModal.p, "table", tableName);
-              }}
-            />
-          )}
-          {toolModal?.kind === "runSqlFile" && (
-            <RunSqlFileModal
-              p={toolModal.p}
-              dismiss={() => setToolModal(undefined)}
-              done={async () => {
-                clearProfileCaches(toolModal.p.id);
-                await fetchCatalog(toolModal.p);
-              }}
-            />
-          )}
-          {toolModal?.kind === "importData" && (
-            <ImportDataModal
-              p={toolModal.p}
-              table={toolModal.table}
-              dismiss={() => setToolModal(undefined)}
-              done={async () => {
-                clearProfileCaches(toolModal.p.id);
-                await fetchCatalog(toolModal.p);
-              }}
-            />
-          )}
-          {toolModal?.kind === "findInDb" && (
-            <FindInDbModal
-              p={toolModal.p}
-              tables={toolModal.tables}
-              dismiss={() => setToolModal(undefined)}
-              openTable={(tbl, sql) => open(toolModal.p, "query", "查找 · " + tbl, sql)}
-            />
-          )}
-          {toolModal?.kind === "processlist" && (
-            <ProcesslistModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
-          )}
-          {toolModal?.kind === "schemaDiff" && (
-            <SchemaDiffModal
-              source={toolModal.p}
-              targets={targets.filter((t) => !previewOnly(t.engine) && (t.database || t.schema || t.engine === "SQLite"))}
-              dismiss={() => setToolModal(undefined)}
-              openSql={(dst, sql) => open(dst, "query", "结构同步 SQL", sql)}
-            />
-          )}
-          {toolModal?.kind === "objectInfo" && (
-            <ObjectInfoModal
-              p={toolModal.p}
-              table={toolModal.table}
-              dismiss={() => setToolModal(undefined)}
-            />
-          )}
-          {toolModal?.kind === "copyTable" && (
-            <CopyTableModal
-              p={toolModal.p}
-              table={toolModal.table}
-              dismiss={() => setToolModal(undefined)}
-              done={async (newTable) => {
-                await fetchCatalog(toolModal.p);
-                open(toolModal.p, "table", newTable);
-              }}
-            />
-          )}
-          {toolModal?.kind === "dataTransfer" && (
-            <DataTransferModal
-              source={toolModal.p}
-              table={toolModal.table}
-              targets={targets.filter((t) => !previewOnly(t.engine) && (t.database || t.schema || t.engine === "SQLite"))}
-              dismiss={() => setToolModal(undefined)}
-              done={async (dst) => {
-                await fetchCatalog(dst);
-              }}
-            />
-          )}
-          {toolModal?.kind === "createDatabase" && (
-            <CreateDatabaseModal
-              p={toolModal.p}
-              dismiss={() => setToolModal(undefined)}
-              created={async () => {
-                await fetchCatalog(toolModal.p);
-              }}
-            />
-          )}
-          {toolModal?.kind === "dataDictionary" && (
-            <DataDictionaryModal
-              p={toolModal.p}
-              tables={toolModal.tables}
-              dismiss={() => setToolModal(undefined)}
-            />
-          )}
-          {toolModal?.kind === "tableSpace" && (
-            <TableSpaceModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
-          )}
-          {toolModal?.kind === "erDiagram" && (
-            <ErDiagramModal
-              p={toolModal.p}
-              tables={toolModal.tables}
-              dismiss={() => setToolModal(undefined)}
-            />
-          )}
-          {toolModal?.kind === "dataDiff" && (
-            <DataDiffModal
-              source={toolModal.p}
-              table={toolModal.table}
-              targets={targets.filter((t) => !previewOnly(t.engine) && (t.database || t.schema || t.engine === "SQLite"))}
-              dismiss={() => setToolModal(undefined)}
-              openSql={(dst, sql) => open(dst, "query", "数据同步 SQL", sql)}
-            />
-          )}
-          {toolModal?.kind === "redisNewKey" && (
-            <RedisNewKeyModal
-              p={toolModal.p}
-              dismiss={() => setToolModal(undefined)}
-              created={async (keyName) => {
-                await fetchCatalog(toolModal.p);
-                open(toolModal.p, "table", keyName);
-              }}
-            />
-          )}
-          {toolModal?.kind === "redisInfo" && (
-            <RedisInfoModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
-          )}
-          {toolModal?.kind === "redisBigKeys" && (
-            <RedisBigKeysModal
-              p={toolModal.p}
-              keys={toolModal.keys}
-              dismiss={() => setToolModal(undefined)}
-              openKey={(k) => open(toolModal.p, "table", k)}
-            />
-          )}
-          {toolModal?.kind === "mockData" && (
-            <MockDataModal
-              p={toolModal.p}
-              table={toolModal.table}
-              dismiss={() => setToolModal(undefined)}
-              done={async () => {
-                clearProfileCaches(toolModal.p.id);
-                await fetchCatalog(toolModal.p);
-              }}
-            />
-          )}
-          {toolModal?.kind === "userGrants" && (
-            <UserGrantsModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
-          )}
-          {toolModal?.kind === "redisPubSub" && (
-            <RedisPubSubModal p={toolModal.p} dismiss={() => setToolModal(undefined)} />
-          )}
-          {toolModal?.kind === "backupPresets" && (
-            <BackupPresetsModal
-              p={toolModal.p}
-              runDump={(target, withData) =>
-                void task(async () => {
-                  try {
-                    await dump(target, withData, report);
-                  } finally {
-                    report("");
-                  }
-                })
-              }
-              dismiss={() => setToolModal(undefined)}
-            />
-          )}
-          {toolModal?.kind === "shortcuts" && (
-            <ShortcutsModal dismiss={() => setToolModal(undefined)} />
-          )}
-        </Suspense>
+        <DbWorkspaceModals
+          toolModal={toolModal}
+          setToolModal={setToolModal}
+          targets={targets}
+          fetchCatalog={fetchCatalog}
+          open={open}
+          task={task}
+          dump={dump}
+          report={report}
+        />
         {toolModal?.kind === "redisScan" && (
           <Modal title="按通配符 SCAN 扫描 Redis 键" dismiss={() => setToolModal(undefined)}>
             <form

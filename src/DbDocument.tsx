@@ -29,7 +29,7 @@ import { DbGrid } from "./DbGrid";
 import { DbDesign } from "./DbDesign";
 import { DbObjects } from "./DbObjects";
 import { driver } from "./dbProfiles";
-import { tokenizeDdl } from "./ddlHighlight";
+import { DbObjectInfoPane } from "./DbObjectInfoPane";
 import { atomic, statements, sqlAction } from "./sqlBatch";
 import { resultCsv } from "./resultCsv";
 import { resultMarkdown, resultTsv, singleTableFromSelect } from "./dbExtraUtils";
@@ -112,18 +112,6 @@ type Props = {
   retarget: (p: Target) => void;
   onQuerySaved?: (saved: SavedQuery) => void;
 };
-function renderDdlHighlighted(ddl: string) {
-  return tokenizeDdl(ddl).map((tok, i) =>
-    tok.kind === "plain" ? (
-      tok.value
-    ) : (
-      <span key={i} className={`db-ddl-${tok.kind}`}>
-        {tok.value}
-      </span>
-    ),
-  );
-}
-
 export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarget, onQuerySaved }: Props) {
   const { p, kind, name } = tab;
   const preview = previewOnly(p.engine),
@@ -1448,94 +1436,21 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           />
           </div>
           {infoOpen && !editor && !preview && kind === "table" && (
-            <aside
-              className="db-obj-info-pane"
-              style={{ width: infoWidth }}
-              aria-label="表对象信息"
-            >
-              <div
-                className="db-obj-info-resize"
-                title="拖动调整侧栏宽度"
-                onPointerDown={(e) => {
-                  const grip = e.currentTarget;
-                  const startX = e.clientX;
-                  const startW = infoWidth;
-                  grip.setPointerCapture(e.pointerId);
-                  grip.onpointermove = (ev) => {
-                    const next = Math.max(200, Math.min(640, startW + (startX - ev.clientX)));
-                    setInfoWidth(next);
-                  };
-                  grip.onpointerup = (ev) => {
-                    grip.onpointermove = null;
-                    grip.onpointerup = null;
-                    if (grip.hasPointerCapture(ev.pointerId)) grip.releasePointerCapture(ev.pointerId);
-                  };
-                }}
-              />
-              <div className="db-obj-info-head">
-                <strong title={name}>{name}</strong>
-                <IconButton label="关闭对象信息" onClick={() => setInfoOpen(false)}>
-                  <X size={13} />
-                </IconButton>
-              </div>
-              <div className="db-obj-info-tabs" role="tablist" aria-label="对象详情视图">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={infoTab === "info"}
-                  className={"db-obj-info-tab" + (infoTab === "info" ? " active" : "")}
-                  onClick={() => setInfoTab("info")}
-                >
-                  信息
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={infoTab === "ddl"}
-                  className={"db-obj-info-tab" + (infoTab === "ddl" ? " active" : "")}
-                  onClick={() => setInfoTab("ddl")}
-                >
-                  DDL
-                </button>
-              </div>
-              <div className="db-obj-info-body">
-                {infoTab === "info" ? (
-                  infoLoading ? (
-                    <p className="db-inspector-empty">正在读取表信息…</p>
-                  ) : (
-                    tableInfo.map(([k, v]) => (
-                      <div key={k} className="db-obj-info-row">
-                        <span>{k}</span>
-                        <strong title={v}>{v}</strong>
-                      </div>
-                    ))
-                  )
-                ) : infoDdlLoading ? (
-                  <p className="db-inspector-empty">正在读取建表语句…</p>
-                ) : (
-                  <div className="db-obj-info-ddl-wrap">
-                    <div className="db-obj-info-ddl-actions">
-                      <button
-                        type="button"
-                        className="pill"
-                        disabled={!infoDdl}
-                        onClick={() => {
-                          void writeText(infoDdl)
-                            .then(() => {
-                              setDdlCopied(true);
-                              setTimeout(() => setDdlCopied(false), 1200);
-                            })
-                            .catch((e) => fail(String(e)));
-                        }}
-                      >
-                        {ddlCopied ? "已复制 DDL" : "复制 DDL"}
-                      </button>
-                    </div>
-                    <pre className="db-obj-info-ddl">{renderDdlHighlighted(infoDdl || "-- 暂无建表语句")}</pre>
-                  </div>
-                )}
-              </div>
-            </aside>
+            <DbObjectInfoPane
+              name={name}
+              width={infoWidth}
+              setWidth={setInfoWidth}
+              tab={infoTab}
+              setTab={setInfoTab}
+              infoLoading={infoLoading}
+              tableInfo={tableInfo}
+              ddlLoading={infoDdlLoading}
+              ddl={infoDdl}
+              ddlCopied={ddlCopied}
+              setDdlCopied={setDdlCopied}
+              onClose={() => setInfoOpen(false)}
+              onError={fail}
+            />
           )}
         </div>
         );

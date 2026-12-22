@@ -29,8 +29,19 @@ import {
 } from "./dbExtraUtils";
 import { ActionMenu, type MenuItem, IconButton, Modal, SelectField } from "./ui";
 import { DbGridColsModal } from "./DbGridColsModal";
+import { DbGridFindBar } from "./DbGridFindBar";
+import { DbGridDialogs } from "./DbGridDialogs";
 import { DbErrorBanner } from "./DbModalFeedback";
 import { computeVirtualWindow } from "./dbVirtualWindow";
+import {
+  estimateColumnWidth,
+  isBoolType,
+  isDateTimeType,
+  isImagePreviewable,
+  isJsonLike,
+  parseEnumOptions,
+  toHex,
+} from "./dbGridUtils";
 import { request } from "./data";
 import { ident, quoteIdent, targetLabel, wire, type Page, type Target } from "./dbClient";
 
@@ -50,57 +61,6 @@ function nowTimestamp() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-function toHex(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  const lines: string[] = [];
-  for (let i = 0; i < Math.min(bytes.length, 2048); i += 16) {
-    const slice = bytes.slice(i, i + 16);
-    const hex = Array.from(slice, (b) => b.toString(16).padStart(2, "0")).join(" ");
-    const ascii = Array.from(slice, (b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : ".")).join("");
-    lines.push(`${i.toString(16).padStart(6, "0")}  ${hex.padEnd(47, " ")}  ${ascii}`);
-  }
-  return lines.join("\n");
-}
-
-function isImagePreviewable(text: string): boolean {
-  const s = text.trim();
-  return /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,/i.test(s) || /^https?:\/\/\S+\.(png|jpe?g|gif|webp|svg)(\?\S*)?$/i.test(s);
-}
-
-function parseEnumOptions(colType?: string): string[] {
-  if (!colType) return [];
-  const m = colType.trim().match(/^enum\s*\((.+)\)$/i);
-  if (!m) return [];
-  const opts: string[] = [];
-  const re = /'((?:[^'\\]|''|\\.)*)'/g;
-  let hit: RegExpExecArray | null;
-  while ((hit = re.exec(m[1])) !== null) {
-    opts.push(hit[1].replace(/''/g, "'").replace(/\\(['\\])/g, "$1"));
-  }
-  return opts;
-}
-
-function isDateTimeType(colType?: string): boolean {
-  return Boolean(colType && /^(date|datetime|timestamp|time)/i.test(colType.trim()));
-}
-
-function isBoolType(colType?: string): boolean {
-  return Boolean(colType && /^(tinyint\(1\)|bool|boolean|bit\(1\))(\s+unsigned)?$/i.test(colType.trim()));
-}
-
-function isJsonLike(colType?: string, text?: string): boolean {
-  if (colType && /json/i.test(colType)) return true;
-  const s = (text ?? "").trim();
-  if ((s.startsWith("{") && s.endsWith("}")) || (s.startsWith("[") && s.endsWith("]"))) {
-    try {
-      JSON.parse(s);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 function sortBadge(rank: number): string {
   const circled = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨"];
@@ -206,15 +166,8 @@ export function DbGrid({
     setFrozenCount((n) => Math.min(n, visibleIndices.length));
   }, [visibleIndices.length]);
 
-  const estimate = (name: string, sample: (string | null)[]) => {
-    const values = [name, ...sample.filter((v): v is string => typeof v === "string")];
-    const longest = Math.max(...values.map((value) => value.split(/[\r\n]/)[0].length), 0);
-    if (/^(id|count|enabled|active|status|flag|sort|order|priority)$/i.test(name)) return 88;
-    if (/(date|time|created|updated|at)$/i.test(name)) return Math.min(160, Math.max(120, longest * 8 + 30));
-    return Math.max(72, Math.min(320, longest * 8 + 32));
-  };
   useEffect(() => {
-    setWidths(columns.map((name, j) => estimate(name, rows.slice(0, 30).map((row) => row[j]))));
+    setWidths(columns.map((name, j) => estimateColumnWidth(name, rows.slice(0, 30).map((row) => row[j]))));
     setHiddenCols(new Set());
   }, [columnSignature]);
 
@@ -351,6 +304,22 @@ export function DbGrid({
   useEffect(() => {
     if (findIdx >= matches.length) setFindIdx(0);
   }, [matches.length]);
+
+  function jumpToMatch(nextIdx: number) {
+    const target = matches[nextIdx];
+    if (!target) return;
+    setFindIdx(nextIdx);
+    select(target[0]);
+    setFocusedCell(target);
+    if (virtualEnabled && gridScrollRef.current) {
+      const pos = ids.indexOf(target[0]);
+      if (pos >= 0) {
+        const nextTop = Math.max(0, pos * 28 - Math.floor(viewportHeight / 2));
+        gridScrollRef.current.scrollTop = nextTop;
+        setScrollTop(nextTop);
+      }
+    }
+  }
 
   function update(next: Record<number, Edit>, recordHistory = true) {
     if (recordHistory) {
@@ -703,81 +672,20 @@ export function DbGrid({
         </div>
       )}
       {findOpen && (
-        <div className="db-find-bar" role="search" aria-label="表内查找">
-          <Search size={14} />
-          <input
-            autoFocus
-            type="search"
-            aria-label="查找当前页单元格"
-            placeholder="在当前页查找内容，回车跳转下一个…"
-            value={findText}
-            onChange={(e) => {
-              setFindText(e.target.value);
-              setFindIdx(0);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setFindOpen(false);
-              if (e.key === "Enter" && matches.length) {
-                e.preventDefault();
-                const next = e.shiftKey
-                  ? (findIdx - 1 + matches.length) % matches.length
-                  : (findIdx + 1) % matches.length;
-                setFindIdx(next);
-                select(matches[next][0]);
-                setFocusedCell(matches[next]);
-              }
-            }}
-          />
-          <span className="db-find-count">
-            {matches.length ? `${findIdx + 1} / ${matches.length}` : findText.trim() ? "0 匹配" : ""}
-          </span>
-          <IconButton
-            label="上一个匹配"
-            disabled={!matches.length}
-            onClick={() => {
-              const next = (findIdx - 1 + matches.length) % matches.length;
-              setFindIdx(next);
-              select(matches[next][0]);
-              setFocusedCell(matches[next]);
-            }}
-          >
-            <ChevronUp size={14} />
-          </IconButton>
-          <IconButton
-            label="下一个匹配"
-            disabled={!matches.length}
-            onClick={() => {
-              const next = (findIdx + 1) % matches.length;
-              setFindIdx(next);
-              select(matches[next][0]);
-              setFocusedCell(matches[next]);
-            }}
-          >
-            <ChevronDown size={14} />
-          </IconButton>
-          {table && (
-            <>
-              <input
-                type="text"
-                aria-label="替换为"
-                placeholder="替换为…"
-                value={replaceText}
-                onChange={(e) => setReplaceText(e.target.value)}
-              />
-              <button
-                type="button"
-                className="pill"
-                disabled={!matches.length || saving}
-                onClick={replaceAllInPage}
-              >
-                全部替换
-              </button>
-            </>
-          )}
-          <IconButton label="关闭查找" onClick={() => setFindOpen(false)}>
-            <X size={14} />
-          </IconButton>
-        </div>
+        <DbGridFindBar
+          findText={findText}
+          setFindText={setFindText}
+          findIdx={findIdx}
+          setFindIdx={setFindIdx}
+          matchCount={matches.length}
+          onJump={jumpToMatch}
+          onClose={() => setFindOpen(false)}
+          showReplace={Boolean(table)}
+          replaceText={replaceText}
+          setReplaceText={setReplaceText}
+          saving={saving}
+          onReplaceAll={replaceAllInPage}
+        />
       )}
       <div className="db-grid-body">
         {chartView ? (
@@ -1630,165 +1538,23 @@ export function DbGrid({
           onClose={() => setColsModal(false)}
         />
       )}
-      {dialog && (() => {
-        const colType = columnTypes?.[dialog.name];
-        const enumOpts = parseEnumOptions(colType);
-        const isDt = isDateTimeType(colType);
-        const isBool = isBoolType(colType);
-        return (
-          <Modal title={"编辑单元格 · " + dialog.name + (colType ? ` (${colType})` : "")} dismiss={() => setDialog(undefined)}>
-            <div className="dialog-content db-cell-dialog-body">
-              {(enumOpts.length > 0 || isDt || isBool) && (
-                <div className="db-smart-cell-bar">
-                  {enumOpts.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      className={"pill" + (dialog.text === opt ? " primary" : "")}
-                      onClick={() => setDialog({ ...dialog, text: opt })}
-                    >
-                      {opt}
-                    </button>
-                  ))}
-                  {isBool && (
-                    <>
-                      <button
-                        type="button"
-                        className={"pill" + (dialog.text === "1" ? " primary" : "")}
-                        onClick={() => setDialog({ ...dialog, text: "1" })}
-                      >
-                        1 (True)
-                      </button>
-                      <button
-                        type="button"
-                        className={"pill" + (dialog.text === "0" ? " primary" : "")}
-                        onClick={() => setDialog({ ...dialog, text: "0" })}
-                      >
-                        0 (False)
-                      </button>
-                    </>
-                  )}
-                  {isDt && (
-                    <>
-                      <button
-                        type="button"
-                        className="pill"
-                        onClick={() => setDialog({ ...dialog, text: nowTimestamp() })}
-                      >
-                        <Clock size={12} /> 此刻
-                      </button>
-                      <button
-                        type="button"
-                        className="pill"
-                        onClick={() => setDialog({ ...dialog, text: nowTimestamp().slice(0, 10) })}
-                      >
-                        今天
-                      </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    className="pill"
-                    onClick={() => {
-                      dialog.apply(null);
-                      setDialog(undefined);
-                    }}
-                  >
-                    置为 NULL
-                  </button>
-                </div>
-              )}
-              {dialogJsonMode ? (
-                <div className="db-cell-json-editor">
-                  <Suspense fallback={<textarea className="db-value" aria-label="单元格值" value={dialog.text} onChange={(e) => setDialog({ ...dialog, text: e.target.value })} />}>
-                    <JsonEditor
-                      value={dialog.text}
-                      onChange={(next) => {
-                        showError("");
-                        setDialog({ ...dialog, text: next });
-                      }}
-                    />
-                  </Suspense>
-                </div>
-              ) : (
-                <textarea
-                  className="db-value"
-                  aria-label="单元格值"
-                  autoFocus
-                  spellCheck={false}
-                  value={dialog.text}
-                  onChange={(e) => {
-                    showError("");
-                    setDialog({ ...dialog, text: e.target.value });
-                  }}
-                />
-              )}
-              {formatError && <div role="alert">{formatError}</div>}
-            </div>
-            <footer className="dialog-actions">
-              <button
-                type="button"
-                className="pill"
-                onClick={() => setDialogJsonMode((v) => !v)}
-              >
-                {dialogJsonMode ? "纯文本模式" : "JSON 高亮"}
-              </button>
-              <button
-                className="pill"
-                onClick={() => {
-                  try {
-                    const parsed = JSON.parse(dialog.text, (_, v) => {
-                      if (typeof v === "number" && !Number.isSafeInteger(v)) throw Error();
-                      return v;
-                    });
-                    setDialog({ ...dialog, text: JSON.stringify(parsed, null, 2) });
-                    setDialogJsonMode(true);
-                  } catch {
-                    showError("无法无损格式化此 JSON");
-                  }
-                }}
-              >
-                格式化 JSON
-              </button>
-              <button className="pill" onClick={() => setDialog(undefined)}>
-                取消
-              </button>
-              <button
-                className="pill primary"
-                onClick={() => {
-                  dialog.apply(dialog.text);
-                  setDialog(undefined);
-                }}
-              >
-                应用
-              </button>
-            </footer>
-          </Modal>
-        );
-      })()}
-      {detail !== undefined && (
-        <Modal title="单元格内容" dismiss={() => inspect(undefined)}>
-          <pre className="command-output">{detail}</pre>
-        </Modal>
-      )}
-      {preview && (
-        <Modal
-          title={"提交到 " + targetLabel(p) + " / " + table}
-          dismiss={() => {
-            if (!saving) setPreview(undefined);
-          }}
-        >
-          <pre className="command-output">{preview}</pre>
-          <footer className="dialog-actions">
-            <button className="pill" disabled={saving} onClick={() => setPreview(undefined)}>
-              取消
-            </button>
-            <button className="pill primary" disabled={saving} onClick={() => void submit(false)}>
-              提交
-            </button>
-          </footer>
-        </Modal>
-      )}
+      <DbGridDialogs
+        dialog={dialog}
+        setDialog={setDialog}
+        columnTypes={columnTypes}
+        nowTimestamp={nowTimestamp}
+        dialogJsonMode={dialogJsonMode}
+        setDialogJsonMode={setDialogJsonMode}
+        formatError={formatError}
+        showError={showError}
+        detail={detail}
+        inspect={inspect}
+        preview={preview}
+        previewTitle={"提交到 " + targetLabel(p) + " / " + table}
+        saving={saving}
+        setPreview={setPreview}
+        onSubmitPreview={() => void submit(false)}
+      />
     </section>
   );
 }
