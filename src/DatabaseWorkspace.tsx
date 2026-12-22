@@ -40,8 +40,17 @@ import { loadSessionTabs, saveSessionTabs, type SessionTabSnapshot } from "./use
 import { DbErrorBanner } from "./DbModalFeedback";
 import { buildMetaCacheKey, clearProfileCaches, createMetadataCache } from "./useDbMetadataCache";
 
-const tableMetaCache = createMetadataCache<Record<string, { rows?: string; comment?: string }>>(120_000);
-const routinesCache = createMetadataCache<{ name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[]>(120_000);
+import {
+  buildRoutinesSql,
+  buildTableMetaSql,
+  parseRoutineRows,
+  parseTableMetaRows,
+  type RoutineMetaItem,
+  type TableMetaInfo,
+} from "./dbWorkspaceMeta";
+
+const tableMetaCache = createMetadataCache<Record<string, TableMetaInfo>>(120_000);
+const routinesCache = createMetadataCache<RoutineMetaItem[]>(120_000);
 import type { DbToolModalState } from "./dbWorkspaceTypes";
 import { DbWorkspaceModals } from "./DbWorkspaceModals";
 import { DbWorkspaceInlineModals } from "./DbWorkspaceInlineModals";
@@ -143,20 +152,10 @@ export function DatabaseWorkspace({
     }
     if (tableMetaLoadedRef.current.has(key)) return;
     tableMetaLoadedRef.current.add(key);
-    const dbEsc = (target.database ?? "").replaceAll("'", "''");
-    const schemaEsc = (target.schema || "public").replaceAll("'", "''");
-    const metaSql =
-      eng === "PostgreSQL"
-        ? `SELECT c.relname, c.reltuples::bigint, obj_description(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '${schemaEsc}' AND c.relkind IN ('r','p','v')`
-        : `SELECT TABLE_NAME, TABLE_ROWS, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${dbEsc}'`;
+    const metaSql = buildTableMetaSql(eng, target.database, target.schema);
     void query(target, metaSql, 0, 2000, false)
       .then((res) => {
-        const map: Record<string, { rows?: string; comment?: string }> = {};
-        for (const r of res.rows) {
-          if (!r[0]) continue;
-          const rowCount = r[1] != null && Number(r[1]) >= 0 ? r[1] : undefined;
-          map[r[0]] = { rows: rowCount, comment: r[2] || undefined };
-        }
+        const map = parseTableMetaRows(res.rows);
         tableMetaCache.set(cacheKey, map);
         if (Object.keys(map).length) {
           setTableMetaMap((old) => ({ ...old, [key]: map }));
@@ -1107,53 +1106,15 @@ export function DatabaseWorkspace({
               }
               if (list) return;
               const eng = driver(p.engine);
-              const collected: { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[] = [];
+              const collected: RoutineMetaItem[] = [];
               let failed = false;
               try {
-                if (eng === "PostgreSQL") {
-                  const sc = (p.schema || "public").replaceAll("'", "''");
-                  const rRes = await query(
-                    p,
-                    `SELECT routine_name, routine_definition FROM information_schema.routines WHERE specific_schema = '${sc}' ORDER BY routine_name`,
-                    0,
-                    200,
-                    false,
-                  );
-                  rRes.rows.forEach((r) => {
-                    if (r[0]) collected.push({ name: r[0], kind: "ROUTINE", body: r[1] || `-- ${r[0]}` });
-                  });
-                  const tRes = await query(
-                    p,
-                    `SELECT trigger_name, action_statement FROM information_schema.triggers WHERE trigger_schema = '${sc}' ORDER BY trigger_name`,
-                    0,
-                    200,
-                    false,
-                  );
-                  tRes.rows.forEach((r) => {
-                    if (r[0]) collected.push({ name: r[0], kind: "TRIGGER", body: r[1] || `-- ${r[0]}` });
-                  });
-                } else if (p.database) {
-                  const dbEsc = p.database.replaceAll("'", "''");
-                  const rRes = await query(
-                    p,
-                    `SELECT ROUTINE_NAME, ROUTINE_DEFINITION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '${dbEsc}' ORDER BY ROUTINE_NAME`,
-                    0,
-                    200,
-                    false,
-                  );
-                  rRes.rows.forEach((r) => {
-                    if (r[0]) collected.push({ name: r[0], kind: "ROUTINE", body: r[1] || `-- ${r[0]}` });
-                  });
-                  const tRes = await query(
-                    p,
-                    `SELECT TRIGGER_NAME, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '${dbEsc}' ORDER BY TRIGGER_NAME`,
-                    0,
-                    200,
-                    false,
-                  );
-                  tRes.rows.forEach((r) => {
-                    if (r[0]) collected.push({ name: r[0], kind: "TRIGGER", body: r[1] || `-- ${r[0]}` });
-                  });
+                const sqls = buildRoutinesSql(eng, p.database, p.schema);
+                if (sqls) {
+                  const rRes = await query(p, sqls.routinesSql, 0, 200, false);
+                  collected.push(...parseRoutineRows(rRes.rows, "ROUTINE"));
+                  const tRes = await query(p, sqls.triggersSql, 0, 200, false);
+                  collected.push(...parseRoutineRows(tRes.rows, "TRIGGER"));
                 }
               } catch (err) {
                 failed = true;

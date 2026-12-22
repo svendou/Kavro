@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildGridPrefKey, loadGridViewPref, saveGridViewPref } from "./dbGridPrefs.ts";
+import { buildGridPrefKey, loadGridViewPref, removeGridViewPref, saveGridViewPref } from "./dbGridPrefs.ts";
 
 function makeStorage() {
   const map = new Map();
@@ -37,4 +37,13 @@ test("evicts least recently updated entries when exceeding maxEntries", () => {
   assert.equal(loadGridViewPref(storage, "a"), undefined);
   assert.equal(loadGridViewPref(storage, "b")?.frozenCount, 2);
   assert.equal(loadGridViewPref(storage, "c")?.frozenCount, 3);
+});
+
+test("removeGridViewPref deletes only the specified table key", () => {
+  const storage = makeStorage();
+  saveGridViewPref(storage, "k1", { frozenCount: 1 }, 80, 100);
+  saveGridViewPref(storage, "k2", { frozenCount: 2 }, 80, 200);
+  removeGridViewPref(storage, "k1");
+  assert.equal(loadGridViewPref(storage, "k1"), undefined);
+  assert.equal(loadGridViewPref(storage, "k2")?.frozenCount, 2);
 });

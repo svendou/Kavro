@@ -1,5 +1,6 @@
-import { loadQuickJumpHistory, recordQuickJumpHit, sortQuickJumpItems } from "./dbQuickJumpHistory";
-import type { Dispatch, SetStateAction } from "react";
+import { clearQuickJumpHistory, loadQuickJumpHistory, recordQuickJumpHit, sortQuickJumpItems } from "./dbQuickJumpHistory";
+import { createQuickJumpItem, filterQuickJumpIndex } from "./dbQuickJumpIndex";
+import { useMemo, type Dispatch, type SetStateAction } from "react";
 import { request } from "./data";
 import { Modal } from "./ui";
 import { DbErrorBanner } from "./DbModalFeedback";
@@ -55,6 +56,41 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
   task: (fn: () => Promise<void>) => Promise<void>;
   fetchCatalog: (p: Target) => Promise<unknown>;
 }) {
+  const quickJumpIndex = useMemo(() => {
+    if (!quickJumpOpen) return [];
+    const items = [];
+    for (const node of Object.values(nodes)) {
+      const nodeSub = [caption(node.p), node.p.database, node.p.schema].filter(Boolean).join(" / ");
+      const nodeScope = scope(node.p);
+      for (const o of node.catalog.objects) {
+        items.push(
+          createQuickJumpItem(
+            nodeScope + ":" + o.kind + ":" + o.name,
+            o.name,
+            nodeSub,
+            o.kind,
+            () => open(node.p, o.kind === "view" ? "view" : "table", o.name),
+          ),
+        );
+      }
+      if (!previewOnly(node.p.engine)) {
+        const querySub = [caption(node.p), node.p.database].filter(Boolean).join(" / ");
+        for (const sq of listSavedQueries(nodeScope)) {
+          items.push(
+            createQuickJumpItem(
+              "q:" + sq.id,
+              sq.name,
+              querySub,
+              "query",
+              () => open(node.p, "query", sq.name, sq.sql, sq.id),
+            ),
+          );
+        }
+      }
+    }
+    return items;
+  }, [quickJumpOpen, nodes]);
+
   return (
     <>
         {toolModal?.kind === "redisScan" && (
@@ -114,34 +150,9 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
           </Modal>
         )}
         {quickJumpOpen && (() => {
-          const q = quickJumpQuery.trim().toLowerCase();
-          const allItems: { key: string; label: string; sub: string; run: () => void }[] = [];
-          for (const node of Object.values(nodes)) {
-            for (const o of node.catalog.objects) {
-              if (!q || o.name.toLowerCase().includes(q)) {
-                allItems.push({
-                  key: scope(node.p) + ":" + o.kind + ":" + o.name,
-                  label: o.name,
-                  sub: [caption(node.p), node.p.database, node.p.schema].filter(Boolean).join(" / "),
-                  run: () => open(node.p, o.kind === "view" ? "view" : "table", o.name),
-                });
-              }
-            }
-            if (!previewOnly(node.p.engine)) {
-              for (const sq of listSavedQueries(scope(node.p))) {
-                if (!q || sq.name.toLowerCase().includes(q)) {
-                  allItems.push({
-                    key: "q:" + sq.id,
-                    label: "查询 · " + sq.name,
-                    sub: [caption(node.p), node.p.database].filter(Boolean).join(" / "),
-                    run: () => open(node.p, "query", sq.name, sq.sql, sq.id),
-                  });
-                }
-              }
-            }
-          }
+          const filtered = filterQuickJumpIndex(quickJumpIndex, quickJumpQuery);
           const jumpHistory = loadQuickJumpHistory(localStorage);
-          const visible = sortQuickJumpItems(allItems, jumpHistory).slice(0, 40);
+          const visible = sortQuickJumpItems(filtered, jumpHistory).slice(0, 40);
           return (
             <Modal title="快速跳转到对象 (Ctrl+P)" dismiss={() => setQuickJumpOpen(false)}>
               <div className="dialog-content">
@@ -149,7 +160,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
                   autoFocus
                   type="search"
                   className="db-history-search"
-                  placeholder="输入已加载的表名、视图名或已保存查询名…"
+                  placeholder="输入表名、视图名、库名/表名或已保存查询名…"
                   value={quickJumpQuery}
                   onChange={(e) => {
                     setQuickJumpQuery(e.target.value);
@@ -165,7 +176,7 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
                     } else if (e.key === "Enter" && visible[quickJumpIdx]) {
                       e.preventDefault();
                       recordQuickJumpHit(localStorage, visible[quickJumpIdx].key);
-                      visible[quickJumpIdx].run();
+                      visible[quickJumpIdx].payload();
                       setQuickJumpOpen(false);
                     }
                   }}
@@ -181,17 +192,32 @@ export function DbWorkspaceInlineModals<N extends NodeMap>({
                         className="db-saved-item"
                         onClick={() => {
                           recordQuickJumpHit(localStorage, item.key);
-                          item.run();
+                          item.payload();
                           setQuickJumpOpen(false);
                         }}
                       >
-                        <strong>{item.label}</strong>
+                        <strong>{item.kindLabel} · {item.label}</strong>
                         <code>{item.sub}</code>
                       </button>
                     </div>
                   ))}
                   {!visible.length && <p className="muted">没有匹配的已加载对象</p>}
                 </div>
+                {Object.keys(jumpHistory).length > 0 && (
+                  <div className="dialog-actions" style={{ paddingTop: 8 }}>
+                    <button
+                      type="button"
+                      className="pill"
+                      onClick={() => {
+                        clearQuickJumpHistory(localStorage);
+                        setQuickJumpIdx(0);
+                        setQuickJumpOpen(false);
+                      }}
+                    >
+                      清空最近记录
+                    </button>
+                  </div>
+                )}
               </div>
             </Modal>
           );

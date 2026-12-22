@@ -21,6 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: node scripts/lint-check.mjs
       - run: node --experimental-strip-types --test src/*.test.mjs
       - run: npm ci
       - run: npm run build

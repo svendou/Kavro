@@ -47,7 +47,7 @@ import {
 } from "./dbGridUtils";
 import { request } from "./data";
 import { ident, quoteIdent, targetLabel, wire, type Page, type Target } from "./dbClient";
-import { buildGridPrefKey, loadGridViewPref, saveGridViewPref } from "./dbGridPrefs";
+import { buildGridPrefKey, loadGridViewPref, removeGridViewPref, saveGridViewPref } from "./dbGridPrefs";
 
 const ChartView = lazy(() => import("./DbChart").then((m) => ({ default: m.DbChart })));
 const JsonEditor = lazy(() => import("./JsonEditor").then((m) => ({ default: m.JsonEditor })));
@@ -640,6 +640,23 @@ export function DbGrid({
                     label: frozenCount > 0 ? "取消冻结首列" : "冻结首列",
                     action: () => setFrozenCount((n) => (n > 0 ? 0 : 1)),
                   },
+                  ...(prefKey
+                    ? [
+                        {
+                          label: "重置当前表视图布局",
+                          action: () => {
+                            removeGridViewPref(localStorage, prefKey);
+                            setHiddenCols(new Set());
+                            setFrozenCount(0);
+                            setWidths(
+                              columns.map((name, j) =>
+                                estimateColumnWidth(name, rows.slice(0, 30).map((row) => row[j])),
+                              ),
+                            );
+                          },
+                        },
+                      ]
+                    : []),
                   {
                     label: formView ? "切换为网格视图" : "切换为单条 JSON 视图",
                     separated: true,

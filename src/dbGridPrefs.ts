@@ -64,3 +64,15 @@ export function saveGridViewPref(
     // ignore quota errors
   }
 }
+
+export function removeGridViewPref(storage: StorageLike, key: string): void {
+  if (!key) return;
+  const store = readStore(storage);
+  if (!(key in store)) return;
+  delete store[key];
+  try {
+    storage.setItem(STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // ignore quota errors
+  }
+}

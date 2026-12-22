@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadQuickJumpHistory, recordQuickJumpHit, sortQuickJumpItems } from "./dbQuickJumpHistory.ts";
+import { clearQuickJumpHistory, loadQuickJumpHistory, recordQuickJumpHit, sortQuickJumpItems } from "./dbQuickJumpHistory.ts";
 
 function makeStorage() {
   const map = new Map();
@@ -25,4 +25,11 @@ test("records hits and pins most recent items first", () => {
     sorted.map((x) => x.key),
     ["users", "orders", "alpha", "zeta"],
   );
+});
+
+test("clearQuickJumpHistory empties stored entries", () => {
+  const storage = makeStorage();
+  recordQuickJumpHit(storage, "users", 1000);
+  clearQuickJumpHistory(storage);
+  assert.deepEqual(loadQuickJumpHistory(storage), {});
 });

@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DbErrorBanner } from "./DbModalFeedback";
 import { Copy, Minus, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
 import { discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, type Target, wire } from "./dbClient";
 import { driver } from "./dbProfiles";
+import { download } from "./dbDump";
 import { sqlLit } from "./dbSqlHelpers";
 import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
 import { mapWithConcurrency } from "./asyncPool";
@@ -481,6 +482,7 @@ export function SchemaDiffModal({
   const [summary, setSummary] = useState<string[]>([]);
   const [diffSql, setDiffSql] = useState("");
   const [error, setError] = useState("");
+  const cancelRef = useRef(false);
 
   async function loadCols(
     t: Target,
@@ -517,8 +519,8 @@ export function SchemaDiffModal({
         done += 1;
         onProgress?.(done, tables.length);
       }
-    });
-    if (!failed.length) {
+    }, () => cancelRef.current);
+    if (!failed.length && !cancelRef.current) {
       schemaColsCache.set(key, map);
     }
     return { map, failed };
@@ -532,6 +534,7 @@ export function SchemaDiffModal({
     if (!sameSchemaEngine(src.engine, dst.engine)) {
       return setError(`暂不支持跨数据库引擎直接对比（${src.engine} ↔ ${dst.engine}），请选择相同引擎类型。`);
     }
+    cancelRef.current = false;
     setBusy(true);
     setError("");
     setSummary([]);
@@ -553,6 +556,10 @@ export function SchemaDiffModal({
         loadCols(dst, forceRefresh, (d, total) => { dstDone = d; dstTotal = total; updateStatus(); }),
       ]);
       setScanStatus("");
+      if (cancelRef.current) {
+        setError("已取消对比扫描。");
+        return;
+      }
       const partialFailures = [
         ...srcRes.failed.map((t) => `源库:${t}`),
         ...dstRes.failed.map((t) => `目标库:${t}`),
@@ -643,9 +650,15 @@ export function SchemaDiffModal({
           <button type="button" className="pill primary" disabled={busy} onClick={() => void runCompare(false)}>
             {busy ? "对比中…" : "开始对比"}
           </button>
-          <button type="button" className="pill" disabled={busy} onClick={() => void runCompare(true)}>
-            <RefreshCw size={13} /> 强制重算
-          </button>
+          {busy ? (
+            <button type="button" className="pill" onClick={() => { cancelRef.current = true; }}>
+              取消扫描
+            </button>
+          ) : (
+            <button type="button" className="pill" disabled={busy} onClick={() => void runCompare(true)}>
+              <RefreshCw size={13} /> 强制重算
+            </button>
+          )}
         </div>
         {busy && scanStatus && <p className="muted" role="status">{scanStatus}</p>}
         <DbErrorBanner message={error} />
@@ -664,9 +677,16 @@ export function SchemaDiffModal({
             <button
               type="button"
               className="pill"
-              onClick={() => void writeText(diffSql).catch(() => {})}
+              onClick={() => void writeText(diffSql).catch((err) => console.warn("复制差异 SQL 失败:", err))}
             >
               <Copy size={13} /> 复制差异 SQL
+            </button>
+            <button
+              type="button"
+              className="pill"
+              onClick={() => download(diffSql, `schema_diff_${Date.now()}.sql`)}
+            >
+              导出 .sql
             </button>
             <button
               type="button"

@@ -23,3 +23,11 @@ test("computeVirtualWindow clamps start/end near top and bottom", () => {
   const bottom = computeVirtualWindow(20, 1000, 280, 28, 5);
   assert.equal(bottom.end, 20);
 });
+
+test("computeVirtualWindow tracks 1200 rows at comfortable 35px density accurately", () => {
+  const win = computeVirtualWindow(1200, 17500, 700, 35, 12);
+  assert.equal(win.totalHeight, 1200 * 35);
+  assert.equal(win.start, 488);
+  assert.equal(win.end, 532);
+  assert.equal(win.offsetTop, 488 * 35);
+});

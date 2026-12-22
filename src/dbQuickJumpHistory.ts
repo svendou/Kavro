@@ -44,6 +44,14 @@ export function recordQuickJumpHit(
   return history;
 }
 
+export function clearQuickJumpHistory(storage: StorageLike): void {
+  try {
+    storage.setItem(STORAGE_KEY, "{}");
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export function sortQuickJumpItems<T extends { key: string }>(
   items: T[],
   history: Record<string, QuickJumpEntry>,
