@@ -50,7 +50,9 @@
 .modal :is(.select-trigger, .pill:not(.primary)):hover:enabled { background: var(--recess-hover); }
 :is(.asset-filter, .docker-search, .file-path > input, .file-path-display):hover { background: var(--recess-hover); }
 .select-options [aria-selected="true"] { color: var(--accent); background: var(--surface-selected); }
-.toast { bottom: 16px; }
+.toast { bottom: 52px; }
+.toast.toast-success { border-color: color-mix(in srgb, var(--good) 48%, transparent); background: color-mix(in srgb, var(--good) 15%, var(--surface-glass)); }
+.toast.toast-error { border-color: color-mix(in srgb, var(--danger) 48%, transparent); background: color-mix(in srgb, var(--danger) 15%, var(--surface-glass)); }
 .sync-method .pill { white-space: normal; }
 .file-columns, .file-row { font-variant-numeric: tabular-nums; }
 @supports (corner-shape: squircle) {

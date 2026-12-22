@@ -234,8 +234,8 @@ function App() {
     void request("config_editing", { editing: editingConfig }).catch(() => undefined);
   }, [editingConfig]);
   const automaticSync = useAutomaticSync(desktopWindow?.label === "main", preferences.networkProxy, editingConfig);
-  const [notice, setNotice] = useState("");
-  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [notice, setNotice] = useState<{ id: number; text: string; tone: "success" | "error" | "info"; leaving: boolean } | null>(null);
+  const noticeTimers = useRef<{ fade?: ReturnType<typeof setTimeout>; clear?: ReturnType<typeof setTimeout>; seq: number }>({ seq: 0 });
   const broadcastPanes = (broadcastOpen || broadcastIds.length > 0) ? tabs.flatMap((entry, tabIndex) => !entry.host || entry.container ? [] :
     orderedPanes(entry).map((pane, index): BroadcastTarget => ({
       id: pane.id,
@@ -372,16 +372,35 @@ function App() {
     setTabs((current) => current.map((entry) => entry.focusedPaneId !== paneId && entry.panes.some((pane) => pane.id === paneId)
       ? { ...entry, focusedPaneId: paneId } : entry));
   }, []);
-  const notify = useCallback((text: string) => {
-    clearTimeout(noticeTimer.current);
-    setNotice(text);
-    noticeTimer.current = setTimeout(() => setNotice(""), 6500);
+  const clearNoticeTimers = useCallback(() => {
+    clearTimeout(noticeTimers.current.fade);
+    clearTimeout(noticeTimers.current.clear);
   }, []);
+  const dismissNotice = useCallback(() => {
+    clearNoticeTimers();
+    setNotice((current) => (current ? { ...current, leaving: true } : null));
+    noticeTimers.current.clear = setTimeout(() => setNotice(null), 260);
+  }, [clearNoticeTimers]);
+  const notify = useCallback((text: string) => {
+    clearNoticeTimers();
+    const isError = /(失败|错误|无法|超时|不可达|不支持|异常|未找到|无效|拒绝)/.test(text);
+    const isSuccess = !isError && /(完成|成功|已复制|已启动|已拉取|已保存|已清除|已移除|已导入|已同步|已更新|已删除|已重置|已创建|已连接|已导出|已添加)/.test(text);
+    const tone: "success" | "error" | "info" = isError ? "error" : isSuccess ? "success" : "info";
+    const seq = ++noticeTimers.current.seq;
+    setNotice({ id: seq, text, tone, leaving: false });
+    const holdMs = tone === "error" ? 5000 : 2800;
+    noticeTimers.current.fade = setTimeout(() => {
+      setNotice((current) => (current && current.id === seq ? { ...current, leaving: true } : current));
+      noticeTimers.current.clear = setTimeout(() => {
+        setNotice((current) => (current && current.id === seq ? null : current));
+      }, 650);
+    }, holdMs);
+  }, [clearNoticeTimers]);
   useEffect(() => {
     function configError(event: Event) { notify(message((event as CustomEvent).detail)); }
     window.addEventListener("kavro-config-error", configError);
-    return () => { clearTimeout(noticeTimer.current); window.removeEventListener("kavro-config-error", configError); };
-  }, [notify]);
+    return () => { clearNoticeTimers(); window.removeEventListener("kavro-config-error", configError); };
+  }, [notify, clearNoticeTimers]);
   const windowSizing = useWindowSizing(desktopWindow, preferences, () => {
     updatePreferences({ ...readPreferences(), windowMode: "remember" });
   }, notify);
@@ -1505,7 +1524,11 @@ function App() {
       <footer className="dialog-actions"><button className="pill" data-modal-focus onClick={() => finishPrompt(false)}>取消</button><button className="pill primary" onClick={() => finishPrompt(true)}>{prompt.changed ? "更新信任并连接" : "信任并连接"}</button></footer>
     </Modal>}
     {prompt?.kind === "credential" && <CredentialPrompt key={prompt.paneId} prompt={prompt} done={finishPrompt} />}
-    {notice && <div className="toast" role="status">{notice}<IconButton label="关闭提示" onClick={() => setNotice("")}><X size={15} /></IconButton></div>}
+    {notice && <div key={notice.id} className={"toast toast-" + notice.tone + (notice.leaving ? " leaving" : "")} role="status">
+      {notice.tone === "success" && <CheckCircle2 size={15} className="toast-icon" aria-hidden="true" />}
+      <span>{notice.text}</span>
+      <IconButton label="关闭提示" onClick={dismissNotice}><X size={15} /></IconButton>
+    </div>}
     {output && <Modal dismissOnBackdrop title={output.title} dismiss={() => setOutput(undefined)}><pre className="command-output">{output.content}</pre></Modal>}
   </div>;
 }

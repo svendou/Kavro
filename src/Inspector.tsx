@@ -221,7 +221,20 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
     updateConfig({ "kavro-docker-launch": next });
     setTemplates(next);
   }
-  const [acting, setActing] = useState(false);
+  const [busyItems, setBusyItems] = useState<Record<string, string>>({});
+  const [pulling, setPulling] = useState(false);
+  const [pruning, setPruning] = useState(false);
+  const busyKey = (target: string, object: string) => target + ":" + object;
+  const markBusy = (target: string, object: string, label?: string) => {
+    const k = busyKey(target, object);
+    setBusyItems((current) => {
+      if (label) return { ...current, [k]: label };
+      if (!(k in current)) return current;
+      const next = { ...current };
+      delete next[k];
+      return next;
+    });
+  };
   const [confirmation, setConfirmation] = useState<{ session: string; key: string; label: string; name: string; id: string; running: boolean; refs?: string[] }>();
   const [force, setForce] = useState(false);
   const [volumes, setVolumes] = useState(false);
@@ -257,7 +270,12 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
   }
 
   async function execute(target: string, key: string, label: string, name: string, object: string, force = false, volumes = false) {
-    setActing(true);
+    const isPrune = key === "prune";
+    if (isPrune) setPruning(true);
+    else if (object) markBusy(target, object, label);
+    if (["start", "stop", "restart", "remove", "image-remove"].includes(key)) {
+      notify("正在" + label + "「" + name + "」…");
+    }
     try {
       const output = await request<string>("docker_action", { id: target, action: key, object, force, volumes });
       if (["inspect", "image-inspect", "image-history"].includes(key) && output.trim()) {
@@ -267,11 +285,16 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
     } catch (error) {
       showOutput(label + "失败", message(error));
     } finally {
-      setActing(false);
+      if (isPrune) setPruning(false);
+      else if (object) markBusy(target, object);
     }
   }
   async function action(key: string, label: string, item?: DockerItem) {
-    if (!session || acting) return;
+    if (!session) return;
+    const object = item?.ID ?? "";
+    const itemBusy = Boolean(object && busyItems[busyKey(session, object)]);
+    if (key === "prune" && pruning) return;
+    if (itemBusy && !["logs", "inspect", "image-inspect", "image-history"].includes(key)) return;
     const name = item?.Names || (item?.Repository ? item.Repository + ":" + (item.Tag ?? "<none>") : item?.ID) || "悬空镜像";
     if (key === "run" && item) {
       setLaunch({ session, id: item.ID, label: item.Repository && item.Repository !== "<none>" ? name : item.ID, templateKey: item.Repository && item.Repository !== "<none>" ? name : item.ID });
@@ -279,7 +302,6 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
     }
     if (key === "shell" && item) { openContainer(item.ID, name); return; }
     if (key === "logs" && item) { showLogs(session, item.ID, name); return; }
-    const object = item?.ID ?? "";
     if (!["remove", "image-remove", "prune", "stop", "restart"].includes(key)) {
       await execute(session, key, label, name, object);
       return;
@@ -291,19 +313,19 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
       setConfirmation(pending);
       return;
     }
-    setActing(true);
+    markBusy(session, object, "检查引用");
     try {
       const refs = await request<string[]>("docker_image_users", { id: session, object });
       setConfirmation({ ...pending, refs });
     } catch (error) {
       showOutput("无法检查镜像引用", message(error));
     } finally {
-      setActing(false);
+      markBusy(session, object);
     }
   }
   async function pull(reference: string, target: string) {
-    if (acting || !reference.trim()) return;
-    setActing(true);
+    if (pulling || !reference.trim()) return;
+    setPulling(true);
     setPullError("");
     try {
       await request("docker_pull", { id: target, reference });
@@ -313,11 +335,11 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
     } catch (error) {
       setPullError(message(error));
     } finally {
-      setActing(false);
+      setPulling(false);
     }
   }
   function openPull() {
-    if (!session || acting) return;
+    if (!session || pulling) return;
     setPullError("");
     setPullSession(session);
   }
@@ -340,8 +362,8 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
           <input aria-label="搜索镜像" placeholder="搜索镜像" value={query} onChange={(event) => setQuery(event.target.value)} />
         </label>}
         {images && session && <>
-          <button type="button" className="pill primary" disabled={acting || dockerMissing} onClick={openPull}>拉取镜像</button>
-          <button type="button" className="pill docker-glass-action" disabled={acting || dockerMissing} onClick={() => void action("prune", "清理悬空镜像")}>清理悬空镜像</button>
+          <button type="button" className="pill primary" disabled={pulling || dockerMissing} onClick={openPull}>拉取镜像</button>
+          <button type="button" className="pill docker-glass-action" disabled={pruning || dockerMissing} onClick={() => void action("prune", "清理悬空镜像")}>{pruning ? "清理中…" : "清理悬空镜像"}</button>
         </>}
         <button type="button" className="icon docker-refresh docker-glass-action" aria-label="刷新 Docker 列表" title="刷新 Docker 列表"
           aria-busy={pending} disabled={!session} onClick={refresh}>
@@ -359,7 +381,7 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
         {data?.error && session && !dockerMissing && <span className="docker-error">{data.error}</span>}
         {session && !dockerMissing && !data?.error && (search && images
           ? <button type="button" className="pill" onClick={() => setQuery("")}>清空搜索</button>
-          : <button type="button" className="pill primary" disabled={acting} onClick={images ? openPull : () => {
+          : <button type="button" className="pill primary" disabled={images && pulling} onClick={images ? openPull : () => {
             if (compact && cacheKey) refreshDockerList(cacheKey, session, listKey, true);
             else setImages(true);
           }}>{images ? "拉取镜像" : compact ? "刷新容器" : "查看镜像"}</button>)}
@@ -370,6 +392,8 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
       {items.map((item) => {
         const name = item.Names ?? `${item.Repository ?? "<none>"}:${item.Tag ?? "<none>"}`;
         const rowKey = item.ID + name;
+        const itemBusyLabel = session ? busyItems[busyKey(session, item.ID)] : undefined;
+        const itemBusy = Boolean(itemBusyLabel);
         return <div className={"docker-row" + (images ? " docker-image-row" : !compact ? " container-details-row" : "")}
           key={rowKey} onContextMenu={(event) => {
             event.preventDefault();
@@ -391,7 +415,7 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
             <time className="mono" title={item.CreatedAt}>{item.CreatedAt?.slice(0, 16) ?? "—"}</time>
           </> : <>
             <span className={item.State === "running" ? "docker-symbol running" : "docker-symbol"}><DockerIcon /></span>
-            <div className="docker-name"><strong title={name}>{name}</strong><span className="muted mono">{item.Status || item.ID.slice(0, 12)}</span></div>
+            <div className="docker-name"><strong title={name}>{name}</strong><span className="muted mono">{itemBusyLabel ? `正在${itemBusyLabel}…` : (item.Status || item.ID.slice(0, 12))}</span></div>
           </>}
           {!compact && !images && <div className="container-details">
             {item.Image && <span className="mono" title={item.Image}>{item.Image}</span>}
@@ -401,15 +425,16 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
           </div>}
           <div className="docker-row-actions">
           {images && <>
-            <IconButton label={"运行容器 · " + name} disabled={acting} onClick={() => void action("run", "运行容器", item)}><Play size={14} /></IconButton>
-            <IconButton label={"删除镜像 · " + name} disabled={acting} onClick={() => void action("image-remove", "删除镜像", item)}><Trash2 size={14} /></IconButton>
+            <IconButton label={"运行容器 · " + name} disabled={itemBusy} onClick={() => void action("run", "运行容器", item)}><Play size={14} /></IconButton>
+            <IconButton label={"删除镜像 · " + name} disabled={itemBusy} onClick={() => void action("image-remove", "删除镜像", item)}><Trash2 size={14} /></IconButton>
           </>}
-          <ActionMenu label={name + " 操作"} disabled={acting}
+          <ActionMenu label={name + " 操作"}
             context={rowMenu?.key === rowKey ? rowMenu : undefined} onDismiss={() => setRowMenu(undefined)}
             items={(images ? imageActions : containerActions).map(([key, label]) => ({
               label, separated: ["inspect", "image-inspect", "start", "image-remove", "remove"].includes(key), danger: key.endsWith("remove"),
-              disabled: (key === "shell" || key === "stop" || key === "restart") && item.State !== "running"
-                || key === "start" && item.State === "running",
+              disabled: (itemBusy && !["logs", "inspect", "image-inspect", "image-history"].includes(key))
+                || ((key === "shell" || key === "stop" || key === "restart") && item.State !== "running")
+                || (key === "start" && item.State === "running"),
               action: () => void action(key, label, item),
             }))} />
           </div>
@@ -417,19 +442,19 @@ export function Docker({ session, host, compact, compactHeader, tools, openConta
       })}
       </div>}
     </div>
-    {pullSession && pullSession === session && <Modal title="拉取镜像" dismiss={() => { if (!acting) setPullSession(undefined); }}>
+    {pullSession && pullSession === session && <Modal title="拉取镜像" dismiss={() => { if (!pulling) setPullSession(undefined); }}>
       <form onSubmit={(event) => {
         event.preventDefault();
         void pull(String(new FormData(event.currentTarget).get("reference") ?? ""), pullSession);
       }}>
         <div className="dialog-content">
           <label className="file-name-input">镜像引用<input name="reference" className="mono" required maxLength={512} autoComplete="off"
-            placeholder="mysql:8.4" disabled={acting} data-modal-focus /></label>
+            placeholder="mysql:8.4" disabled={pulling} data-modal-focus /></label>
           {pullError && <p className="inline-error" role="alert">{pullError}</p>}
         </div>
         <footer className="dialog-actions">
-          <button type="button" className="pill" disabled={acting} onClick={() => setPullSession(undefined)}>取消</button>
-          <button type="submit" className="pill primary" disabled={acting}>{acting ? "正在拉取…" : "拉取镜像"}</button>
+          <button type="button" className="pill" disabled={pulling} onClick={() => setPullSession(undefined)}>取消</button>
+          <button type="submit" className="pill primary" disabled={pulling}>{pulling ? "正在拉取…" : "拉取镜像"}</button>
         </footer>
       </form>
     </Modal>}
