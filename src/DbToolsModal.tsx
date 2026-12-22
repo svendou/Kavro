@@ -6,6 +6,10 @@ import { IconButton, Modal, SelectField } from "./ui";
 import { discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, type Target, wire } from "./dbClient";
 import { driver } from "./dbProfiles";
 import { sqlLit } from "./dbSqlHelpers";
+import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
+
+type SchemaColsMap = Record<string, Record<string, { type: string; nullable: boolean }>>;
+const schemaColsCache = createMetadataCache<SchemaColsMap>(60_000);
 
 type ColDraft = {
   id: string;
@@ -475,10 +479,14 @@ export function SchemaDiffModal({
   const [diffSql, setDiffSql] = useState("");
   const [error, setError] = useState("");
 
-  async function loadCols(t: Target) {
+  async function loadCols(t: Target, forceRefresh = false) {
+    const key = buildMetaCacheKey(t.id, t.database, t.schema, "schema-cols");
+    if (forceRefresh) schemaColsCache.invalidate(key);
+    const cached = schemaColsCache.get(key);
+    if (cached) return cached;
     const cat = await discover(t);
     const tables = cat.objects.filter((o) => o.kind === "table").map((o) => o.name);
-    const map: Record<string, Record<string, { type: string; nullable: boolean }>> = {};
+    const map: SchemaColsMap = {};
     for (const tbl of tables) {
       try {
         const meta = await structure(t, tbl, false, false);
@@ -496,10 +504,11 @@ export function SchemaDiffModal({
         // skip
       }
     }
+    schemaColsCache.set(key, map);
     return map;
   }
 
-  async function runCompare() {
+  async function runCompare(forceRefresh = false) {
     const src = candidates.find((t) => scope(t) === srcKey);
     const dst = candidates.find((t) => scope(t) === dstKey);
     if (!src || !dst) return;
@@ -509,7 +518,7 @@ export function SchemaDiffModal({
     setSummary([]);
     setDiffSql("");
     try {
-      const [srcMap, dstMap] = await Promise.all([loadCols(src), loadCols(dst)]);
+      const [srcMap, dstMap] = await Promise.all([loadCols(src, forceRefresh), loadCols(dst, forceRefresh)]);
       const notes: string[] = [];
       const sqls: string[] = [];
       const dstPg = driver(dst.engine) === "PostgreSQL";
@@ -581,8 +590,11 @@ export function SchemaDiffModal({
             change={setDstKey}
             options={candidates.map((t) => ({ value: scope(t), label: shortTargetLabel(t) }))}
           />
-          <button type="button" className="pill primary" disabled={busy} onClick={() => void runCompare()}>
+          <button type="button" className="pill primary" disabled={busy} onClick={() => void runCompare(false)}>
             {busy ? "对比中…" : "开始对比"}
+          </button>
+          <button type="button" className="pill" disabled={busy} onClick={() => void runCompare(true)}>
+            <RefreshCw size={13} /> 强制重算
           </button>
         </div>
         <DbErrorBanner message={error} />

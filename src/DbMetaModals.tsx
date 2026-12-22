@@ -7,9 +7,12 @@ import { ident, query, structure, type Target } from "./dbClient";
 import { driver } from "./dbProfiles";
 import { download } from "./dbDump";
 import { generateDataDictionary, type DictTable } from "./dbExtraUtils";
-import { createMetadataCache } from "./useDbMetadataCache";
+import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
 
 const objectInfoCache = createMetadataCache<[string, string][]>(60_000);
+const dictTablesCache = createMetadataCache<{ tables: DictTable[]; skipped: number }>(120_000);
+type TableSpaceRow = { name: string; rows: number; dataKb: number; indexKb: number; totalKb: number };
+const tableSpaceCache = createMetadataCache<TableSpaceRow[]>(30_000);
 
 export function ObjectInfoModal({
   p,
@@ -23,13 +26,14 @@ export function ObjectInfoModal({
   const [info, setInfo] = useState<[string, string][]>([]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const [refreshTick, setRefreshTick] = useState(0);
   const eng = driver(p.engine);
 
-  const cacheKey = `${p.id}|${p.database ?? ""}|${p.schema ?? ""}|${table ?? ""}`;
+  const cacheKey = buildMetaCacheKey(p.id, p.database, p.schema, table);
 
   useEffect(() => {
     let alive = true;
-    const cached = objectInfoCache.get(cacheKey);
+    const cached = refreshTick === 0 ? objectInfoCache.get(cacheKey) : undefined;
     if (cached) {
       setInfo(cached);
       setBusy(false);
@@ -116,7 +120,7 @@ export function ObjectInfoModal({
     return () => {
       alive = false;
     };
-  }, [cacheKey]);
+  }, [cacheKey, refreshTick]);
 
   return (
     <Modal title={`对象信息 · ${table || p.database || p.name}`} dismiss={dismiss}>
@@ -135,6 +139,17 @@ export function ObjectInfoModal({
         )}
       </div>
       <footer className="dialog-actions">
+        <button
+          type="button"
+          className="pill"
+          disabled={busy}
+          onClick={() => {
+            objectInfoCache.invalidate(cacheKey);
+            setRefreshTick((n) => n + 1);
+          }}
+        >
+          <RefreshCw size={13} /> 刷新
+        </button>
         <button type="button" className="pill primary" onClick={dismiss}>
           关闭
         </button>
@@ -164,32 +179,46 @@ export function DataDictionaryModal({
     setProgress(0);
     const sqlite = p.engine === "SQLite";
     const pg = driver(p.engine) === "PostgreSQL";
-    const collected: DictTable[] = [];
+    const dictCacheKey = buildMetaCacheKey(p.id, p.database, p.schema, tables.join(","));
     try {
-      for (let i = 0; i < tables.length; i++) {
-        const tbl = tables[i];
-        setProgress(i + 1);
-        try {
-          const meta = await structure(p, tbl, false, false);
-          collected.push({
-            name: tbl,
-            columns: meta.fields.rows.map((r) => ({
-              name: String(r[sqlite ? 1 : 0] ?? ""),
-              type: String(r[sqlite ? 2 : 1] ?? ""),
-              nullable: sqlite ? r[3] !== "1" : pg ? r[2] !== "t" : r[3] === "YES",
-              pk: sqlite ? r[5] === "1" : pg ? meta.keys.includes(String(r[0] ?? "")) : r[4] === "PRI",
-              def: String(r[sqlite ? 4 : pg ? 3 : 5] ?? ""),
-              comment: sqlite ? "" : String(r[pg ? 4 : 8] ?? ""),
-            })),
-          });
-        } catch {
-          // skip
+      let entry = dictTablesCache.get(dictCacheKey);
+      if (!entry) {
+        const collected: DictTable[] = [];
+        let skipped = 0;
+        for (let i = 0; i < tables.length; i++) {
+          const tbl = tables[i];
+          setProgress(i + 1);
+          try {
+            const meta = await structure(p, tbl, false, false);
+            collected.push({
+              name: tbl,
+              columns: meta.fields.rows.map((r) => ({
+                name: String(r[sqlite ? 1 : 0] ?? ""),
+                type: String(r[sqlite ? 2 : 1] ?? ""),
+                nullable: sqlite ? r[3] !== "1" : pg ? r[2] !== "t" : r[3] === "YES",
+                pk: sqlite ? r[5] === "1" : pg ? meta.keys.includes(String(r[0] ?? "")) : r[4] === "PRI",
+                def: String(r[sqlite ? 4 : pg ? 3 : 5] ?? ""),
+                comment: sqlite ? "" : String(r[pg ? 4 : 8] ?? ""),
+              })),
+            });
+          } catch (err) {
+            skipped += 1;
+            console.warn("导出数据字典跳过无法读取的表:", tbl, err);
+          }
         }
+        entry = { tables: collected, skipped };
+        dictTablesCache.set(dictCacheKey, entry);
+      } else {
+        setProgress(tables.length);
       }
       const dbName = p.database || p.name || "database";
-      const content = generateDataDictionary(dbName, collected, format);
+      const content = generateDataDictionary(dbName, entry.tables, format);
       download(content, `${dbName}_dictionary.${format}`);
-      dismiss();
+      if (entry.skipped > 0) {
+        setError(`已导出 ${entry.tables.length} 张表，跳过 ${entry.skipped} 张无法读取结构的表（详情见控制台）。`);
+      } else {
+        dismiss();
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -226,13 +255,22 @@ export function DataDictionaryModal({
 }
 
 export function TableSpaceModal({ p, dismiss }: { p: Target; dismiss: () => void }) {
-  const [rows, setRows] = useState<{ name: string; rows: number; dataKb: number; indexKb: number; totalKb: number }[]>([]);
+  const [rows, setRows] = useState<TableSpaceRow[]>([]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const [refreshTick, setRefreshTick] = useState(0);
   const eng = driver(p.engine);
+  const cacheKey = buildMetaCacheKey(p.id, p.database, p.schema, "table-space");
 
   useEffect(() => {
     let alive = true;
+    const cached = refreshTick === 0 ? tableSpaceCache.get(cacheKey) : undefined;
+    if (cached) {
+      setRows(cached);
+      setBusy(false);
+      setError("");
+      return;
+    }
     async function load() {
       setBusy(true);
       setError("");
@@ -246,15 +284,13 @@ export function TableSpaceModal({ p, dismiss }: { p: Target; dismiss: () => void
             100,
             false,
           );
-          if (alive) {
-            setRows(
-              res.rows.map((r) => {
-                const d = Number(r[2] ?? 0);
-                const ix = Number(r[3] ?? 0);
-                return { name: r[0] ?? "", rows: Number(r[1] ?? 0), dataKb: d, indexKb: ix, totalKb: d + ix };
-              }),
-            );
-          }
+          const mapped: TableSpaceRow[] = res.rows.map((r) => {
+            const d = Number(r[2] ?? 0);
+            const ix = Number(r[3] ?? 0);
+            return { name: r[0] ?? "", rows: Number(r[1] ?? 0), dataKb: d, indexKb: ix, totalKb: d + ix };
+          });
+          tableSpaceCache.set(cacheKey, mapped);
+          if (alive) setRows(mapped);
         } else if (p.database) {
           const dbEsc = p.database.replaceAll("'", "''");
           const res = await query(
@@ -264,15 +300,13 @@ export function TableSpaceModal({ p, dismiss }: { p: Target; dismiss: () => void
             100,
             false,
           );
-          if (alive) {
-            setRows(
-              res.rows.map((r) => {
-                const d = Number(r[2] ?? 0);
-                const ix = Number(r[3] ?? 0);
-                return { name: r[0] ?? "", rows: Number(r[1] ?? 0), dataKb: d, indexKb: ix, totalKb: d + ix };
-              }),
-            );
-          }
+          const mapped: TableSpaceRow[] = res.rows.map((r) => {
+            const d = Number(r[2] ?? 0);
+            const ix = Number(r[3] ?? 0);
+            return { name: r[0] ?? "", rows: Number(r[1] ?? 0), dataKb: d, indexKb: ix, totalKb: d + ix };
+          });
+          tableSpaceCache.set(cacheKey, mapped);
+          if (alive) setRows(mapped);
         }
       } catch (e) {
         if (alive) setError(String(e));
@@ -284,7 +318,7 @@ export function TableSpaceModal({ p, dismiss }: { p: Target; dismiss: () => void
     return () => {
       alive = false;
     };
-  }, [p.id, p.database, p.schema]);
+  }, [cacheKey, refreshTick]);
 
   const maxKb = Math.max(...rows.map((r) => r.totalKb), 1);
 
@@ -325,6 +359,17 @@ export function TableSpaceModal({ p, dismiss }: { p: Target; dismiss: () => void
         )}
       </div>
       <footer className="dialog-actions">
+        <button
+          type="button"
+          className="pill"
+          disabled={busy}
+          onClick={() => {
+            tableSpaceCache.invalidate(cacheKey);
+            setRefreshTick((n) => n + 1);
+          }}
+        >
+          <RefreshCw size={13} /> 刷新
+        </button>
         <button type="button" className="pill primary" onClick={dismiss}>
           关闭
         </button>

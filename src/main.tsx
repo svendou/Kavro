@@ -1739,7 +1739,7 @@ function App() {
           <label><input type="radio" name="folder-removal" checked={folderRemoval.mode === "delete"}
             onChange={() => setFolderRemoval({ ...folderRemoval, mode: "delete" })} /><span>一并删除</span></label>
         </fieldset>}
-        {folderMemberCount > 0 && folderRemoval.mode === "delete" && <p className="warning-box">将删除这些服务器的连接配置和已保存凭据。</p>}
+        {folderMemberCount > 0 && folderRemoval.mode === "delete" && <p className="warning-box" role="alert">将删除这些服务器的连接配置和已保存凭据。</p>}
         {folderRemovalError && <p className="inline-error" role="alert">{folderRemovalError}</p>}
       </div>
       <footer className="dialog-actions">
