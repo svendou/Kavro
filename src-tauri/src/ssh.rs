@@ -427,7 +427,7 @@ impl Remote {
             )
             .await
             .map_err(|_| "SSH Agent 认证超时".to_owned())??;
-            return Ok(Ok((Self::authenticated(hostname, host_fingerprint, handle), None)));
+            return Ok(Ok((Self::authenticated(hostname, host_fingerprint, handle, jump_remote), None)));
         }
         let mut read_error = None;
         let mut migrate_credential = false;
