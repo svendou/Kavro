@@ -30,7 +30,7 @@ import { searchTerms, matchRank } from "./workspaceSearch";
 import { bytes, hasDesktop, nativeDropPoint, isWindows, id } from "./data";
 import type { Directory, Entry } from "./data";
 import { isMac } from "./preferences";
-import { ActionMenu, FolderIcon, Modal, RowSkeleton } from "./ui";
+import { ActionMenu, FolderIcon, Modal, RowSkeleton, SelectField } from "./ui";
 import {
   childPath,
   fileDateFormat as dateFormat,
@@ -488,31 +488,6 @@ export function FileBrowser({ peer, bookmarkHost, remote, serverName, session, e
         : <span className="file-server local" title="本地文件系统" aria-label="本地文件系统">
             <i className="status-dot" aria-hidden="true" />本地
           </span>}
-      {([-1, 1] as const).map(step => {
-        const index = trail.index + step;
-        const path = trail.key === historyKey ? trail.paths[index] : undefined;
-        const Icon = step < 0 ? BackDir : NextDir;
-        const label = step < 0 ? "后退" : "前进";
-        return <button key={step} type="button" className="icon" disabled={!enabled || !path || dir.pending}
-          title={path || label} aria-label={label} onClick={() => { if (path) { destinationIndex.current = index; go(path); } }}>
-          <Icon size={14} /></button>;
-      })}
-      <ActionMenu label="目录收藏" triggerIcon={<Bookmark size={14} />} disabled={!enabled || !currentPath || dir.pending}
-        items={[
-          { label: "在新标签打开当前目录", action: () => {
-            if (!currentPath) return;
-            setTabs([...tabs,trail]);
-            setTrail({key:historyKey, paths:[currentPath], index:0});
-            manual?.();
-          } },
-          ...tabs.map((item,i) => ({ label: "标签 " + (i+1) + " · " + item.paths[item.index], action: () => switchDirectoryTab(i) })),
-          ...(tabs.length ? [{ label: "关闭当前目录标签", action: () => switchDirectoryTab(tabs.length-1,true) }] : []),
-          { label: pinned.includes(currentPath ?? "") ? "取消收藏当前目录" : "收藏当前目录", action: () => {
-          if (!currentPath) return;
-          const paths = pinned.includes(currentPath) ? pinned.filter(p => p !== currentPath) : [currentPath, ...pinned];
-          setPinned(paths);
-          try { localStorage.setItem(bookmarkKey, JSON.stringify(paths)); } catch { /* Session only. */ }
-        } }, ...pinned.map(path => ({ label: path, action: () => go(path) }))]} />
       <div className="file-path">
         {input !== undefined ? <input autoFocus className="mono" aria-label={remote ? "远端路径" : "本地路径"}
           spellCheck={false} value={input} onChange={(event) => setInput(event.target.value)} onBlur={() => setInput(undefined)}
@@ -560,14 +535,25 @@ export function FileBrowser({ peer, bookmarkHost, remote, serverName, session, e
         dropList.current?.focus();
       }
     }}>
-      <input type="search" autoFocus placeholder="筛选文件名" aria-label="筛选文件名" value={filter}
-        onChange={event => { setFilter(event.target.value); setSelection(undefined); setContext(undefined); }} />
-      <select aria-label="文件类型" value={kind} onChange={event => {
-        setKind(event.target.value); setSelection(undefined); setContext(undefined);
-      }}>
-        <option value="all">全部类型</option><option value="folders">文件夹</option><option value="files">文件</option>
-      </select>
-      <span role="status">{entries.length} / {sortedEntries.length}</span>
+      <label className="file-filter-input">
+        <FileSearch size={13} aria-hidden="true" />
+        <input type="search" autoFocus placeholder="筛选文件名" aria-label="筛选文件名" value={filter}
+          onChange={event => { setFilter(event.target.value); setSelection(undefined); setContext(undefined); }} />
+      </label>
+      <span className="file-filter-kind">
+        <SelectField
+          label="文件类型"
+          value={kind}
+          fitOptions
+          options={[
+            { value: "all", label: "全部类型" },
+            { value: "folders", label: "文件夹" },
+            { value: "files", label: "文件" },
+          ]}
+          change={(next) => { setKind(next); setSelection(undefined); setContext(undefined); }}
+        />
+      </span>
+      <span className="file-filter-count mono" role="status">{entries.length}/{sortedEntries.length}</span>
       <button type="button" className="icon" title="关闭筛选" aria-label="关闭筛选" onClick={resetFilter}><X size={14} /></button>
     </div>}
     <div ref={dropList} data-file-directory={!dir.pending && dir.data?.path !== "此电脑" ? dir.data?.path : undefined}

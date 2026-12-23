@@ -124,7 +124,6 @@ function App() {
   const assetLatency = useAssetLatency();
   const [remoteDock, setRemoteDock] = useState<DockMode>("collapsed");
   const [localDock, setLocalDock] = useState<DockMode>("collapsed");
-  const [flightDrop, setFlightDrop] = useState(false);
   const [refreshFiles, setRefreshFiles] = useState(0);
   const [transferring, setTransferring] = useState<ReadonlySet<string>>(new Set());
   const onTransferActivity = useCallback((serverId: string, active: boolean) => {
@@ -818,8 +817,6 @@ function App() {
     setShowLeftPane((visible) => !visible);
   }
   function toggleFiles() {
-    setFlightDrop(true);
-    window.setTimeout(() => setFlightDrop(false), 240);
     setDock(dock === "collapsed" ? "split" : "collapsed");
   }
   function setFileDock(mode: DockMode) {
@@ -1351,7 +1348,6 @@ function App() {
         </section>
       </Telemetry></Suspense>}
     </div>
-    {flightDrop && <span className="flight-drop" aria-hidden="true" />}
     <Suspense fallback={null}>
     {paletteOpen && <CommandPalette hosts={hosts}
       sessions={tabs.map(t => ({ id: t.id, name: displayNames.get(t.id) ?? t.name,
