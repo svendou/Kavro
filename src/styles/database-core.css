@@ -73,7 +73,7 @@
 }
 
 .db-tree summary {
-  padding: 7px 6px;
+  padding: 5px 6px;
   border-radius: 6px;
   cursor: pointer;
   overflow: hidden;
@@ -94,13 +94,12 @@
 }
 
 .db-tree div {
-  min-height: 31px;
-  padding: 2px;
+  min-height: 26px;
+  padding: 0 2px;
   border-radius: 6px;
 }
 
-.db-tree div:hover,
-.db-grid tr:hover {
+.db-tree div:hover {
   background: var(--surface-subtle);
 }
 
@@ -123,7 +122,7 @@
   appearance: none;
   flex: 1;
   min-width: 0;
-  padding: 6px;
+  padding: 4px 6px;
   border: 0;
   border-radius: 6px;
   color: inherit;
@@ -209,8 +208,8 @@
 }
 
 .db-grid {
-  border-radius: 0 0 10px 10px;
-  background: rgba(7, 11, 16, 0.18);
+  border-radius: 0;
+  background: transparent;
 }
 
 .db-grid table {
@@ -226,19 +225,35 @@
   text-overflow: ellipsis;
   white-space: pre;
   padding: 8px 11px;
-  border: solid var(--edge);
-  border-width: 0 1px 1px 0;
+  border: 0;
+  border-right: 1px solid color-mix(in srgb, var(--edge) 24%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--edge) 52%, transparent);
+}
+
+.db-grid :is(td:last-child, th:last-child) {
+  border-right: 0;
 }
 
 .db-grid th {
   position: sticky;
   top: 0;
   z-index: 1;
-  color: var(--muted);
-  background: color-mix(in srgb, var(--workbench-canvas) 84%, transparent);
-  backdrop-filter: blur(14px);
+  color: color-mix(in srgb, var(--text) 82%, var(--muted));
+  background: color-mix(in srgb, var(--surface-toolbar) 72%, var(--workbench-canvas));
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-right-color: color-mix(in srgb, var(--edge) 45%, transparent);
+  border-bottom-color: var(--glass-rim);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
+}
+
+.db-grid tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--text) 1.8%, transparent);
+}
+
+.db-grid tbody tr:hover {
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface-subtle));
 }
 
 .db-grid :is(td:first-child, th:first-child) {
@@ -444,10 +459,14 @@ dialog.modal[open]:has(.db-picker) {
 }
 .db-grid-wrap .db-row-tools {
   flex: none;
-  height: 36px;
+  height: 34px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   flex-wrap: nowrap;
   gap: 4px;
-  overflow-x: auto;
+  border-top: 1px solid var(--edge);
+  background: transparent;
   padding: 2px 8px;
   scrollbar-width: thin;
 }
@@ -607,9 +626,18 @@ dialog.modal[open]:has(.db-picker) {
 }
 .db-tools {
   flex-wrap: wrap;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--edge);
-  background: var(--surface-toolbar);
+  background: transparent;
+}
+.db-tools > .pill:not(.primary):not(.danger),
+.db-tools .db-refresh-group > .pill {
+  border-color: transparent;
+  background: transparent;
+}
+.db-tools > .pill:not(.primary):not(.danger):hover:not(:disabled),
+.db-tools .db-refresh-group > .pill:hover:not(:disabled) {
+  background: var(--hover);
 }
 .db-tools > input {
   width: 120px;
@@ -625,11 +653,68 @@ dialog.modal[open]:has(.db-picker) {
   min-height: 0;
   overflow: auto;
 }
+.db-sql-bar {
+  gap: 2px;
+  min-height: 36px;
+  padding: 4px 10px;
+}
+.db-sql-run {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.db-sql-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--micro-duration) var(--micro-easing), color var(--micro-duration) var(--micro-easing);
+}
+.db-sql-action:hover:not(:disabled) {
+  background: var(--hover);
+}
+.db-sql-action:disabled {
+  opacity: .45;
+  cursor: default;
+}
+.db-sql-action svg {
+  color: var(--muted);
+  flex: none;
+}
+.db-sql-action:hover:not(:disabled) svg {
+  color: var(--text);
+}
+.db-sql-tx-ok { color: var(--good); }
+.db-sql-tx-bad { color: var(--danger); }
+.db-sql-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 4px;
+  background: var(--edge);
+  flex: none;
+}
 .db-code {
   height: clamp(105px, 28%, 380px);
   resize: vertical;
   overflow: auto;
   flex: none;
+  border-bottom: 1px solid var(--edge);
+}
+.db-code:not(:has(~ :not(dialog))) {
+  flex: 1;
+  height: auto !important;
+  min-height: 160px;
+  resize: none;
+  border-bottom: 0;
 }
 .db-code .cm-editor {
   height: 100%;

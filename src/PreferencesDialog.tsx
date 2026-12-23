@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { AppWindow, Check, Copy, SlidersHorizontal, CircleHelp, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, SquareTerminal, Monitor, Moon, Sun } from "lucide-react";
+import { AppWindow, Check, Copy, SlidersHorizontal, CircleHelp, FolderOpen, Keyboard, Network, Palette, Server, ShieldCheck, Sparkles, SquareTerminal, Monitor, Moon, Sun } from "lucide-react";
 import { activeTerminalPalette, appThemes, availableTerminalShortcut, defaults, glassStyles, isMac, keyChord, normalizeProxy, palettes, shortcutLabel, shortcuts, terminalBoldWeight, terminalFonts, terminalFontWeight, terminalLineHeight, terminalSizeLimits, terminalTheme, terminalShortcut, windowLimits, windowPresetGroups } from "./preferences";
 import type { Preferences, Shortcut, WindowBounds, WindowMode, WindowPreset } from "./preferences";
 import { IconButton, Modal, SelectField, useSlidingIndicator } from "./ui";
 import { GitHubSync } from "./GitHubSync";
 import { AboutKavro } from "./Updates";
+import { AiSettingsSection } from "./AiSettingsSection";
 import type { UpdateState } from "./Updates";
 import type { AutomaticSync } from "./automaticSync";
 import { message, request } from "./data";
@@ -23,6 +24,7 @@ const settingsCategories = [
     { id: "window", label: "窗口与显示", icon: AppWindow },
     { id: "terminal", label: "终端", icon: SquareTerminal },
     { id: "keys", label: "快捷键", icon: Keyboard },
+    { id: "ai", label: "AI 助手", icon: Sparkles },
   ] },
   { label: "连接", pages: [
     { id: "ssh", label: "SSH 连接", icon: Server },
@@ -365,6 +367,7 @@ export function PreferencesDialog({ value, update, close, windowSizing, openImpo
         {page === "network" && <NetworkSettings value={value.networkProxy}
           save={(networkProxy) => update({ ...value, networkProxy })} />}
         {page === "sync" && <GitHubSync proxy={value.networkProxy} openImport={openImport} automaticSync={automaticSync} />}
+        {page === "ai" && <AiSettingsSection />}
         {page === "about" && <AboutKavro updates={updates} />}
         {page === "config" && <>
           <SettingSection title="软件更新">

@@ -71,9 +71,25 @@
 .db-tab[data-tag="staging"] { border-top: 2px solid #3b82f6; }
 .db-tab[data-tag="test"] { border-top: 2px solid #f59e0b; }
 .db-tab[data-tag="dev"] { border-top: 2px solid #22c55e; }
+.modal:has(> .db-create-table, > .db-proc-modal) {
+  width: min(calc(100vw - 28px), 680px);
+}
 .db-create-table,
 .db-proc-modal {
-  width: min(820px, 88vw);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.db-proc-modal > * {
+  min-width: 0;
+}
+.db-proc-modal .db-proc-tabs {
+  flex-wrap: wrap;
+}
+.db-proc-modal .db-ddl-preview {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .db-design-grid-wrap {
   max-height: 44vh;

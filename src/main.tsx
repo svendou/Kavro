@@ -215,7 +215,7 @@ function App() {
   const terminalPreferences = useMemo(() => ({ ...preferences, terminalPalette }), [preferences, terminalPalette]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteCommand, setPaletteCommand] = useState<{ command: Command; session: string | null }>();
-  const [settingsOpen, setSettingsOpen] = useState<false | "theme" | "sync" | "about">(false);
+  const [settingsOpen, setSettingsOpen] = useState<false | "theme" | "sync" | "about" | "ai">(false);
   const [logs, setLogs] = useState<LogTarget>();
   const [output, setOutput] = useState<{ title: string; content: string }>();
   const [prompt, setPrompt] = useState<Prompt>();
@@ -676,9 +676,16 @@ function App() {
       const { pane } = (event as CustomEvent).detail;
       if (pane === fileSession) setFileDock("split");
     }
+    function openSettingsEvent(event: Event) {
+      const target = (event as CustomEvent<string>).detail;
+      if (target === "ai" || target === "theme" || target === "sync" || target === "about") setSettingsOpen(target);
+      else setSettingsOpen("theme");
+    }
+    window.addEventListener("kavro-open-settings", openSettingsEvent);
     window.addEventListener("kavro-focus-pane", selectPane);
     window.addEventListener("kavro-directory", directory);
     return () => {
+      window.removeEventListener("kavro-open-settings", openSettingsEvent);
       window.removeEventListener("kavro-focus-pane", selectPane);
       window.removeEventListener("kavro-directory", directory);
     };
@@ -1415,6 +1422,7 @@ function App() {
           } catch (error) { notify(message(error)); }
         } },
         { name: "外观设置", select: () => setSettingsOpen("theme") },
+        { name: "AI 助手设置", select: () => setSettingsOpen("ai") },
         { name: "同步设置", select: () => setSettingsOpen("sync") },
         { name: "关于与更新", select: () => setSettingsOpen("about") },
       ]} dismiss={() => setPaletteOpen(false)} connect={pickHost}

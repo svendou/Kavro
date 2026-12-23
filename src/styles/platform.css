@@ -51,7 +51,7 @@
   --workspace-light: color-mix(in srgb, var(--window) 12%, transparent);
 }
 :root[data-glass="clear"] .terminal-island {
-  --terminal-bg: color-mix(in srgb, var(--terminal-base) 58%, transparent);
+  --terminal-bg: color-mix(in srgb, var(--terminal-base) 66%, transparent);
 }
 :root[data-glass="frosted"] {
   --surface-sidebar: var(--glass-sheen), color-mix(in srgb, var(--panel) 72%, transparent);
@@ -62,5 +62,5 @@
   --workspace-light: color-mix(in srgb, var(--window) 48%, transparent);
 }
 :root[data-glass="frosted"] .terminal-island {
-  --terminal-bg: color-mix(in srgb, var(--terminal-base) 88%, transparent);
+  --terminal-bg: color-mix(in srgb, var(--terminal-base) 90%, transparent);
 }

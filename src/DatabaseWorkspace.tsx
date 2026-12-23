@@ -12,7 +12,7 @@ import {
   X,
   Server,
   Braces,
-  FileCode2,
+  Code2,
   Layers3,
   Folder,
   HelpCircle,
@@ -944,7 +944,7 @@ export function DatabaseWorkspace({
                         open(p, "view", "Redis 命令");
                       }}
                     >
-                      <FileCode2 size={13} />
+                      <Code2 size={13} />
                     </button>
                   </span>
                 )}
@@ -1123,7 +1123,7 @@ export function DatabaseWorkspace({
                         ])
                       }
                     >
-                      <FileCode2 size={14} />
+                      <Code2 size={13} />
                       <span>{q.name}</span>
                     </button>
                   </div>

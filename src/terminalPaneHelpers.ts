@@ -18,7 +18,7 @@ export function playBell() {
 
 export function terminalRenderTheme(palette: Preferences["terminalPalette"], reduceTransparency: boolean) {
   const base = terminalBaseColor(palette);
-  return { ...terminalTheme(palette), background: reduceTransparency ? base : base + "33" };
+  return { ...terminalTheme(palette), background: reduceTransparency ? base : base + "00" };
 }
 
 export const repeatableCommands = /^(?:pwd|ls(?: -[a-zA-Z]+)?|df(?: -h)?|free(?: -h)?|git (?:status|log --oneline)|docker (?:ps(?: -a)?|images))$/;

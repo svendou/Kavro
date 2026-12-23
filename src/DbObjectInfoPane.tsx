@@ -94,6 +94,26 @@ export const DbObjectInfoPane = memo(function DbObjectInfoPane({
         >
           DDL
         </button>
+        {tab === "ddl" && !ddlLoading && (
+          <>
+            <span className="spacer" />
+            <button
+              type="button"
+              className="db-obj-info-copy"
+              disabled={!ddl}
+              onClick={() => {
+                void writeText(ddl)
+                  .then(() => {
+                    setDdlCopied(true);
+                    setTimeout(() => setDdlCopied(false), 1200);
+                  })
+                  .catch((e) => onError(String(e)));
+              }}
+            >
+              {ddlCopied ? "已复制" : "复制 DDL"}
+            </button>
+          </>
+        )}
       </div>
       <div className="db-obj-info-body">
         {tab === "info" ? (
@@ -110,26 +130,7 @@ export const DbObjectInfoPane = memo(function DbObjectInfoPane({
         ) : ddlLoading ? (
           <p className="db-inspector-empty">正在读取建表语句…</p>
         ) : (
-          <div className="db-obj-info-ddl-wrap">
-            <div className="db-obj-info-ddl-actions">
-              <button
-                type="button"
-                className="pill"
-                disabled={!ddl}
-                onClick={() => {
-                  void writeText(ddl)
-                    .then(() => {
-                      setDdlCopied(true);
-                      setTimeout(() => setDdlCopied(false), 1200);
-                    })
-                    .catch((e) => onError(String(e)));
-                }}
-              >
-                {ddlCopied ? "已复制 DDL" : "复制 DDL"}
-              </button>
-            </div>
-            <pre className="db-obj-info-ddl">{renderDdlHighlighted(ddl || "-- 暂无建表语句")}</pre>
-          </div>
+          <pre className="db-obj-info-ddl">{renderDdlHighlighted(ddl || "-- 暂无建表语句")}</pre>
         )}
       </div>
     </aside>

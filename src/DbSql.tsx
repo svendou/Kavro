@@ -17,11 +17,9 @@ import {
   Save,
   Sparkles,
   FileSearch,
-  TextSelect,
   Square,
-  CaseUpper,
-  CaseLower,
   Bot,
+  Code2,
 } from "lucide-react";
 import { driver } from "./dbProfiles";
 import { query, scope, type Target } from "./dbClient";
@@ -164,25 +162,6 @@ export function DbSql({
     const { from, to } = state.selection.main;
     return from < to ? state.sliceDoc(from, to).trim() : "";
   }
-  function statementAtCursor(): string {
-    const state = view.current?.state;
-    if (!state) return "";
-    const doc = state.doc.toString();
-    const pos = state.selection.main.head;
-    let start = 0;
-    let inSingle = false;
-    let inDouble = false;
-    for (let i = 0; i < doc.length; i++) {
-      const ch = doc[i];
-      if (ch === "'" && !inDouble) inSingle = !inSingle;
-      else if (ch === '"' && !inSingle) inDouble = !inDouble;
-      else if (ch === ";" && !inSingle && !inDouble) {
-        if (pos <= i) return doc.slice(start, i).trim();
-        start = i + 1;
-      }
-    }
-    return doc.slice(start).trim();
-  }
   function selectedOrFullText() {
     return (selectedText() || fullText()).trim();
   }
@@ -255,10 +234,6 @@ export function DbSql({
   }
   function run() {
     runSql(selectedOrFullText());
-  }
-  function runSelected() {
-    const sel = selectedText();
-    if (sel) runSql(sel);
   }
   function runExplain() {
     const sql = selectedOrFullText().replace(/;+\s*$/, "");
@@ -508,77 +483,44 @@ export function DbSql({
   }
   return (
     <>
-      <div className="db-tools">
-        <button className="pill primary" title="Ctrl+Enter" disabled={busy} onClick={run}>
-          <Play size={14} />
-          {busy ? `运行中 ${elapsedSec.toFixed(1)}s` : "运行"}
+      <div className="db-tools db-sql-bar">
+        <button
+          className="pill primary db-sql-run"
+          title={hasSelection ? "运行选中的 SQL (Ctrl+Enter)" : "运行 SQL (Ctrl+Enter)"}
+          disabled={busy}
+          onClick={run}
+        >
+          <Play size={13} />
+          {busy ? `运行中 ${elapsedSec.toFixed(1)}s` : hasSelection ? "运行选中" : "运行"}
         </button>
         {busy && onCancel && (
           <button className="pill danger" title="停止等待当前查询" onClick={onCancel}>
             <Square size={12} /> 停止
           </button>
         )}
-        <button
-          className="pill"
-          title="仅运行当前选中的 SQL 文本"
-          disabled={busy || !hasSelection}
-          onClick={runSelected}
-        >
-          <TextSelect size={14} />
-          运行选中
-        </button>
-        <button
-          className="pill"
-          title="无需选中，直接运行光标所在的一条 SQL 语句"
-          disabled={busy}
-          onClick={() => {
-            const stmt = statementAtCursor();
-            if (stmt) runSql(stmt);
-          }}
-        >
-          运行当前
-        </button>
-        <button className="pill" title="EXPLAIN 查看执行计划" disabled={busy} onClick={runExplain}>
+        <button className="db-sql-action" title="EXPLAIN 查看执行计划" disabled={busy} onClick={runExplain}>
           <FileSearch size={14} />
-          EXPLAIN
+          解释
         </button>
-        <button
-          className={"pill" + (manualTx ? " primary" : "")}
-          title="切换手动事务控制 (BEGIN / COMMIT / ROLLBACK)"
-          onClick={() => setManualTx((v) => !v)}
-        >
-          {manualTx ? "事务: 手动" : "事务: 自动"}
-        </button>
-        {manualTx && (
-          <>
-            <button className="pill" disabled={busy} onClick={() => runSql("BEGIN")}>
-              BEGIN
-            </button>
-            <button className="pill primary" disabled={busy} onClick={() => runSql("COMMIT")}>
-              COMMIT
-            </button>
-            <button className="pill danger" disabled={busy} onClick={() => runSql("ROLLBACK")}>
-              ROLLBACK
-            </button>
-          </>
-        )}
-        <button className="pill" title="Ctrl+S" disabled={busy} onClick={triggerSave}>
+        <span className="db-sql-sep" aria-hidden="true" />
+        <button className="db-sql-action" title="保存查询 (Ctrl+S)" disabled={busy} onClick={triggerSave}>
           <Save size={14} />
           {savedHint ? "已保存" : "保存"}
         </button>
-        <button className="pill" title="AI 生成 / 优化 / 修复 SQL" onClick={() => setAiOpen(true)}>
-          <Bot size={14} />
-          AI 助手
+        <button className="db-sql-action" title="美化 SQL (支持选中)" disabled={busy} onClick={formatSql}>
+          <AlignLeft size={14} />
+          美化 SQL
         </button>
         <button
-          className="pill"
+          className="db-sql-action"
+          title="插入常用 SQL 代码段"
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
             setSnippetMenu({ x: r.left, y: r.bottom });
           }}
         >
-          <Sparkles size={14} />
-          片段 ▾
+          <Code2 size={14} />
+          代码段 ▾
         </button>
         <ActionMenu
           label="SQL 常用片段"
@@ -602,15 +544,25 @@ export function DbSql({
             },
           ]}
         />
-        <IconButton label="格式化 SQL (支持选中)" onClick={formatSql}>
-          <AlignLeft size={15} />
-        </IconButton>
-        <IconButton label="SQL 关键字转大写" onClick={() => applyCase("upper")}>
-          <CaseUpper size={15} />
-        </IconButton>
-        <IconButton label="SQL 关键字转小写" onClick={() => applyCase("lower")}>
-          <CaseLower size={15} />
-        </IconButton>
+        <button className="db-sql-action" title="AI 生成 / 优化 / 修复 SQL" onClick={() => setAiOpen(true)}>
+          <Bot size={14} />
+          AI 助手
+        </button>
+        {manualTx && (
+          <>
+            <span className="db-sql-sep" aria-hidden="true" />
+            <button className="db-sql-action" disabled={busy} onClick={() => runSql("BEGIN")}>
+              BEGIN
+            </button>
+            <button className="db-sql-action db-sql-tx-ok" disabled={busy} onClick={() => runSql("COMMIT")}>
+              COMMIT
+            </button>
+            <button className="db-sql-action db-sql-tx-bad" disabled={busy} onClick={() => runSql("ROLLBACK")}>
+              ROLLBACK
+            </button>
+          </>
+        )}
+        <span className="spacer" />
         <IconButton
           label="执行历史"
           onClick={() => {
@@ -622,41 +574,34 @@ export function DbSql({
         >
           <History size={15} />
         </IconButton>
-        <IconButton
-          label="保存常用查询"
-          onClick={() => {
-            const sql = selectedOrFullText();
-            try {
-              if (sql) {
-                const created = saveQuery(identity, {
-                  id: queryId,
-                  name: queryName && queryName !== "查询" ? queryName : undefined,
-                  sql,
-                });
-                onSaved?.(created);
-              }
-              isHistory(false);
-              rename(undefined);
-              setHistoryList(undefined);
-              setSavedList(listSavedQueries(identity));
-            } catch (e) {
-              fail(String(e));
-            }
-          }}
-        >
-          <Star size={15} />
-        </IconButton>
-        <button
-          className="pill"
-          onClick={() => {
-            isHistory(false);
-            rename(undefined);
-            setHistoryList(undefined);
-            setSavedList(listSavedQueries(identity));
-          }}
-        >
-          已保存查询
-        </button>
+        <ActionMenu
+          label="更多 SQL 工具"
+          items={[
+            {
+              label: manualTx ? "切换为自动提交事务" : "开启手动事务 (BEGIN/COMMIT)",
+              action: () => setManualTx((v) => !v),
+            },
+            {
+              label: "SQL 关键字转大写",
+              separated: true,
+              action: () => applyCase("upper"),
+            },
+            {
+              label: "SQL 关键字转小写",
+              action: () => applyCase("lower"),
+            },
+            {
+              label: "已保存查询列表…",
+              separated: true,
+              action: () => {
+                isHistory(false);
+                rename(undefined);
+                setHistoryList(undefined);
+                setSavedList(listSavedQueries(identity));
+              },
+            },
+          ]}
+        />
       </div>
       <div className="db-code" ref={root} style={editorHeight ? { height: editorHeight } : undefined} />
       {snippetMgrOpen && (

@@ -838,6 +838,20 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               结果 1 vs 2 对比
             </button>
           )}
+          <span className="spacer" />
+          <IconButton
+            label="关闭结果面板"
+            onClick={() => {
+              setResults([]);
+              setPinnedResults([]);
+              setExecLogs([]);
+              setActivePinnedId(null);
+              setShowMessages(false);
+              setShowResultDiff(false);
+            }}
+          >
+            <X size={14} />
+          </IconButton>
         </div>
       )}
       {editor && showResultDiff && results.length >= 2 && (() => {
@@ -1079,11 +1093,6 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             }
             footer={
               <>
-                <span className="db-status-path" title={targetLabel(p)}>
-                  {p.engine === "SQLite"
-                    ? p.path
-                    : [p.user + "@" + p.host + ":" + p.port, p.database, p.schema].filter(Boolean).join(" / ")}
-                </span>
                 <span className="db-status-meta">
                   {busy
                     ? "处理中…"
@@ -1092,10 +1101,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                         : shown.rows.length
                           ? "第 " + (result.offset + 1) + "–" + (result.offset + shown.rows.length) + " 行"
                           : "0 行") +
-                      (totalCount != null && !editor && !result.write ? " / 共 " + totalCount + " 条" : "") +
-                      " · " +
-                      page.elapsedMs +
-                      " ms"}
+                      (totalCount != null && !editor && !result.write ? " / 共 " + totalCount + " 条" : "")}
                   {!busy && !editor && !preview && !result.write && page.hasMore && totalCount == null && (
                     <button
                       type="button"
