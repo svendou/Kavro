@@ -229,7 +229,10 @@ try {
   await btn("确认执行").waitFor();
   await btn("取消").click();
   await cm.fill("select 42");
-  await btn("保存常用查询").click();
+  await btn("保存").click();
+  await page.locator("dialog[open]").getByRole("button", { name: "保存", exact: true }).click();
+  await btn("更多 SQL 工具").click();
+  await txt("已保存查询列表…").click();
   await btn("重命名查询").click();
   await page.getByLabel("查询名称").fill("Demo");
   await btn("保存名称").click();
