@@ -238,7 +238,7 @@ try {
   await btn("重命名查询").click();
   await page.getByLabel("查询名称").fill("Demo");
   await btn("保存名称").click();
-  await txt("Demo").waitFor();
+  await page.locator("dialog[open]").getByText("Demo", { exact: true }).waitFor();
   await btn("删除记录").click();
   await txt("暂无记录").waitFor();
   await page.keyboard.press("Escape");
