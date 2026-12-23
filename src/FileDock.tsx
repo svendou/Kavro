@@ -718,7 +718,6 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
           </button>
         </div>} />
       </div>
-      {queue}
     </>}
     {conflict && <Modal title={conflict.folder ? "文件夹冲突" : "文件冲突"} dismiss={() => finishConflict("skip")}>
       <div className="dialog-content file-conflict">

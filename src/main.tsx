@@ -278,6 +278,9 @@ function App() {
   const monitorSummaryVisible = !home && Boolean(monitorSession) && page === "terminal"
     && dock !== "full" && layout.showMonitorSummary && !layout.showMetrics;
   const monitorControl = <span className="monitor-control">
+    <IconButton label={dock === "collapsed" ? "展开文件传输" : "收起文件传输"} disabled={!hasDesktop}
+      active={dock !== "collapsed"}
+      onClick={toggleFiles}><FolderOpen size={16} /></IconButton>
     <IconButton label={layout.showMetrics ? "收起主机监控" : "主机监控摘要"} disabled={!monitorSession}
       active={Boolean(monitorSession) && (layout.showMetrics || monitorSummaryVisible)}
       onClick={() => setLayout((current) => current.showMetrics
@@ -1353,12 +1356,6 @@ function App() {
             connected={Boolean(session)} insert={insertCommand} editInTerminal={editTerminalText} prepareScript={prepareScript} scriptConnected={Boolean(session && !tab?.container)} dark={dark} openLibrary={showCommands} header={inspectorTabs} />}
         </section>
       </Telemetry></Suspense>}
-    </div>
-    <div className="xftp-bar">
-      <button type="button" className="status-xftp" aria-pressed={dock !== "collapsed"}
-        disabled={!hasDesktop} onClick={toggleFiles}>
-        <Files size={13} />文件传输<ChevronUp size={12} />
-      </button>
     </div>
     {flightDrop && <span className="flight-drop" aria-hidden="true" />}
     <Suspense fallback={null}>

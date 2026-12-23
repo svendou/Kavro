@@ -222,7 +222,7 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .tab > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab .icon { width: 22px; height: 22px; }
 .terminal-toolbar { display: flex; min-height: var(--workbench-heading); padding-inline: 11px 7px; align-items: center; justify-content: space-between; gap: 8px; }
-.monitor-control { display: flex; margin-inline-start: 4px; padding-inline-start: 6px; border-inline-start: 1px solid var(--edge); }
+.monitor-control { display: flex; align-items: center; gap: 4px; margin-inline-start: 4px; padding-inline-start: 6px; border-inline-start: 1px solid var(--edge); }
 .app-header > .icon.selected { background: transparent; border-color: transparent; }
 .app-header > .icon:hover:enabled { background: var(--hover); }
 .terminal-toolbar :is(.breadcrumb, .breadcrumb strong) { color: var(--terminal-toolbar-fg); }
