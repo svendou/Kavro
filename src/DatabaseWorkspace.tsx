@@ -236,6 +236,7 @@ export function DatabaseWorkspace({
   const [nodes, setNodes] = useState<Record<string, { p: Target; catalog: Catalog }>>({});
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, focus] = useState("");
+  const [infoHost, setInfoHost] = useState<HTMLDivElement | null>(null);
   const epochs = useRef(new Map<string, number>());
   const dirty = useRef(new Set<string>());
   const activeTab = tabs.find((t) => t.id === active);
@@ -1629,6 +1630,7 @@ export function DatabaseWorkspace({
           <div key={t.id} className="db-sheet" hidden={t.id !== active}>
             <DbDocument
               tab={t}
+              infoHost={t.id === active ? infoHost : null}
               targets={targets}
               tables={nodes[scope(t.p)]?.catalog.objects.map((o) => o.name)}
               open={open}
@@ -1734,6 +1736,7 @@ export function DatabaseWorkspace({
           </div>
         )}
       </div>
+      <div ref={setInfoHost} className="db-info-dock" />
     </section>
   );
 }

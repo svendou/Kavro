@@ -7,16 +7,18 @@
   flex-direction: column;
 }
 .db-obj-info-pane {
-  width: 260px;
-  min-width: 200px;
+  width: 280px;
+  min-width: 220px;
   max-width: 640px;
   flex: none;
   display: flex;
   flex-direction: column;
   position: relative;
   overflow: hidden;
-  border-left: 1px solid var(--edge);
-  background: transparent;
+  background: var(--surface-sidebar);
+  border: 1px solid var(--glass-rim);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--glass-bevel), var(--glass-panel-shadow);
 }
 .db-obj-info-resize {
   position: absolute;
@@ -81,8 +83,7 @@
   margin: 0;
   padding: 10px 12px;
   overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: pre;
   border: 1px solid var(--glass-rim);
   border-radius: var(--control-radius);
   background: var(--recess);

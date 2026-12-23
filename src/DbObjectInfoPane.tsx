@@ -46,7 +46,7 @@ export const DbObjectInfoPane = memo(function DbObjectInfoPane({
   onError: (msg: string) => void;
 }) {
   return (
-    <aside className="db-obj-info-pane" style={{ width }} aria-label="表对象信息">
+    <aside className="island db-obj-info-pane" style={{ width }} aria-label="表对象信息">
       <div
         className="db-obj-info-resize"
         title="拖动调整侧栏宽度"

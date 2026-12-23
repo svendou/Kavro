@@ -1,5 +1,6 @@
 import { containsDdlStatement } from "./dbSqlHelpers";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ChevronDown,
@@ -8,8 +9,6 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Info,
-  Pin,
-  PinOff,
   RefreshCw,
   TableProperties,
   Filter,
@@ -66,6 +65,7 @@ type ExecLog = {
 type SortSpec = { col: string; dir: "ASC" | "DESC" };
 type Props = {
   tab: { p: Target; kind: Kind; name: string; seed?: string; queryId?: string };
+  infoHost?: HTMLElement | null;
   targets: Target[];
   tables?: string[];
   open: (p: Target, kind: Kind, name: string, seed?: string) => void;
@@ -74,7 +74,7 @@ type Props = {
   retarget: (p: Target) => void;
   onQuerySaved?: (saved: SavedQuery) => void;
 };
-export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarget, onQuerySaved }: Props) {
+export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refresh, retarget, onQuerySaved }: Props) {
   const { p, kind, name } = tab;
   const preview = previewOnly(p.engine),
     editor = kind === "query",
@@ -90,8 +90,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
   const [infoDdlLoading, setInfoDdlLoading] = useState(false);
   const [ddlCopied, setDdlCopied] = useState(false);
   const [tableInfo, setTableInfo] = useState<[string, string][]>([]);
-  const [pinnedResults, setPinnedResults] = useState<{ id: string; label: string; result: Result }[]>([]);
-  const [activePinnedId, setActivePinnedId] = useState<string | null>(null);
+  const resultTabsRef = useRef<HTMLDivElement>(null);
   const [locked, lock] = useState(() => p.colorTag === "prod"),
     [busy, wait] = useState(false),
     [pending, confirm] = useState<string[]>(),
@@ -118,8 +117,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
     [size, limit] = useState(100),
     [pageInput, setPageInput] = useState("1");
   const [changed, mark] = useState(false);
-  const pinnedActive = activePinnedId ? pinnedResults.find((item) => item.id === activePinnedId)?.result : undefined;
-  const result = pinnedActive ?? results[index],
+  const result = results[index],
     page = result?.page;
   useEffect(() => {
     if (!infoOpen || kind !== "table" || preview) return;
@@ -348,7 +346,6 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           ].slice(0, 100));
           setShowMessages(false);
           setShowResultDiff(false);
-          setActivePinnedId(null);
         }
         choose(0);
         return;
@@ -390,7 +387,6 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
         if (editor) {
           setShowMessages(false);
           setShowResultDiff(false);
-          setActivePinnedId(null);
         }
       }
       if (!editor && next[0] && !next[0].page.hasMore) {
@@ -417,7 +413,6 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           ...old,
         ].slice(0, 100));
         setShowResultDiff(false);
-        setActivePinnedId(null);
         setShowMessages(true);
       }
     } finally {
@@ -745,110 +740,114 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           </>
         );
       })()}
-      {editor && (results.length > 0 || pinnedResults.length > 0 || execLogs.length > 0) && (
+      {editor && (results.length > 0 || execLogs.length > 0) && (
         <div className="db-result-tabs" role="tablist" aria-label="查询输出">
-          <div className="db-result-tabs-scroll">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={showMessages}
-            className={"db-result-tab" + (showMessages ? " active" : "")}
-            onClick={() => {
-              setActivePinnedId(null);
-              setShowResultDiff(false);
-              setShowMessages(true);
+          {results.length > 4 && (
+            <button
+              type="button"
+              className="db-pin-tab-btn"
+              title="向左滚动结果标签"
+              aria-label="向左滚动结果标签"
+              onClick={() => resultTabsRef.current?.scrollBy({ left: -240, behavior: "smooth" })}
+            >
+              <ChevronLeft size={13} />
+            </button>
+          )}
+          <div
+            ref={resultTabsRef}
+            className="db-result-tabs-scroll"
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {
+                e.preventDefault();
+                e.currentTarget.scrollLeft += e.deltaY;
+              }
             }}
           >
-            消息 ({execLogs.length})
-          </button>
-          {results.map((r, i) => {
-            const active = !activePinnedId && !showMessages && !showResultDiff && index === i;
-            return (
-              <div key={i} className={"db-result-tab-wrap" + (active ? " active" : "")}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className={"db-result-tab" + (active ? " active" : "")}
-                  onClick={() => {
-                    setActivePinnedId(null);
-                    setShowMessages(false);
-                    setShowResultDiff(false);
-                    choose(i);
-                  }}
-                >
-                  结果 {i + 1}
-                  {r.write ? ` (${r.page.affected ?? 0})` : ` (${r.page.rows.length})`}
-                </button>
-                <button
-                  type="button"
-                  className="db-pin-tab-btn"
-                  title="钉住此结果快照（再次执行 SQL 不覆盖）"
-                  onClick={() => {
-                    const id = crypto.randomUUID();
-                    const label = `固定 #${pinnedResults.length + 1} (${r.page.rows.length})`;
-                    setPinnedResults((prev) => [...prev, { id, label, result: r }]);
-                  }}
-                >
-                  <Pin size={11} />
-                </button>
-              </div>
-            );
-          })}
-          {pinnedResults.map((pin) => {
-            const active = activePinnedId === pin.id && !showMessages && !showResultDiff;
-            return (
-              <div key={pin.id} className={"db-result-tab-wrap db-pinned-tab" + (active ? " active" : "")}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className={"db-result-tab" + (active ? " active" : "")}
-                  onClick={() => {
-                    setShowMessages(false);
-                    setShowResultDiff(false);
-                    setActivePinnedId(pin.id);
-                  }}
-                >
-                  <Pin size={11} /> {pin.label}
-                </button>
-                <button
-                  type="button"
-                  className="db-pin-tab-btn"
-                  title="取消钉住并关闭"
-                  onClick={() => {
-                    setPinnedResults((prev) => prev.filter((x) => x.id !== pin.id));
-                    if (activePinnedId === pin.id) setActivePinnedId(null);
-                  }}
-                >
-                  <PinOff size={11} />
-                </button>
-              </div>
-            );
-          })}
-          {results.length >= 2 && (
             <button
               type="button"
               role="tab"
-              aria-selected={showResultDiff}
-              className={"db-result-tab" + (showResultDiff ? " active" : "")}
+              aria-selected={showMessages}
+              className={"db-result-tab" + (showMessages ? " active" : "")}
               onClick={() => {
-                setActivePinnedId(null);
-                setShowMessages(false);
-                setShowResultDiff(true);
+                setShowResultDiff(false);
+                setShowMessages(true);
               }}
             >
-              结果 1 vs 2 对比
+              消息 ({execLogs.length})
+            </button>
+            {results.map((r, i) => {
+              const active = !showMessages && !showResultDiff && index === i;
+              return (
+                <div key={i} className={"db-result-tab-wrap" + (active ? " active" : "")}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={"db-result-tab" + (active ? " active" : "")}
+                    onClick={() => {
+                      setShowMessages(false);
+                      setShowResultDiff(false);
+                      choose(i);
+                    }}
+                  >
+                    结果 {i + 1}
+                    {r.write ? ` (${r.page.affected ?? 0})` : ` (${r.page.rows.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    className="db-pin-tab-btn"
+                    title="关闭此结果页签"
+                    aria-label={`关闭结果 ${i + 1}`}
+                    onClick={() => {
+                      const next = results.filter((_, idx) => idx !== i);
+                      setResults(next);
+                      if (next.length === 0) {
+                        setShowResultDiff(false);
+                        if (execLogs.length > 0) setShowMessages(true);
+                        choose(0);
+                      } else if (index >= next.length) {
+                        choose(next.length - 1);
+                      } else if (i < index) {
+                        choose(index - 1);
+                      }
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              );
+            })}
+            {results.length >= 2 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={showResultDiff}
+                className={"db-result-tab" + (showResultDiff ? " active" : "")}
+                onClick={() => {
+                  setShowMessages(false);
+                  setShowResultDiff(true);
+                }}
+              >
+                结果 1 vs 2 对比
+              </button>
+            )}
+          </div>
+          {results.length > 4 && (
+            <button
+              type="button"
+              className="db-pin-tab-btn"
+              title="向右滚动结果标签"
+              aria-label="向右滚动结果标签"
+              onClick={() => resultTabsRef.current?.scrollBy({ left: 240, behavior: "smooth" })}
+            >
+              <ChevronRight size={13} />
             </button>
           )}
-          </div>
           <IconButton
             label="关闭结果面板"
             onClick={() => {
               setResults([]);
-              setPinnedResults([]);
               setExecLogs([]);
-              setActivePinnedId(null);
               setShowMessages(false);
               setShowResultDiff(false);
             }}
@@ -1245,25 +1244,6 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               mark(v);
             }}
             reload={() => void load([result.sql], result.offset)}
-            sidePane={
-              infoOpen && !editor && !preview && kind === "table" ? (
-                <DbObjectInfoPane
-                  name={name}
-                  width={infoWidth}
-                  setWidth={setInfoWidth}
-                  tab={infoTab}
-                  setTab={setInfoTab}
-                  infoLoading={infoLoading}
-                  tableInfo={tableInfo}
-                  ddlLoading={infoDdlLoading}
-                  ddl={infoDdl}
-                  ddlCopied={ddlCopied}
-                  setDdlCopied={setDdlCopied}
-                  onClose={() => setInfoOpen(false)}
-                  onError={fail}
-                />
-              ) : undefined
-            }
           />
           </div>
         </div>
@@ -1286,6 +1266,29 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
           }}
         />
       )}
+      {infoHost &&
+        infoOpen &&
+        !editor &&
+        !preview &&
+        kind === "table" &&
+        createPortal(
+          <DbObjectInfoPane
+            name={name}
+            width={infoWidth}
+            setWidth={setInfoWidth}
+            tab={infoTab}
+            setTab={setInfoTab}
+            infoLoading={infoLoading}
+            tableInfo={tableInfo}
+            ddlLoading={infoDdlLoading}
+            ddl={infoDdl}
+            ddlCopied={ddlCopied}
+            setDdlCopied={setDdlCopied}
+            onClose={() => setInfoOpen(false)}
+            onError={fail}
+          />,
+          infoHost,
+        )}
     </>
   );
 }
