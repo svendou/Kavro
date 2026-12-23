@@ -281,13 +281,56 @@ fn startup_fallback(window: WebviewWindow) {
 }
 
 #[tauri::command]
-async fn database_inspect(request: database::DatabaseOpen) -> Reply<database::DatabaseInfo> {
-    tokio::task::spawn_blocking(move || database::inspect(request)).await.map_err(|e| e.to_string())?
+async fn database_inspect(
+    request: database::DatabaseOpen,
+    request_id: Option<String>,
+) -> Reply<database::DatabaseInfo> {
+    let (_guard, cancel_notify) = db_cancel::register(request_id)?;
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = cancel_notify.map(|notify| {
+        let flag = cancelled.clone();
+        tokio::spawn(async move {
+            notify.notified().await;
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        })
+    });
+    let res = tokio::task::spawn_blocking(move || {
+        database::inspect_with_cancel(request, Some(cancelled))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(handle) = watcher {
+        handle.abort();
+    }
+    res
 }
 
 #[tauri::command]
-async fn database_query(request: database::DatabaseOpen, sql: String, limit: usize, offset: usize) -> Reply<database::QueryResult> {
-    tokio::task::spawn_blocking(move || database::query(request, sql, limit, offset)).await.map_err(|e| e.to_string())?
+async fn database_query(
+    request: database::DatabaseOpen,
+    sql: String,
+    limit: usize,
+    offset: usize,
+    request_id: Option<String>,
+) -> Reply<database::QueryResult> {
+    let (_guard, cancel_notify) = db_cancel::register(request_id)?;
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = cancel_notify.map(|notify| {
+        let flag = cancelled.clone();
+        tokio::spawn(async move {
+            notify.notified().await;
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        })
+    });
+    let res = tokio::task::spawn_blocking(move || {
+        database::query_with_cancel(request, sql, limit, offset, Some(cancelled))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(handle) = watcher {
+        handle.abort();
+    }
+    res
 }
 
 #[tauri::command]

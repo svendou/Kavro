@@ -1,3 +1,4 @@
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 use crate::Reply;
 use rusqlite::{
     hooks::{AuthAction, AuthContext, Authorization},
@@ -36,6 +37,13 @@ pub struct QueryResult {
 }
 
 fn open_database(request: &DatabaseOpen) -> Reply<Connection> {
+    open_database_with_cancel(request, None)
+}
+
+fn open_database_with_cancel(
+    request: &DatabaseOpen,
+    cancelled: Option<Arc<AtomicBool>>,
+) -> Reply<Connection> {
     let flags = if request.read_only {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     } else {
@@ -53,7 +61,15 @@ fn open_database(request: &DatabaseOpen) -> Reply<Connection> {
     }
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024);
     let start = Instant::now();
-    db.progress_handler(10000, Some(move || start.elapsed().as_secs() >= 30));
+    db.progress_handler(
+        2000,
+        Some(move || {
+            start.elapsed().as_secs() >= 30
+                || cancelled
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        }),
+    );
     db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Attach { .. }
         | AuthAction::Detach { .. }
@@ -86,10 +102,29 @@ pub(crate) fn grid_connection(path: String) -> Reply<Connection> {
     Ok(db)
 }
 
-pub fn inspect(mut request: DatabaseOpen) -> Reply<DatabaseInfo> {
+pub fn inspect(request: DatabaseOpen) -> Reply<DatabaseInfo> {
+    inspect_with_cancel(request, None)
+}
+
+pub fn inspect_with_cancel(
+    mut request: DatabaseOpen,
+    cancelled: Option<Arc<AtomicBool>>,
+) -> Reply<DatabaseInfo> {
+    if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+        return Err("查询已取消".into());
+    }
     request.read_only = true;
-    let db = open_database(&request)?;
-    let mut stmt=db.prepare("SELECT name,type FROM sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' ORDER BY type,name COLLATE NOCASE").map_err(|e|e.to_string())?;
+    let db = open_database_with_cancel(&request, cancelled.clone())?;
+    let map_err = |e: rusqlite::Error| {
+        if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+            "查询已取消".to_owned()
+        } else {
+            e.to_string()
+        }
+    };
+    let mut stmt = db
+        .prepare("SELECT name,type FROM sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' ORDER BY type,name COLLATE NOCASE")
+        .map_err(&map_err)?;
     let objects = stmt
         .query_map([], |r| {
             Ok(DatabaseObject {
@@ -97,9 +132,9 @@ pub fn inspect(mut request: DatabaseOpen) -> Reply<DatabaseInfo> {
                 kind: r.get(1)?,
             })
         })
-        .map_err(|e| e.to_string())?
+        .map_err(&map_err)?
         .collect::<rusqlite::Result<_>>()
-        .map_err(|e| e.to_string())?;
+        .map_err(&map_err)?;
     Ok(DatabaseInfo {
         path: request.path,
         objects,
@@ -122,6 +157,19 @@ pub fn query(
     limit: usize,
     offset: usize,
 ) -> Reply<QueryResult> {
+    query_with_cancel(request, sql, limit, offset, None)
+}
+
+pub fn query_with_cancel(
+    request: DatabaseOpen,
+    sql: String,
+    limit: usize,
+    offset: usize,
+    cancelled: Option<Arc<AtomicBool>>,
+) -> Reply<QueryResult> {
+    if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+        return Err("查询已取消".into());
+    }
     let started = Instant::now();
     if !request.read_only && offset != 0 {
         return Err("写操作不支持翻页".into());
@@ -129,7 +177,7 @@ pub fn query(
     if sql.contains('\0') {
         return Err("SQL 包含空字符".into());
     }
-    let db = open_database(&request)?;
+    let db = open_database_with_cancel(&request, cancelled.clone())?;
     let mut batch = Batch::new(&db, &sql);
     let mut stmt = batch
         .next()
@@ -153,7 +201,13 @@ pub fn query(
         let mut cursor = stmt.query([]).map_err(|e| e.to_string())?;
         let mut bytes = 0usize;
         let mut skipped = 0;
-        while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
+        while let Some(row) = cursor.next().map_err(|e| {
+            if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+                "查询已取消".to_owned()
+            } else {
+                e.to_string()
+            }
+        })? {
             if skipped < offset {
                 skipped += 1;
                 continue;
@@ -272,5 +326,21 @@ mod tests {
         assert_eq!(changed.affected, 2);
         assert!(changed.has_more);
         assert!(run(sql, true, 0).unwrap().rows.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    #[test]
+    fn cancels_sqlite_query_immediately() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let req = DatabaseOpen {
+            path: ":memory:".into(),
+            read_only: true,
+        };
+        let err = query_with_cancel(req, "SELECT 1".into(), 10, 0, Some(flag)).unwrap_err();
+        assert_eq!(err, "查询已取消");
     }
 }

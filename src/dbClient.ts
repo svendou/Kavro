@@ -64,6 +64,7 @@ export async function query(
           sql,
           offset,
           limit: size,
+          ...(requestId && !write ? { requestId } : {}),
         })
       : request<Page>(write ? "remote_execute" : "remote_read", {
           profile: wire(p),
@@ -86,7 +87,7 @@ export async function query(
 }
 export async function discover(p: Target, requestId?: string): Promise<Catalog> {
   if (p.engine === "SQLite")
-    return request("database_inspect", { request: { path: p.path, readOnly: true } });
+    return request("database_inspect", { request: { path: p.path, readOnly: true }, ...(requestId ? { requestId } : {}) });
   const path = caption(p),
     engine = driver(p.engine);
   if (engine === "PostgreSQL" && !p.schema) {
@@ -176,7 +177,7 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
   if (fields.hasMore || indexes.hasMore) throw Error("元数据超出读取上限，已停止生成结构");
   let ddl = "";
   const foreign: string[] = [];
-  if (pg) {
+  if (pg && withDdl) {
     const relation = "'" + table.replaceAll("'", "''") + "'::regclass";
     const constraints = await query(
       p,

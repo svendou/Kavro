@@ -7,11 +7,8 @@ import {
   ArrowDown,
   ArrowDownToLine,
   ArrowUpFromLine,
-  ArrowLeft as BackDir,
-  ArrowRight as NextDir,
   ArrowUp,
   ArrowUpDown,
-  Bookmark,
   ChevronRight,
   Eye,
   EyeOff,
@@ -418,45 +415,11 @@ export function FileBrowser({ peer, bookmarkHost, remote, serverName, session, e
   }
 
   const historyKey = remote ? session : "local";
-  const [trail, setTrail] = useState({ key: historyKey, paths: [] as string[], index: -1 });
-  const destinationIndex = useRef<number | undefined>(undefined);
-  const currentPath = dir.data?.path;
   const [tool, setTool] = useState<Tool>();
-  const [tabs, setTabs] = useState<(typeof trail)[]>([]);
-  function switchDirectoryTab(index: number, close = false) {
-    const selected = tabs[index];
-    const path = selected?.paths[selected.index];
-    if (!path || selected.key !== historyKey) return;
-    setTabs(tabs.flatMap((item,i) => i !== index ? [item] : close ? [] : [trail]));
-    setTrail(selected);
-    destinationIndex.current = undefined;
-    go(path);
-  }
-  useEffect(() => { setTabs([]); setTool(undefined); }, [historyKey]);
+  useEffect(() => { setTool(undefined); }, [historyKey]);
   function inspect(mode: Tool["mode"], entries: Entry[]) {
     if (dir.data && (!remote || session)) setTool({ mode, entries, directory: dir.data, peer, session: remote ? session : null });
   }
-  const bookmarkKey = "kavro.dirs." + (remote ? "remote." + (bookmarkHost ?? session) : "local");
-  const [pinned, setPinned] = useState<string[]>([]);
-  useEffect(() => {
-    try {
-      const paths = JSON.parse(localStorage.getItem(bookmarkKey) ?? "[]");
-      setPinned(Array.isArray(paths) ? paths.filter(p => typeof p === "string") : []);
-    } catch { setPinned([]); }
-  }, [bookmarkKey]);
-  useEffect(() => {
-    if (dir.error) { destinationIndex.current = undefined; return; }
-    if (!currentPath || dir.pending) return;
-    const next = destinationIndex.current;
-    destinationIndex.current = undefined;
-    setTrail(old => {
-      if (old.key !== historyKey) return { key: historyKey, paths: [currentPath], index: 0 };
-      if (next !== undefined && old.paths[next] === currentPath) return { ...old, index: next };
-      if (old.paths[old.index] === currentPath) return old;
-      const paths = [...old.paths.slice(0, old.index + 1), currentPath].slice(-80);
-      return { key: historyKey, paths, index: paths.length - 1 };
-    });
-  }, [historyKey, currentPath, dir.pending, dir.error]);
   function go(path: string) {
     setSelection(undefined);
     setContext(undefined);
