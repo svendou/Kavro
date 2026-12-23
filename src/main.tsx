@@ -6,6 +6,7 @@ import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
 import { Activity, CheckCircle2, Copy, Database, FolderPlus, ChevronDown, ChevronRight, ChevronUp, Command as CommandIcon, Files, FolderOpen, Maximize2, Minus, PanelLeft, Plus, Radio, Search, Server, Settings, ShieldCheck, SplitSquareHorizontal, SplitSquareVertical, SquareTerminal, Zap, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { FileDock } from "./FileDock";
+import { computeDockAnimHeight, dockTransitionKind } from "./dockTransition";
 const DatabaseWorkspace = lazy(() => import("./DatabaseWorkspace").then((m) => ({ default: m.DatabaseWorkspace })));
 import type { DockMode } from "./FileDock";
 
@@ -816,6 +817,46 @@ function App() {
   function toggleLeftPane() {
     setShowLeftPane((visible) => !visible);
   }
+  const workbenchRef = useRef<HTMLElement>(null);
+  const previousDock = useRef<DockMode>(dock);
+  useLayoutEffect(() => {
+    const prev = previousDock.current;
+    previousDock.current = dock;
+    const wb = workbenchRef.current;
+    if (!wb) return;
+    const kind = dockTransitionKind(prev, dock, {
+      resizerActive: Boolean(wb.querySelector(":scope > .resizer:active")),
+      reducedMotion: Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches),
+    });
+    if (kind === "none") return;
+    if (kind === "refit") {
+      const frame = requestAnimationFrame(() => {
+        window.dispatchEvent(new CustomEvent("kavro-resize-end", { detail: wb }));
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    const animHeight = computeDockAnimHeight(layout.dock, wb.clientHeight);
+    if (animHeight > 0) wb.style.setProperty("--dock-anim-height", animHeight + "px");
+    wb.dataset.dockAnimating = "true";
+    const finish = () => {
+      if (!wb.dataset.dockAnimating) return;
+      delete wb.dataset.dockAnimating;
+      wb.style.removeProperty("--dock-anim-height");
+      window.dispatchEvent(new CustomEvent("kavro-resize-end", { detail: wb }));
+    };
+    const timer = window.setTimeout(finish, 230);
+    const dockEl = wb.querySelector(":scope > .dock-space");
+    const onEnd = (event: Event) => {
+      if ((event as TransitionEvent).propertyName === "flex-basis") finish();
+    };
+    dockEl?.addEventListener("transitionend", onEnd);
+    return () => {
+      window.clearTimeout(timer);
+      dockEl?.removeEventListener("transitionend", onEnd);
+      delete wb.dataset.dockAnimating;
+      wb.style.removeProperty("--dock-anim-height");
+    };
+  }, [dock, layout.dock]);
   function toggleFiles() {
     setDock(dock === "collapsed" ? "split" : "collapsed");
   }
@@ -1232,7 +1273,7 @@ function App() {
           add={addHost} addFolder={(parent) => editFolder(undefined, parent)} renameFolder={editFolder} deleteFolder={deleteFolder} moveFolder={moveFolder}
           moveHost={moveHost} collapse={() => setShowLeftPane(false)} openSync={() => setSettingsOpen("sync")} />}
         {showLeftPane && <Resizer label={workspaceView === "commands" ? "调节快捷指令宽度" : "调节资产列表宽度"} axis="x" value={layout.left} min={175} max={380} onChange={(left) => setLayout((current) => ({ ...current, left }))} />}
-        <main className="workbench">
+        <main ref={workbenchRef} className="workbench">
           <div ref={setTerminalSpace} className={dock === "full" ? "terminal-space terminal-suspended" : "terminal-space"}
             inert={dock === "full"} aria-hidden={dock === "full"}>
             <section className="island terminal-island" aria-label="终端工作区" data-terminal={page === "terminal" && Boolean(tab)}

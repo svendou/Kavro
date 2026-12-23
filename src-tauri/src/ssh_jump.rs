@@ -17,7 +17,8 @@ pub fn map_jump_open_result(result: ssh::OpenResult) -> String {
         }
         ssh::OpenResult::Credential { reason } => format!(
             "跳板机认证失败：{}",
-            reason.unwrap_or_else(|| "请先单独连接并保存跳板机凭据，或使用免密私钥/Agent".to_owned())
+            reason
+                .unwrap_or_else(|| "请先单独连接并保存跳板机凭据，或使用免密私钥/Agent".to_owned())
         ),
         ssh::OpenResult::Connected { .. } => "跳板机连接状态异常".to_owned(),
     }

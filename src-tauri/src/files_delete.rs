@@ -88,6 +88,9 @@ mod tests {
 
     #[test]
     fn joins_root_directory_child_cleanly() {
-        assert_eq!(join_safe_remote_path("/", "tmp_dir").as_deref(), Some("/tmp_dir"));
+        assert_eq!(
+            join_safe_remote_path("/", "tmp_dir").as_deref(),
+            Some("/tmp_dir")
+        );
     }
 }

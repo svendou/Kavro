@@ -1,4 +1,3 @@
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 use crate::Reply;
 use rusqlite::{
     hooks::{AuthAction, AuthContext, Authorization},
@@ -7,6 +6,10 @@ use rusqlite::{
     Batch, Connection, OpenFlags,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Instant;
 
 #[derive(Clone, Deserialize)]
@@ -111,13 +114,19 @@ pub fn inspect_with_cancel(
     mut request: DatabaseOpen,
     cancelled: Option<Arc<AtomicBool>>,
 ) -> Reply<DatabaseInfo> {
-    if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+    if cancelled
+        .as_ref()
+        .is_some_and(|f| f.load(Ordering::Relaxed))
+    {
         return Err("查询已取消".into());
     }
     request.read_only = true;
     let db = open_database_with_cancel(&request, cancelled.clone())?;
     let map_err = |e: rusqlite::Error| {
-        if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+        if cancelled
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+        {
             "查询已取消".to_owned()
         } else {
             e.to_string()
@@ -169,7 +178,10 @@ pub fn query_with_cancel(
     offset: usize,
     cancelled: Option<Arc<AtomicBool>>,
 ) -> Reply<QueryResult> {
-    if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+    if cancelled
+        .as_ref()
+        .is_some_and(|f| f.load(Ordering::Relaxed))
+    {
         return Err("查询已取消".into());
     }
     let started = Instant::now();
@@ -181,7 +193,10 @@ pub fn query_with_cancel(
     }
     let db = open_database_with_cancel(&request, cancelled.clone())?;
     let map_err = |e: rusqlite::Error| {
-        if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+        if cancelled
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+        {
             "查询已取消".to_owned()
         } else {
             e.to_string()
@@ -335,7 +350,8 @@ mod cancel_tests {
 
     #[test]
     fn cancels_running_sqlite_query_via_progress_handler() {
-        let path = std::env::temp_dir().join(format!("kavro_cancel_test_{}.db", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("kavro_cancel_test_{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         {
             let conn = Connection::open(&path).unwrap();

@@ -2,7 +2,10 @@ use crate::lock::MutexExt;
 use russh::ChannelMsg;
 use serde::Deserialize;
 use std::{
-    sync::{atomic::{AtomicUsize, Ordering}, Arc},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 use tauri::ipc::Channel;
@@ -55,7 +58,12 @@ impl OutputFlow {
 
     fn send(&self, events: &Channel<TerminalEvent>, bytes: Vec<u8>) -> bool {
         self.pending.fetch_add(bytes.len(), Ordering::Relaxed);
-        events.send(TerminalEvent::Output { bytes, tracked: true }).is_ok()
+        events
+            .send(TerminalEvent::Output {
+                bytes,
+                tracked: true,
+            })
+            .is_ok()
     }
 }
 
@@ -65,14 +73,17 @@ pub enum Input {
 }
 
 pub fn read_input_request<'a>(request: &'a tauri::ipc::Request<'_>) -> Reply<(&'a str, Vec<u8>)> {
-    let id = request.headers().get("x-kavro-terminal-id")
+    let id = request
+        .headers()
+        .get("x-kavro-terminal-id")
         .and_then(|id| id.to_str().ok())
         .ok_or("缺少终端 ID")?;
     let bytes = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
         // Some WebViews fall back to the postMessage transport.
-        tauri::ipc::InvokeBody::Json(data) => Vec::<u8>::deserialize(data)
-            .map_err(|_| "终端输入不是字节流")?,
+        tauri::ipc::InvokeBody::Json(data) => {
+            Vec::<u8>::deserialize(data).map_err(|_| "终端输入不是字节流")?
+        }
     };
     Ok((id, bytes))
 }
@@ -87,7 +98,10 @@ pub async fn send(id: &str, window: &str, input: Input, state: &Workspace) -> Re
         .filter(|session| session.window == window && !*session.shutdown.borrow())
         .map(|session| session.input.clone())
         .ok_or("终端已关闭")?;
-    sender.send(input).await.map_err(|_| "终端已关闭".to_owned())
+    sender
+        .send(input)
+        .await
+        .map_err(|_| "终端已关闭".to_owned())
 }
 
 async fn wait_for_ssh_reply(
@@ -201,11 +215,12 @@ pub async fn open_ssh(
             let _ = events.send(TerminalEvent::Startup(StartupStage::PtyReady));
             Ok::<(), String>(())
         };
-        let probe_shell = async {
-            Ok(enhanced && container.is_none() && remote.uses_bash().await)
-        };
+        let probe_shell = async { Ok(enhanced && container.is_none() && remote.uses_bash().await) };
         let ((), use_bash) = tokio::try_join!(prepare_pty, probe_shell)?;
-        state.0.lock_recover().validate_terminal_start(window, reused)?;
+        state
+            .0
+            .lock_recover()
+            .validate_terminal_start(window, reused)?;
         let _ = events.send(TerminalEvent::Startup(StartupStage::StartingShell));
         if let Some(container) = container {
             let command = format!("docker exec -it {container} sh -c 'command -v bash >/dev/null && exec bash; exec sh'");
@@ -214,8 +229,16 @@ pub async fn open_ssh(
                 .await
                 .map_err(|error| error.to_string())?;
         } else if use_bash {
-            let compact_prompt = if compact_prompt { "kavro_compact_prompt=1\n" } else { "" };
-            let file_colors = if follow_file_colors { "kavro_follow_file_colors=1\n" } else { "" };
+            let compact_prompt = if compact_prompt {
+                "kavro_compact_prompt=1\n"
+            } else {
+                ""
+            };
+            let file_colors = if follow_file_colors {
+                "kavro_follow_file_colors=1\n"
+            } else {
+                ""
+            };
             channel
                 .exec(
                     true,
@@ -274,7 +297,9 @@ pub async fn open_ssh(
                 let (send, receive) = async_mpsc::channel(64);
                 let warnings = events.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(error) = write_terminal_log(path, log_host, plain_logs, receive).await {
+                    if let Err(error) =
+                        write_terminal_log(path, log_host, plain_logs, receive).await
+                    {
                         let _ = warnings.send(TerminalEvent::Warning {
                             message: format!("终端日志写入失败 · {error}"),
                         });
@@ -314,7 +339,7 @@ pub async fn open_ssh(
                 true
             }
             None | Some(ChannelMsg::Close) => false,
-            _ => true
+            _ => true,
         };
         let graceful = loop {
             if output_flow.can_read(blocked_since.is_some()) {
@@ -323,14 +348,17 @@ pub async fn open_ssh(
                 blocked_since = Some(Instant::now());
             }
             let deadline = last_flush + OUTPUT_BATCH_INTERVAL;
-            if !output.is_empty() && blocked_since.is_none()
+            if !output.is_empty()
+                && blocked_since.is_none()
                 && (output.len() >= OUTPUT_BATCH_BYTES || Instant::now() >= deadline)
             {
                 let mut remaining = Vec::new();
                 if output.len() > OUTPUT_BATCH_BYTES {
                     remaining = output.split_off(OUTPUT_BATCH_BYTES);
                 }
-                if !output_flow.send(&events, std::mem::replace(&mut output, remaining)) { break false; }
+                if !output_flow.send(&events, std::mem::replace(&mut output, remaining)) {
+                    break false;
+                }
                 last_flush = Instant::now();
                 continue;
             }
@@ -362,15 +390,26 @@ pub async fn open_ssh(
         if graceful {
             let _ = tokio::time::timeout(EXIT_GRACE - EXIT_INTERRUPT_DELAY, async {
                 // Cancel the current line before typing exit so its text cannot be appended to a draft command.
-                if writer.data_bytes(&b"\x03"[..]).await.is_err() { return; }
-                tokio::time::sleep(EXIT_INTERRUPT_DELAY).await;
-                if writer.data_bytes(&b"exit\r"[..]).await.is_err() { return; }
-                while collect(reader.wait().await, &mut output) {
-                    if !output.is_empty() && output_flow.can_read(false)
-                        && !output_flow.send(&events, std::mem::take(&mut output)) { break; }
-                    if output.len() >= MAX_BUFFERED_OUTPUT { break; }
+                if writer.data_bytes(&b"\x03"[..]).await.is_err() {
+                    return;
                 }
-            }).await;
+                tokio::time::sleep(EXIT_INTERRUPT_DELAY).await;
+                if writer.data_bytes(&b"exit\r"[..]).await.is_err() {
+                    return;
+                }
+                while collect(reader.wait().await, &mut output) {
+                    if !output.is_empty()
+                        && output_flow.can_read(false)
+                        && !output_flow.send(&events, std::mem::take(&mut output))
+                    {
+                        break;
+                    }
+                    if output.len() >= MAX_BUFFERED_OUTPUT {
+                        break;
+                    }
+                }
+            })
+            .await;
         }
         if !output.is_empty() {
             let _ = output_flow.send(&events, output);

@@ -251,8 +251,16 @@ fn encode_base64(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -281,7 +289,8 @@ async fn redis_scan(p: &Profile, object: Option<&str>, pattern: &str) -> ResultP
                     .query_async(&mut conn)
                     .await?;
                 let is_plain_text = std::str::from_utf8(&bytes).is_ok_and(|s| {
-                    !s.bytes().any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
+                    !s.bytes()
+                        .any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
                 });
                 if is_plain_text {
                     let mut value = String::from_utf8_lossy(&bytes).into_owned();

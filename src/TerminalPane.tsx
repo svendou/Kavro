@@ -792,8 +792,10 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
     }
     function scheduleFit() {
       if (!visibleRef.current || fitFrame) return;
+      if (element?.closest('.workbench[data-dock-animating="true"]')) return;
       fitFrame = requestAnimationFrame(() => {
         fitFrame = 0;
+        if (element?.closest('.workbench[data-dock-animating="true"]')) return;
         fitToPanel();
       });
     }

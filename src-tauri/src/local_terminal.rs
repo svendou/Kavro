@@ -91,7 +91,11 @@ fn shell(home: Option<PathBuf>) -> CommandBuilder {
         .filter(|path| path.is_file())
         .map(|path| {
             let mut command = CommandBuilder::new(path);
-            command.args(["-NoLogo", "-NoExit", "-Command", r#"
+            command.args([
+                "-NoLogo",
+                "-NoExit",
+                "-Command",
+                r#"
 $global:__kavroPrompt = (Get-Command prompt -CommandType Function).ScriptBlock
 function global:prompt {
     $promptText = & $global:__kavroPrompt
@@ -103,7 +107,8 @@ function global:prompt {
     }
     $promptText
 }
-"#]);
+"#,
+            ]);
             command
         })
         .unwrap_or_else(CommandBuilder::new_default_prog);

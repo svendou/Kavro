@@ -234,7 +234,10 @@ async fn read_backup(client: &Client, backup: &BackupFile, token: &str) -> Reply
     url.query_pairs_mut().append_pair("ref", &backup.branch);
     let response = client
         .get(url)
-        .header(reqwest::header::ACCEPT, "application/vnd.github.object+json")
+        .header(
+            reqwest::header::ACCEPT,
+            "application/vnd.github.object+json",
+        )
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .bearer_auth(token)
         .send()
@@ -271,7 +274,10 @@ async fn read_backup(client: &Client, backup: &BackupFile, token: &str) -> Reply
     } else {
         return Err("同步文件格式无效".into());
     };
-    Ok(Some(Snapshot { sha: sha.to_owned(), content }))
+    Ok(Some(Snapshot {
+        sha: sha.to_owned(),
+        content,
+    }))
 }
 
 fn validate_backup_size(data: &Value) -> Reply<()> {
@@ -284,7 +290,10 @@ fn validate_backup_size(data: &Value) -> Reply<()> {
 
 fn backup_content(data: &Value) -> Reply<String> {
     let encoded = data["content"].as_str().ok_or("同步文件格式无效")?;
-    let content: String = encoded.chars().filter(|character| !character.is_ascii_whitespace()).collect();
+    let content: String = encoded
+        .chars()
+        .filter(|character| !character.is_ascii_whitespace())
+        .collect();
     if content.is_empty() || content.len() > MAX_ENCODED_FILE {
         return Err("同步文件为空或超过 8 MiB".into());
     }
@@ -302,8 +311,12 @@ pub async fn github_write(
 ) -> Reply<()> {
     let unpadded = content.trim_end_matches('=');
     let padding = content.len() - unpadded.len();
-    if content.is_empty() || content.len() % 4 != 0 || padding > 2
-        || !unpadded.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+    if content.is_empty()
+        || content.len() % 4 != 0
+        || padding > 2
+        || !unpadded
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
     {
         return Err("同步文件编码无效".into());
     }
@@ -405,7 +418,9 @@ pub struct SavedGitHub {
     repository: Option<String>,
 }
 
-pub async fn lock_saved_account(expected: &SavedGitHub) -> Reply<tokio::sync::MutexGuard<'static, ()>> {
+pub async fn lock_saved_account(
+    expected: &SavedGitHub,
+) -> Reply<tokio::sync::MutexGuard<'static, ()>> {
     let guard = ACCOUNT_LOCK.lock().await;
     if saved_account(None, None, true).await?.as_ref() != Some(expected) {
         return Err("GitHub 连接已变化，请重新打开同步设置。".into());
@@ -433,7 +448,11 @@ pub async fn github_saved_token(
     Ok(result)
 }
 
-async fn saved_account(save: Option<String>, repository: Option<String>, background: bool) -> Reply<Option<SavedGitHub>> {
+async fn saved_account(
+    save: Option<String>,
+    repository: Option<String>,
+    background: bool,
+) -> Reply<Option<SavedGitHub>> {
     crate::credentials::with_keychain(background, move || {
         static CACHE: std::sync::Mutex<Option<SavedGitHub>> = std::sync::Mutex::new(None);
         let mut cache = CACHE.lock_recover();
@@ -454,18 +473,29 @@ async fn saved_account(save: Option<String>, repository: Option<String>, backgro
             }
             let repository = repository.ok_or("请先选择 GitHub 同步仓库")?;
             repo_url(&repository)?;
-            let saved = SavedGitHub { token: value, repository: Some(repository) };
+            let saved = SavedGitHub {
+                token: value,
+                repository: Some(repository),
+            };
             let encoded = serde_json::to_string(&saved).map_err(|error| error.to_string())?;
-            entry.set_password(&encoded).map_err(|_| "无法保存 GitHub 令牌")?;
+            entry
+                .set_password(&encoded)
+                .map_err(|_| "无法保存 GitHub 令牌")?;
             *cache = Some(saved.clone());
             return Ok(Some(saved));
         }
         let result = match entry.get_password() {
             Ok(value) if value.starts_with('{') => serde_json::from_str(&value)
-                .map(Some).map_err(|_| "已保存的 GitHub 账户信息无效".into()),
-            Ok(value) => Ok(Some(SavedGitHub { token: value, repository: None })),
+                .map(Some)
+                .map_err(|_| "已保存的 GitHub 账户信息无效".into()),
+            Ok(value) => Ok(Some(SavedGitHub {
+                token: value,
+                repository: None,
+            })),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err("无法读取已保存的 GitHub 令牌，请在同步设置中重新读取系统凭据".to_owned()),
+            Err(_) => {
+                Err("无法读取已保存的 GitHub 令牌，请在同步设置中重新读取系统凭据".to_owned())
+            }
         }?;
         *cache = result.clone();
         Ok(result)
@@ -474,7 +504,10 @@ async fn saved_account(save: Option<String>, repository: Option<String>, backgro
 }
 
 #[tauri::command]
-pub async fn sync_saved_passphrase(save: Option<String>, background: Option<bool>) -> Reply<Option<String>> {
+pub async fn sync_saved_passphrase(
+    save: Option<String>,
+    background: Option<bool>,
+) -> Reply<Option<String>> {
     let background = background.unwrap_or(false) && save.is_none();
     crate::credentials::with_keychain(background, move || {
         static CACHE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);

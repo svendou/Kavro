@@ -3,7 +3,6 @@
 mod credentials;
 mod database;
 mod db_cancel;
-mod remote_db;
 mod docker;
 mod files;
 mod files_delete;
@@ -11,6 +10,7 @@ mod files_scan;
 mod github;
 mod latency;
 mod lock;
+mod remote_db;
 use lock::MutexExt;
 mod local_terminal;
 mod logs;
@@ -66,7 +66,9 @@ impl SessionRegistry {
         if !self.accepts_terminals(window) {
             return Err("窗口已关闭".into());
         }
-        if reused.is_some_and(|(profile, generation)| self.credential_generation(profile) != generation) {
+        if reused
+            .is_some_and(|(profile, generation)| self.credential_generation(profile) != generation)
+        {
             return Err("SSH 凭据已更改，请重新连接".into());
         }
         Ok(())
@@ -107,16 +109,28 @@ impl SessionRegistry {
 struct Workspace(Mutex<SessionRegistry>);
 
 #[derive(Default)]
-struct Transfers(Mutex<HashMap<String, ActiveTransfer>>, Mutex<HashMap<String, files::Flow>>);
+struct Transfers(
+    Mutex<HashMap<String, ActiveTransfer>>,
+    Mutex<HashMap<String, files::Flow>>,
+);
 
 impl Transfers {
     fn flow(&self, label: &str) -> files::Flow {
-        self.1.lock_recover().entry(label.to_string()).or_default().clone()
+        self.1
+            .lock_recover()
+            .entry(label.to_string())
+            .or_default()
+            .clone()
     }
 }
 
 #[tauri::command]
-fn configure_flow(paused: bool, limit: u64, window: WebviewWindow, transfers: State<'_, Transfers>) {
+fn configure_flow(
+    paused: bool,
+    limit: u64,
+    window: WebviewWindow,
+    transfers: State<'_, Transfers>,
+) {
     transfers.flow(window.label()).configure(paused, limit);
 }
 
@@ -276,7 +290,9 @@ fn reveal_workspace(window: WebviewWindow) -> Reply<()> {
 fn startup_fallback(window: WebviewWindow) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-        if matches!(window.is_visible(), Ok(false)) { let _ = window.show(); }
+        if matches!(window.is_visible(), Ok(false)) {
+            let _ = window.show();
+        }
     });
 }
 
@@ -330,45 +346,58 @@ fn window_bounds(window: WebviewWindow) -> Reply<Option<WindowBounds>> {
     }))
 }
 
-fn overlap(bounds: WindowBounds, origin: (i32,i32), size: (u32,u32), scale: f64) -> i64 {
+fn overlap(bounds: WindowBounds, origin: (i32, i32), size: (u32, u32), scale: f64) -> i64 {
     let Some(p) = bounds.position else { return 0 };
-    let length = |a:i32, width:u32, b:i32, span:u32| {
+    let length = |a: i32, width: u32, b: i32, span: u32| {
         let start = i64::from(a);
         let edge = i64::from(b);
-        ((start + (width.min(16384) as f64 * scale).round() as i64)
-            .min(edge + i64::from(span)) - start.max(edge)).max(0)
+        ((start + (width.min(16384) as f64 * scale).round() as i64).min(edge + i64::from(span))
+            - start.max(edge))
+        .max(0)
     };
-    length(p.x,bounds.width,origin.0,size.0) * length(p.y,bounds.height,origin.1,size.1)
+    length(p.x, bounds.width, origin.0, size.0) * length(p.y, bounds.height, origin.1, size.1)
 }
 
 #[test]
 fn window_overlapping_scaled_secondary_screen() {
-    let saved = WindowBounds {width:1000,height:600,position:Some(WindowPosition{x:-10,y:20})};
-    assert!(overlap(saved,(0,0),(1920,1080),1.5) > overlap(saved,(-1600,0),(1600,900),1.0));
-    assert_eq!(overlap(saved,(2000,0),(1920,1080),1.0),0);
+    let saved = WindowBounds {
+        width: 1000,
+        height: 600,
+        position: Some(WindowPosition { x: -10, y: 20 }),
+    };
+    assert!(
+        overlap(saved, (0, 0), (1920, 1080), 1.5) > overlap(saved, (-1600, 0), (1600, 900), 1.0)
+    );
+    assert_eq!(overlap(saved, (2000, 0), (1920, 1080), 1.0), 0);
 }
 
-#[cfg(target_os="windows")]
-fn frame_path(window:&WebviewWindow)->Option<std::path::PathBuf>{
-    let dir=window.app_handle().path().app_local_data_dir().ok()?;
-    Some(dir.join(if window.label()=="main" {"main-frame.json"} else {"ssh-frame.json"}))
+#[cfg(target_os = "windows")]
+fn frame_path(window: &WebviewWindow) -> Option<std::path::PathBuf> {
+    let dir = window.app_handle().path().app_local_data_dir().ok()?;
+    Some(dir.join(if window.label() == "main" {
+        "main-frame.json"
+    } else {
+        "ssh-frame.json"
+    }))
 }
 
 #[tauri::command]
 fn forget_frame(window: WebviewWindow) -> Reply<()> {
-    #[cfg(target_os="windows")]
+    #[cfg(target_os = "windows")]
     {
-        let frame=window_bounds(window.clone())?;
-        window.state::<settings::Config>().reset_frame(window.label(),frame);
+        let frame = window_bounds(window.clone())?;
+        window
+            .state::<settings::Config>()
+            .reset_frame(window.label(), frame);
     }
-    #[cfg(target_os="windows")]
-    if let Some(path)=frame_path(&window) {
+    #[cfg(target_os = "windows")]
+    if let Some(path) = frame_path(&window) {
         match std::fs::remove_file(path) {
-            Err(e) if e.kind()!=std::io::ErrorKind::NotFound => return Err(e.to_string()),
-            _=>{}
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
         }
     }
-    let _=window;
+    let _ = window;
     Ok(())
 }
 
@@ -379,11 +408,13 @@ async fn apply_window_preset(
     bounds: Option<WindowBounds>,
     restore_local: Option<bool>,
 ) -> Reply<()> {
-    #[cfg(not(target_os="windows"))]
+    #[cfg(not(target_os = "windows"))]
     let _ = restore_local;
-    #[cfg(target_os="windows")]
-    let bounds=bounds.or_else(||{
-        if restore_local!=Some(true) {return None;}
+    #[cfg(target_os = "windows")]
+    let bounds = bounds.or_else(|| {
+        if restore_local != Some(true) {
+            return None;
+        }
         serde_json::from_slice(&std::fs::read(frame_path(&window)?).ok()?).ok()
     });
     let minimum = tauri::LogicalSize::<f64>::new(820.0, 570.0);
@@ -412,11 +443,19 @@ async fn apply_window_preset(
     let position = bounds.and_then(|bounds| bounds.position);
     let saved_monitor = bounds.and_then(|saved| {
         let monitors = window.available_monitors().ok()?;
-        monitors.into_iter().filter_map(|monitor| {
-            let area = overlap(saved,(monitor.position().x,monitor.position().y),
-                (monitor.size().width,monitor.size().height),monitor.scale_factor());
-            (area > 0).then_some((area,monitor))
-        }).max_by_key(|(area,_)| *area).map(|(_,monitor)| monitor)
+        monitors
+            .into_iter()
+            .filter_map(|monitor| {
+                let area = overlap(
+                    saved,
+                    (monitor.position().x, monitor.position().y),
+                    (monitor.size().width, monitor.size().height),
+                    monitor.scale_factor(),
+                );
+                (area > 0).then_some((area, monitor))
+            })
+            .max_by_key(|(area, _)| *area)
+            .map(|(_, monitor)| monitor)
     });
     let restore_position = saved_monitor.is_some();
     let monitor = saved_monitor
@@ -455,11 +494,19 @@ async fn apply_window_preset(
             // Keep a draggable strip on screen even if the user moved a full-sized window.
             let grip = (160.0 * scale) as i32;
             let x = position.x.clamp(
-                work.position.x.saturating_sub((size.width as i32 - grip).max(0)),
-                work.position.x.saturating_add((available.width as i32 - grip).max(0)),
+                work.position
+                    .x
+                    .saturating_sub((size.width as i32 - grip).max(0)),
+                work.position
+                    .x
+                    .saturating_add((available.width as i32 - grip).max(0)),
             );
-            let y = position.y.clamp(work.position.y,
-                work.position.y.saturating_add((available.height as i32 - (60.0 * scale) as i32).max(0)));
+            let y = position.y.clamp(
+                work.position.y,
+                work.position
+                    .y
+                    .saturating_add((available.height as i32 - (60.0 * scale) as i32).max(0)),
+            );
             // Some Wayland compositors choose the window position themselves.
             let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
         }
@@ -483,9 +530,11 @@ async fn apply_window_preset(
     if !restore_position {
         let _ = window.center();
     }
-    #[cfg(target_os="windows")]
+    #[cfg(target_os = "windows")]
     if let Ok(Some(frame)) = window_bounds(window.clone()) {
-        window.state::<settings::Config>().initial_frame(window.label(), frame);
+        window
+            .state::<settings::Config>()
+            .initial_frame(window.label(), frame);
     }
     Ok(())
 }
@@ -573,7 +622,8 @@ async fn update_mac_shortcuts(window: WebviewWindow, shortcuts: [String; 4]) -> 
     if window.is_focused().unwrap_or(false) || window.label() == "main" {
         let menu = window.state::<MacShortcuts>();
         for item in &menu.0 {
-            item.set_accelerator(None::<&str>).map_err(|error| error.to_string())?;
+            item.set_accelerator(None::<&str>)
+                .map_err(|error| error.to_string())?;
         }
         for (item, shortcut) in menu.0.iter().zip(shortcuts) {
             item.set_accelerator(Some(shortcut.replace("Meta+", "Cmd+")))
@@ -590,11 +640,35 @@ fn install_mac_menu(app: &AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     use tauri::Emitter;
 
-    let settings = MenuItem::with_id(app, "kavro-settings", "设置…", true, Some("CmdOrCtrl+Comma"))?;
-    let close_tab = MenuItem::with_id(app, "kavro-close-tab", "关闭标签", true, Some("CmdOrCtrl+W"))?;
-    let new_host = MenuItem::with_id(app, "kavro-new-host", "新建连接…", true, Some("CmdOrCtrl+Shift+N"))?;
+    let settings = MenuItem::with_id(
+        app,
+        "kavro-settings",
+        "设置…",
+        true,
+        Some("CmdOrCtrl+Comma"),
+    )?;
+    let close_tab = MenuItem::with_id(
+        app,
+        "kavro-close-tab",
+        "关闭标签",
+        true,
+        Some("CmdOrCtrl+W"),
+    )?;
+    let new_host = MenuItem::with_id(
+        app,
+        "kavro-new-host",
+        "新建连接…",
+        true,
+        Some("CmdOrCtrl+Shift+N"),
+    )?;
     let new_tab = MenuItem::with_id(app, "kavro-new-tab", "新建标签", true, Some("CmdOrCtrl+T"))?;
-    let fullscreen = MenuItem::with_id(app, "kavro-fullscreen", "切换全屏", true, Some("Ctrl+CmdOrCtrl+F"))?;
+    let fullscreen = MenuItem::with_id(
+        app,
+        "kavro-fullscreen",
+        "切换全屏",
+        true,
+        Some("Ctrl+CmdOrCtrl+F"),
+    )?;
     let app_items = Submenu::with_items(
         app,
         "Kavro",
@@ -880,7 +954,10 @@ async fn open_ssh(
         }
     }
     let generation = identity.as_ref().map_or(0, |identity| {
-        state.0.lock_recover().credential_generation(&identity.profile)
+        state
+            .0
+            .lock_recover()
+            .credential_generation(&identity.profile)
     });
     let (mut remote, credential_warning) = match ssh::Remote::connect(host, report).await? {
         Ok(result) => result,
@@ -958,12 +1035,29 @@ async fn terminal_resize(
     window: WebviewWindow,
     state: State<'_, Workspace>,
 ) -> Reply<()> {
-    terminal::send(&id, window.label(), terminal::Input::Resize(cols, rows), &state).await
+    terminal::send(
+        &id,
+        window.label(),
+        terminal::Input::Resize(cols, rows),
+        &state,
+    )
+    .await
 }
 
 #[tauri::command]
-fn acknowledge_terminal_output(id: String, bytes: usize, window: WebviewWindow, state: State<'_, Workspace>) {
-    if let Some(session) = state.0.lock_recover().entries.get(&id).filter(|entry| entry.window == window.label()) {
+fn acknowledge_terminal_output(
+    id: String,
+    bytes: usize,
+    window: WebviewWindow,
+    state: State<'_, Workspace>,
+) {
+    if let Some(session) = state
+        .0
+        .lock_recover()
+        .entries
+        .get(&id)
+        .filter(|entry| entry.window == window.label())
+    {
         session.output_flow.acknowledge(bytes);
     }
 }
@@ -1007,7 +1101,10 @@ async fn list_files(
         result = read => result,
     };
     let mut current = reads.0.lock_recover();
-    if current.get(&key).is_some_and(|entry| Arc::ptr_eq(entry, &cancel)) {
+    if current
+        .get(&key)
+        .is_some_and(|entry| Arc::ptr_eq(entry, &cancel))
+    {
         current.remove(&key);
     }
     result
@@ -1023,22 +1120,37 @@ struct ClipboardFile {
 #[tauri::command]
 async fn read_clipboard_files() -> Reply<Vec<ClipboardFile>> {
     tauri::async_runtime::spawn_blocking(|| {
-        let mut clipboard = arboard::Clipboard::new()
-            .map_err(|error| format!("无法读取系统剪贴板 · {error}"))?;
+        let mut clipboard =
+            arboard::Clipboard::new().map_err(|error| format!("无法读取系统剪贴板 · {error}"))?;
         let paths = match clipboard.get().file_list() {
             Ok(paths) => paths,
             Err(arboard::Error::ContentNotAvailable) => return Ok(Vec::new()),
             Err(error) => return Err(format!("无法读取剪贴板文件 · {error}")),
         };
         let mut seen = HashSet::new();
-        paths.into_iter().filter(|path| seen.insert(path.clone())).map(|path| {
-            let name = path.file_name().and_then(|name| name.to_str())
-                .filter(|name| files::valid_name(name)).ok_or("剪贴板包含不支持的文件名")?;
-            let local_dir = path.parent().filter(|parent| parent.is_absolute())
-                .and_then(|parent| parent.to_str()).ok_or("剪贴板包含无效的本地路径")?;
-            Ok(ClipboardFile { name: name.to_owned(), local_dir: local_dir.to_owned() })
-        }).collect()
-    }).await.map_err(|error| error.to_string())?
+        paths
+            .into_iter()
+            .filter(|path| seen.insert(path.clone()))
+            .map(|path| {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| files::valid_name(name))
+                    .ok_or("剪贴板包含不支持的文件名")?;
+                let local_dir = path
+                    .parent()
+                    .filter(|parent| parent.is_absolute())
+                    .and_then(|parent| parent.to_str())
+                    .ok_or("剪贴板包含无效的本地路径")?;
+                Ok(ClipboardFile {
+                    name: name.to_owned(),
+                    local_dir: local_dir.to_owned(),
+                })
+            })
+            .collect()
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1049,7 +1161,7 @@ async fn folder_sizes(
     window: WebviewWindow,
     state: State<'_, Workspace>,
     transfers: State<'_, Transfers>,
-) -> Reply<Vec<(usize,u64)>> {
+) -> Reply<Vec<(usize, u64)>> {
     let remote = id.as_deref().map(|id| state.remote(id)).transpose()?;
     let cancel = CancellationToken::new();
     register_transfer(&transfers, &token, window.label(), &cancel)?;
@@ -1068,28 +1180,57 @@ async fn folder_sizes(
     result
 }
 
-fn register_transfer(transfers: &Transfers, token: &str, window: &str, cancel: &CancellationToken) -> Reply<()> {
+fn register_transfer(
+    transfers: &Transfers,
+    token: &str,
+    window: &str,
+    cancel: &CancellationToken,
+) -> Reply<()> {
     let mut active = transfers.0.lock_recover();
     if active.contains_key(token) {
         return Err("传输已在进行".into());
     }
-    active.insert(token.to_owned(), ActiveTransfer { window: window.to_owned(), cancel: cancel.clone() });
+    active.insert(
+        token.to_owned(),
+        ActiveTransfer {
+            window: window.to_owned(),
+            cancel: cancel.clone(),
+        },
+    );
     Ok(())
 }
 
 #[tauri::command]
 async fn upload_batch(
-    id: String, local_dir: String, remote_dir: String, names: Vec<String>, token: String,
-    window: WebviewWindow, progress: Channel<files::Progress>, states: Channel<(usize, String)>,
-    state: State<'_, Workspace>, transfers: State<'_, Transfers>,
+    id: String,
+    local_dir: String,
+    remote_dir: String,
+    names: Vec<String>,
+    token: String,
+    window: WebviewWindow,
+    progress: Channel<files::Progress>,
+    states: Channel<(usize, String)>,
+    state: State<'_, Workspace>,
+    transfers: State<'_, Transfers>,
 ) -> Reply<Vec<Option<String>>> {
     let remote = state.remote(&id)?;
     let cancel = CancellationToken::new();
     register_transfer(&transfers, &token, window.label(), &cancel)?;
     let result = async {
-        files::upload_batch(remote.sftp().await?, &remote.host_fingerprint, &local_dir,
-            &remote_dir, names, progress, Some(states), transfers.flow(window.label()).for_session(&remote), &cancel).await
-    }.await;
+        files::upload_batch(
+            remote.sftp().await?,
+            &remote.host_fingerprint,
+            &local_dir,
+            &remote_dir,
+            names,
+            progress,
+            Some(states),
+            transfers.flow(window.label()).for_session(&remote),
+            &cancel,
+        )
+        .await
+    }
+    .await;
     transfers.0.lock_recover().remove(&token);
     result
 }
@@ -1175,7 +1316,8 @@ async fn delete_files(
 ) -> Reply<Vec<Option<String>>> {
     let remote = id.as_deref().map(|id| state.remote(id)).transpose()?;
     if let Some(remote) = &remote {
-        if let Some(errors) = files_delete::try_fast_remote_delete(remote, &directory, &items).await {
+        if let Some(errors) = files_delete::try_fast_remote_delete(remote, &directory, &items).await
+        {
             let total = errors.len();
             let _ = progress.send(files::DeleteProgress {
                 processed: total,
@@ -1381,7 +1523,8 @@ async fn exit_terminals(app: &AppHandle, label: Option<&str>) {
             waiting.spawn(async move { shutdown.closed().await });
         }
     }
-    app.state::<local_terminal::LocalTerminals>().request_exit(label, &mut waiting);
+    app.state::<local_terminal::LocalTerminals>()
+        .request_exit(label, &mut waiting);
     let _ = tokio::time::timeout(EXIT_GRACE, async {
         while waiting.join_next().await.is_some() {}
     })
@@ -1420,7 +1563,9 @@ fn main() {
         .manage(DirectoryReads::default())
         .manage(DroppedFiles::default())
         .setup(|app| {
-            if let Ok(dir) = app.path().app_local_data_dir() { storage::init(dir); }
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                storage::init(dir);
+            }
             #[cfg(target_os = "macos")]
             install_mac_menu(app.handle())?;
             #[cfg(target_os = "windows")]
@@ -1428,7 +1573,11 @@ fn main() {
                 startup_fallback(window.clone());
                 window.set_decorations(false)?;
                 if let Ok(handle) = window.hwnd() {
-                    window_chrome::round_corners(handle.0, true, window.scale_factor().unwrap_or(1.0));
+                    window_chrome::round_corners(
+                        handle.0,
+                        true,
+                        window.scale_factor().unwrap_or(1.0),
+                    );
                 }
             }
             app.state::<Workspace>()
@@ -1441,10 +1590,18 @@ fn main() {
         })
         .on_window_event(|window, event| {
             #[cfg(target_os = "windows")]
-            if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            if matches!(
+                event,
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+            ) {
                 if let Ok(handle) = window.hwnd() {
-                    let rounded = !window.is_maximized().unwrap_or(false) && !window.is_fullscreen().unwrap_or(false);
-                    window_chrome::round_corners(handle.0, rounded, window.scale_factor().unwrap_or(1.0));
+                    let rounded = !window.is_maximized().unwrap_or(false)
+                        && !window.is_fullscreen().unwrap_or(false);
+                    window_chrome::round_corners(
+                        handle.0,
+                        rounded,
+                        window.scale_factor().unwrap_or(1.0),
+                    );
                 }
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -1454,10 +1611,13 @@ fn main() {
                 if sessions.closing.insert(window.label().into()) && !sessions.quitting {
                     let window = window.clone();
                     tauri::async_runtime::spawn(async move {
-                        #[cfg(target_os="windows")]
-                        if let Some(view)=window.app_handle().get_webview_window(window.label()) {
-                            if let Ok(Some(bounds))=window_bounds(view.clone()) {
-                                if let Err(error)=window.state::<settings::Config>().remember_frame(window.label(),bounds,frame_path(&view)) {
+                        #[cfg(target_os = "windows")]
+                        if let Some(view) = window.app_handle().get_webview_window(window.label()) {
+                            if let Ok(Some(bounds)) = window_bounds(view.clone()) {
+                                if let Err(error) = window
+                                    .state::<settings::Config>()
+                                    .remember_frame(window.label(), bounds, frame_path(&view))
+                                {
                                     eprintln!("Window state: {error}");
                                 }
                             }
@@ -1477,7 +1637,9 @@ fn main() {
             }
             if matches!(event, WindowEvent::Destroyed) {
                 remote_db::sessions::close(window.label(), None);
-                window.state::<settings::Config>().window_destroyed(window.label());
+                window
+                    .state::<settings::Config>()
+                    .window_destroyed(window.label());
                 let state = window.state::<Workspace>();
                 let mut sessions = state.0.lock_recover();
                 sessions.windows.remove(window.label());
@@ -1486,14 +1648,26 @@ fn main() {
                     .entries
                     .retain(|_, session| session.window != window.label());
                 drop(sessions);
-                window.state::<local_terminal::LocalTerminals>().close(Some(window.label()));
+                window
+                    .state::<local_terminal::LocalTerminals>()
+                    .close(Some(window.label()));
                 window.state::<logs::Streams>().close_window(window.label());
-                window.state::<DirectoryReads>().0.lock_recover().retain(|(label, _), cancel| {
-                    if label != window.label() { return true; }
-                    cancel.notify_one();
-                    false
-                });
-                window.state::<Transfers>().1.lock_recover().remove(window.label());
+                window
+                    .state::<DirectoryReads>()
+                    .0
+                    .lock_recover()
+                    .retain(|(label, _), cancel| {
+                        if label != window.label() {
+                            return true;
+                        }
+                        cancel.notify_one();
+                        false
+                    });
+                window
+                    .state::<Transfers>()
+                    .1
+                    .lock_recover()
+                    .remove(window.label());
                 for transfer in window.state::<Transfers>().0.lock_recover().values() {
                     if transfer.window == window.label() {
                         transfer.cancel.cancel();

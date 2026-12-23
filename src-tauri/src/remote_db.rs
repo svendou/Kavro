@@ -380,8 +380,10 @@ macro_rules! read_page {
                             Some(match std::str::from_utf8(v) {
                                 Ok(s)
                                     if !binary
-                                        || (!matches!(row.column(i).type_info().name(), "BYTEA")
-                                            && !s.contains('\0')) =>
+                                        || (!matches!(
+                                            row.column(i).type_info().name(),
+                                            "BYTEA"
+                                        ) && !s.contains('\0')) =>
                                 {
                                     s.to_owned()
                                 }
@@ -580,8 +582,10 @@ async fn write(pool: Pools, sql: String) -> Result<Page, String> {
                                             | "VARBINARY"
                                             | "MEDIUMBLOB"
                                             | "TINYBLOB"
-                                    ) || (!matches!(row.column(i).type_info().name(), "BYTEA")
-                                        && !text.contains('\0')) =>
+                                    ) || (!matches!(
+                                        row.column(i).type_info().name(),
+                                        "BYTEA"
+                                    ) && !text.contains('\0')) =>
                                 {
                                     text.to_owned()
                                 }
@@ -671,8 +675,7 @@ pub async fn remote_read(
                 }
             }
         },
-    )
-;
+    );
     let mut page = if let Some(notify) = cancel_notify {
         tokio::select! {
             _ = notify.notified() => return Err("查询已取消".to_owned()),
@@ -729,7 +732,12 @@ mod tests {
         );
         assert!(select("DELETE FROM t", 0, false).is_err());
         assert!(select("EXPLAIN ANALYZE SELECT 1", 0, false).is_err());
-        assert!(select("WITH gone AS (DELETE FROM t RETURNING id) SELECT * FROM gone", 0, false).is_err());
+        assert!(select(
+            "WITH gone AS (DELETE FROM t RETURNING id) SELECT * FROM gone",
+            0,
+            false
+        )
+        .is_err());
     }
     #[test]
     fn host_validation_accepts_ipv6_and_rejects_spaces() {

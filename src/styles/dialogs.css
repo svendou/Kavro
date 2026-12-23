@@ -160,9 +160,15 @@
 .resizer.x::before { inset: 0 -3.5px; }
 .resizer.y::before { inset: -3.5px 0; }
 .workbench { position: relative; gap: 0; }
-.dock-space.split { flex: 0 0 min(var(--dock-height), 61%); min-height: 160px; }
+.dock-space.split { flex: 0 0 min(var(--dock-height), 61%); }
 .dock-space:where(.split, .collapsed) {
   overflow: hidden;
+  transition: flex-basis 200ms cubic-bezier(.22, 1, .36, 1);
+  will-change: flex-basis;
+}
+.workbench[data-dock-animating="true"] > .dock-space > .file-dock {
+  flex: none;
+  height: var(--dock-anim-height, 100%);
 }
 .workbench:has(> .resizer:active) .dock-space { transition: none; }
 .file-browser { container-type: inline-size; }

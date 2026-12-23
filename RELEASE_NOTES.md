@@ -1,5 +1,5 @@
-## Kavro v0.7.73
+## Kavro v0.7.74
 
-- **XFTP 面板丝滑弹出**：改为首次展开后 Keep-Alive 保活 DOM（收起时视觉隐藏并禁焦，不再重复销毁/重建本地与远端文件树），配合 `.file-dock` 布局隔离与 `220ms` 缓出 GPU 抽屉动画，彻底消除再次打开时的重建卡顿与骨架屏闪动。
-- **Schema Diff 列解析模块化**：将多引擎列信息解析与生成列/隐藏列过滤抽离为 `parseDiffColumns` 具名函数并补充 2 组单元测试（覆盖 SQLite 生成列/FTS 隐藏列、PostgreSQL `attgenerated`、MySQL `VIRTUAL GENERATED`）。
-- **代码与文档收尾**：`db_cancel.rs` 使用 `!active.contains_key(...)` 保持 Clippy 零告警；同步更新 `README.md` 与 `docs/database-module-roadmap.md` 过时版本与加密同步边界说明。
+- **XFTP 原生推拉抽屉动画与状态机**：移除此前空洞内缩放上浮动画，改为 `flex-basis` 200ms 原生平滑推拉展开/收起；抽离 `dockTransition` 状态机统一处理 `collapsed ↔ split`、`full → split / collapsed` 与 `prefers-reduced-motion`（附 2 组单元测试），滑动期间锁定子面板目标高度防止内部重排挤压，并暂停终端 `fit()` 待动画结束后一次性重排。
+- **XFTP Keep-Alive 禁用边界完整化**：收起态面板同步设置 `inert` 与 `aria-hidden`，自动关闭面板私有临时弹窗与内置编辑器，同时将全局传输队列与冲突确认框移出 `inert` 容器以保障后台传输交互。
+- **Rust 代码格式清零**：对 `src-tauri/` 全量执行 `cargo fmt --all`，消除全部格式差异。

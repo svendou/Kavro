@@ -19,42 +19,69 @@ type Settings = BTreeMap<String, Value>;
 pub struct Config {
     selected_path: Mutex<Option<PathBuf>>,
     editors: Mutex<BTreeSet<String>>,
-    #[cfg(any(test,target_os="windows"))]
+    #[cfg(any(test, target_os = "windows"))]
     frames: Mutex<BTreeMap<String, Option<super::WindowBounds>>>,
 }
 
 impl Config {
-    #[cfg(any(test,target_os="windows"))]
-    pub fn reset_frame(&self, label:&str, frame:Option<super::WindowBounds>) {
+    #[cfg(any(test, target_os = "windows"))]
+    pub fn reset_frame(&self, label: &str, frame: Option<super::WindowBounds>) {
         // None means reset while maximized. A later normal frame can still be saved.
         self.frames.lock_recover().insert(label.into(), frame);
     }
 
-    #[cfg(any(test,target_os="windows"))]
-    pub fn initial_frame(&self, label:&str, frame:super::WindowBounds) {
-        self.reset_frame(label,Some(frame));
+    #[cfg(any(test, target_os = "windows"))]
+    pub fn initial_frame(&self, label: &str, frame: super::WindowBounds) {
+        self.reset_frame(label, Some(frame));
     }
 
-    #[cfg(any(test,target_os="windows"))]
-    pub fn remember_frame(&self, label:&str, bounds:super::WindowBounds, backup:Option<PathBuf>) -> Reply<()> {
+    #[cfg(any(test, target_os = "windows"))]
+    pub fn remember_frame(
+        &self,
+        label: &str,
+        bounds: super::WindowBounds,
+        backup: Option<PathBuf>,
+    ) -> Reply<()> {
         let initial = self.frames.lock_recover().remove(label);
-        if initial.is_none() || initial == Some(Some(bounds)) { return Ok(()); }
+        if initial.is_none() || initial == Some(Some(bounds)) {
+            return Ok(());
+        }
         let selected = self.selected_path.lock_recover();
-        let Some(path)=selected.as_ref() else {return Ok(())};
-        let Some(mut values)=read(path)? else {return Ok(())};
-        let prefs=values.entry("kavro-preferences".to_owned()).or_insert_with(||serde_json::json!({}));
-        let mode=prefs["windowMode"].as_str().unwrap_or("fit");
-        if mode=="fixed" || (mode=="fit" && prefs["rememberOnResize"]==false) || !prefs.is_object() {return Ok(())}
-        prefs["windowMode"]=Value::String("remember".into());
-        let key=if label=="main" {"kavro-window-bounds"} else {"kavro-ssh-window-bounds"};
-        values.insert(key.into(),serde_json::to_value(bounds).map_err(|e|e.to_string())?);
-        save_config(path,&values)?;
-        if let Some(backup)=backup { write(&backup,&bounds)?; }
+        let Some(path) = selected.as_ref() else {
+            return Ok(());
+        };
+        let Some(mut values) = read(path)? else {
+            return Ok(());
+        };
+        let prefs = values
+            .entry("kavro-preferences".to_owned())
+            .or_insert_with(|| serde_json::json!({}));
+        let mode = prefs["windowMode"].as_str().unwrap_or("fit");
+        if mode == "fixed"
+            || (mode == "fit" && prefs["rememberOnResize"] == false)
+            || !prefs.is_object()
+        {
+            return Ok(());
+        }
+        prefs["windowMode"] = Value::String("remember".into());
+        let key = if label == "main" {
+            "kavro-window-bounds"
+        } else {
+            "kavro-ssh-window-bounds"
+        };
+        values.insert(
+            key.into(),
+            serde_json::to_value(bounds).map_err(|e| e.to_string())?,
+        );
+        save_config(path, &values)?;
+        if let Some(backup) = backup {
+            write(&backup, &bounds)?;
+        }
         Ok(())
     }
 
     pub fn window_destroyed(&self, window: &str) {
-        #[cfg(any(test,target_os="windows"))]
+        #[cfg(any(test, target_os = "windows"))]
         self.frames.lock_recover().remove(window);
         self.finish_editing(window);
     }
@@ -67,7 +94,10 @@ impl Config {
 #[tauri::command]
 pub fn config_editing(window: tauri::Window, state: tauri::State<'_, Config>, editing: bool) {
     if editing {
-        state.editors.lock_recover().insert(window.label().to_owned());
+        state
+            .editors
+            .lock_recover()
+            .insert(window.label().to_owned());
     } else {
         state.finish_editing(window.label());
     }
@@ -160,13 +190,20 @@ fn config_fields() -> &'static ConfigFields {
 fn synced_key(key: &str) -> bool {
     let fields = config_fields();
     fields.snapshot_keys.iter().any(|name| name == key)
-        || fields.snapshot_prefixes.iter().any(|prefix| key.starts_with(prefix))
+        || fields
+            .snapshot_prefixes
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
 }
 
 fn allowed_key(key: &str) -> bool {
     let fields = config_fields();
-    synced_key(key) || fields.local_keys.iter().any(|name| name == key)
-        || fields.local_prefixes.iter().any(|prefix| key.starts_with(prefix))
+    synced_key(key)
+        || fields.local_keys.iter().any(|name| name == key)
+        || fields
+            .local_prefixes
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -235,9 +272,12 @@ pub fn read_config_revision(state: tauri::State<'_, Config>) -> Reply<ConfigRevi
         path: path.clone(),
         values: synced_values(&values),
         legacy_sync_target: legacy_sync_target(&values).map(str::to_owned),
-        sync_checkpoints: values.into_iter().filter(|(key, _)| {
-            key == "kavro-sync-checkpoint" || key.starts_with("kavro-sync-checkpoint:")
-        }).collect(),
+        sync_checkpoints: values
+            .into_iter()
+            .filter(|(key, _)| {
+                key == "kavro-sync-checkpoint" || key.starts_with("kavro-sync-checkpoint:")
+            })
+            .collect(),
     })
 }
 
@@ -265,7 +305,8 @@ pub async fn restore_config(
         let selected = state.selected_path.lock_recover();
         let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
         let mut values = read(path)?.ok_or("配置文件尚未初始化")?;
-        if *path != expected.path || synced_values(&values) != expected.values
+        if *path != expected.path
+            || synced_values(&values) != expected.values
             || legacy_sync_target(&values) != expected.legacy_sync_target.as_deref()
         {
             return Err("本机配置已变化，请重新预览后恢复".into());
@@ -288,7 +329,9 @@ pub async fn restore_config(
 
 fn read(path: &std::path::Path) -> Reply<Option<Settings>> {
     if crate::storage::exists(path)? {
-        return crate::storage::load(path).map(Some).ok_or_else(|| "配置库损坏或版本不兼容，已停止写入".into());
+        return crate::storage::load(path)
+            .map(Some)
+            .ok_or_else(|| "配置库损坏或版本不兼容，已停止写入".into());
     }
     match fs::read(path) {
         Ok(data) => serde_json::from_slice(&data)
@@ -307,28 +350,53 @@ fn save_config(path: &std::path::Path, values: &Settings) -> Reply<()> {
 
 #[test]
 fn remember_only_changed_window() {
-    let dir=tempfile::tempdir().unwrap();
-    let path=dir.path().join("config.json");
-    let config=Config::default();
-    *config.selected_path.lock_recover()=Some(path.clone());
-    let start=super::WindowBounds{width:880,height:600,position:Some(super::WindowPosition{x:0,y:0})};
-    let moved=super::WindowBounds{position:Some(super::WindowPosition{x:41,y:48}),..start};
-    for (enabled,frame,expected) in [(true,start,false),(true,moved,true),(false,moved,false)] {
-        let prefs=serde_json::json!({"windowMode":"fit","rememberOnResize":enabled});
-        save_config(&path,&Settings::from([("kavro-preferences".into(),prefs)])).unwrap();
-        config.initial_frame("main",moved);
-        config.reset_frame("main",Some(start));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let config = Config::default();
+    *config.selected_path.lock_recover() = Some(path.clone());
+    let start = super::WindowBounds {
+        width: 880,
+        height: 600,
+        position: Some(super::WindowPosition { x: 0, y: 0 }),
+    };
+    let moved = super::WindowBounds {
+        position: Some(super::WindowPosition { x: 41, y: 48 }),
+        ..start
+    };
+    for (enabled, frame, expected) in [
+        (true, start, false),
+        (true, moved, true),
+        (false, moved, false),
+    ] {
+        let prefs = serde_json::json!({"windowMode":"fit","rememberOnResize":enabled});
+        save_config(
+            &path,
+            &Settings::from([("kavro-preferences".into(), prefs)]),
+        )
+        .unwrap();
+        config.initial_frame("main", moved);
+        config.reset_frame("main", Some(start));
         config.finish_editing("main");
-        let backup=dir.path().join(format!("backup-{enabled}-{}.json",frame.position.unwrap().x));
-        config.remember_frame("main",frame,Some(backup.clone())).unwrap();
-        assert_eq!(backup.exists(),expected);
-        let stored=read(&path).unwrap().unwrap();
-        assert_eq!(stored.contains_key("kavro-window-bounds"),expected);
-        if expected { assert_eq!(stored["kavro-window-bounds"]["position"]["x"],41); }
+        let backup = dir.path().join(format!(
+            "backup-{enabled}-{}.json",
+            frame.position.unwrap().x
+        ));
+        config
+            .remember_frame("main", frame, Some(backup.clone()))
+            .unwrap();
+        assert_eq!(backup.exists(), expected);
+        let stored = read(&path).unwrap().unwrap();
+        assert_eq!(stored.contains_key("kavro-window-bounds"), expected);
+        if expected {
+            assert_eq!(stored["kavro-window-bounds"]["position"]["x"], 41);
+        }
         if enabled {
-            config.reset_frame("main",None);
-            config.remember_frame("main",moved,None).unwrap();
-            assert_eq!(read(&path).unwrap().unwrap()["kavro-window-bounds"]["position"]["x"],41);
+            config.reset_frame("main", None);
+            config.remember_frame("main", moved, None).unwrap();
+            assert_eq!(
+                read(&path).unwrap().unwrap()["kavro-window-bounds"]["position"]["x"],
+                41
+            );
         }
     }
 }
@@ -344,7 +412,11 @@ fn migration_and_rollback() {
     fs::write(&path, "{").unwrap();
     assert_eq!(read(&path).unwrap(), Some(values.clone()));
     save_config(&path, &values).unwrap();
-    fs::rename(dir.path().join("config.sqlite"),dir.path().join("backup.sqlite")).unwrap();
+    fs::rename(
+        dir.path().join("config.sqlite"),
+        dir.path().join("backup.sqlite"),
+    )
+    .unwrap();
     assert_eq!(read(&path).unwrap(), Some(values));
 }
 
@@ -426,13 +498,18 @@ pub fn patch_config(
     {
         let selected = state.selected_path.lock_recover();
         let path = selected.as_ref().ok_or("配置文件尚未初始化")?;
-        if expected_path.as_ref().is_some_and(|expected| expected != path) {
+        if expected_path
+            .as_ref()
+            .is_some_and(|expected| expected != path)
+        {
             return Err("本机配置目录已变化，请重试".into());
         }
         let mut values = read(path)?.ok_or("配置文件尚未初始化")?;
-        if expected_values.as_ref().is_some_and(|expected| expected.iter().any(|(key, value)| {
-            values.get(key).unwrap_or(&Value::Null) != value
-        })) {
+        if expected_values.as_ref().is_some_and(|expected| {
+            expected
+                .iter()
+                .any(|(key, value)| values.get(key).unwrap_or(&Value::Null) != value)
+        }) {
             return Err("这项配置已在其他窗口更新或同步，请重新打开后再修改".into());
         }
         values.extend(changes.into_iter().filter(|(key, _)| allowed_key(key)));
@@ -547,7 +624,9 @@ pub async fn choose_config_location(
         let folder = target.parent().ok_or("无效的配置目录")?;
         tempfile::NamedTempFile::new_in(folder).map_err(|error| error.to_string())?;
     }
-    if !crate::storage::exists(&target)? { save_config(&target, &existing.ok_or("目标配置丢失")?)?; }
+    if !crate::storage::exists(&target)? {
+        save_config(&target, &existing.ok_or("目标配置丢失")?)?;
+    }
     let location = fallback.with_file_name("config-location.json");
     write(&location, &target)?;
     let text = target.to_string_lossy().into_owned();

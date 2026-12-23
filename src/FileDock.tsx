@@ -113,6 +113,15 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   const [deleteProgress, setDeleteProgress] = useState<{ deleted: number; processed: number }>();
   const [actionError, setActionError] = useState("");
   const [manage, setManage] = useState<{ session: string | null; serverId?: string; directory: string; action: FileChange["action"]; entries: Entry[] }>();
+  useEffect(() => {
+    if (mode !== "collapsed") return;
+    setPermission(undefined);
+    setEdit(undefined);
+    if (!changing) {
+      setManage(undefined);
+      setActionError("");
+    }
+  }, [mode, changing]);
   const [batches, setBatches] = useState(new Map<string, TransferBatch>());
   const [queued, setQueued] = useState<QueuedTransfer[]>([]);
   const [clearing, setClearing] = useState<{ key: string; ids: string[] }>();
@@ -645,7 +654,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   const localLocked = remoteLocked || !local.data || local.pending || local.data.path === "此电脑";
   clipboardTarget.current = mode !== "collapsed" && !remoteLocked && session && remote.data
     ? { session, remoteDir: remote.data.path } : undefined;
-  return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理" aria-hidden={mode === "collapsed" || undefined}>
+  return <><section className={"island file-dock " + mode} aria-label="SFTP 文件管理" aria-hidden={mode === "collapsed" || undefined} inert={mode === "collapsed" || undefined}>
     {mounted && <>
       <div className={"file-sides " + options.layout}>
         {options.layout !== "remote" && <FileBrowser peer={remote.data} remote={false} session={session} enabled dir={local} busy={localLocked} operationBusy={operationBusy}
@@ -662,18 +671,6 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
         </div>} />
       </div>
     </>}
-    {conflict && <Modal title={conflict.folder ? "文件夹冲突" : "文件冲突"} dismiss={() => finishConflict("skip")}>
-      <div className="dialog-content file-conflict">
-        <p>{conflict.server} · {conflict.upload ? "远端" : "本地"}目录中已存在「{conflict.name}」。{conflict.folder ? "合并将覆盖目标中的同名文件，并保留其他文件。" : "是否覆盖现有文件？"}</p>
-        <code>{conflict.directory}</code>
-      </div>
-      <footer className="dialog-actions">
-        {conflict.remaining > 1 && <button type="button" className="pill" onClick={() => finishConflict("skip_all")}>全部跳过</button>}
-        <button type="button" className="pill" onClick={() => finishConflict("skip")}>跳过</button>
-        <button type="button" className="pill primary" onClick={() => finishConflict("overwrite")}>{conflict.folder ? "合并此项" : "覆盖此项"}</button>
-        {conflict.remaining > 1 && <button type="button" className="pill danger" onClick={() => finishConflict("overwrite_all")}>{conflict.folder ? "全部合并" : "全部覆盖"}</button>}
-      </footer>
-    </Modal>}
     {permission && <FilePermissions target={permission} close={() => setPermission(undefined)} saved={() => {
       setResult({ text: "权限已更新" });
       setPermission(undefined);
@@ -702,6 +699,19 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       remote.refresh();
       setResult({ text: "已保存 " + edit.name });
     }} /></Suspense>}
+  </section>
+    {conflict && <Modal title={conflict.folder ? "文件夹冲突" : "文件冲突"} dismiss={() => finishConflict("skip")}>
+      <div className="dialog-content file-conflict">
+        <p>{conflict.server} · {conflict.upload ? "远端" : "本地"}目录中已存在「{conflict.name}」。{conflict.folder ? "合并将覆盖目标中的同名文件，并保留其他文件。" : "是否覆盖现有文件？"}</p>
+        <code>{conflict.directory}</code>
+      </div>
+      <footer className="dialog-actions">
+        {conflict.remaining > 1 && <button type="button" className="pill" onClick={() => finishConflict("skip_all")}>全部跳过</button>}
+        <button type="button" className="pill" onClick={() => finishConflict("skip")}>跳过</button>
+        <button type="button" className="pill primary" onClick={() => finishConflict("overwrite")}>{conflict.folder ? "合并此项" : "覆盖此项"}</button>
+        {conflict.remaining > 1 && <button type="button" className="pill danger" onClick={() => finishConflict("overwrite_all")}>{conflict.folder ? "全部合并" : "全部覆盖"}</button>}
+      </footer>
+    </Modal>}
     {queueTarget && createPortal((() => {
       const doneStates = new Set(["已完成", "已跳过", "失败"]);
       const activeEntries = Array.from(batches.entries());
@@ -921,5 +931,5 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
         </div>}
       </div>;
     })(), queueTarget)}
-  </section>;
+  </>;
 }

@@ -266,10 +266,11 @@ h2 { font-size: 13px; font-weight: 640; color: var(--text); }
 .terminal-pane:has(.terminal-status) .terminal-canvas { pointer-events: none; }
 .terminal-status { position: absolute; z-index: 1; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 16px; text-align: center; overflow-wrap: anywhere; color: var(--muted); background: var(--recess); }
 .terminal-startup-hint { position: absolute; z-index: 1; bottom: 9px; right: 12px; color: var(--terminal-fg, var(--muted)); opacity: .75; font-size: 12px; pointer-events: none; }
-.dock-space { display: flex; flex: 0 1 41%; min-height: 205px; }
+.dock-space { display: flex; flex: 0 1 41%; min-height: 0; }
 .dock-space.full { flex: 1; }
-.dock-space.collapsed { flex: 0 0 0; min-height: 0; }
-.dock-space.collapsed > .file-dock { visibility: hidden; pointer-events: none; }
+.dock-space.collapsed { flex: 0 0 0px; min-height: 0; }
+.dock-space.collapsed > .file-dock { visibility: hidden; pointer-events: none; transition: visibility 0s linear 200ms; }
+.dock-space:not(.collapsed) > .file-dock { visibility: visible; transition: visibility 0s; }
 .workbench:has(> .dock-space.collapsed) > .resizer.y {
   position: absolute;
   z-index: 4;

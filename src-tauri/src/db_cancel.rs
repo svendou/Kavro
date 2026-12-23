@@ -40,18 +40,25 @@ impl Drop for QueryGuard {
 fn register_inner(
     request_id: Option<String>,
 ) -> Result<(QueryGuard, Option<CancelHandle>), String> {
-    let Some(id) = request_id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
+    let Some(id) = request_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    else {
         return Ok((QueryGuard { id: None }, None));
     };
     let mut guard = state().lock_recover();
     let now = Instant::now();
-    guard.early.retain(|_, ts| now.saturating_duration_since(*ts) < EARLY_CANCEL_TTL);
+    guard
+        .early
+        .retain(|_, ts| now.saturating_duration_since(*ts) < EARLY_CANCEL_TTL);
     if guard.early.remove(&id).is_some() {
         return Err("查询已取消".to_owned());
     }
     let notify = Arc::new(Notify::new());
     let flag = Arc::new(AtomicBool::new(false));
-    guard.active.insert(id.clone(), (notify.clone(), flag.clone()));
+    guard
+        .active
+        .insert(id.clone(), (notify.clone(), flag.clone()));
     Ok((QueryGuard { id: Some(id) }, Some((notify, flag))))
 }
 
