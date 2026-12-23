@@ -75,6 +75,7 @@ export function DbGrid({
   tools,
   toolsRight,
   belowTools,
+  sidePane,
   footer,
   sqlPreview,
   sort,
@@ -94,6 +95,7 @@ export function DbGrid({
   tools?: React.ReactNode;
   toolsRight?: React.ReactNode;
   belowTools?: React.ReactNode;
+  sidePane?: React.ReactNode;
   footer?: React.ReactNode;
   sqlPreview?: string;
   sort?: {
@@ -1435,6 +1437,7 @@ export function DbGrid({
             )}
           </aside>
         )}
+        {sidePane}
       </div>
       {(table || footer || columns.length > 0) && (
         <footer className="db-grid-footer">

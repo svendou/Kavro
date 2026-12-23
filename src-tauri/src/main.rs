@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod credentials;
 mod database;
 mod db_cancel;
@@ -1717,6 +1718,7 @@ fn main() {
             credentials::save_db_credential,
             credentials::forget_db_credential,
             github::github_sync_repository,
+            ai::ai_chat_completion,
             github::test_network_proxy,
             github::github_write,
             github::github_device_start,

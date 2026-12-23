@@ -2,6 +2,7 @@ import { DbErrorBanner } from "./DbModalFeedback";
 import { useEffect, useState } from "react";
 import { Settings, Sparkles } from "lucide-react";
 import { Modal } from "./ui";
+import { hasDesktop, message, request } from "./data";
 import { AI_CONFIG_UPDATED_EVENT, loadAiConfig, type AiConfig } from "./aiConfig";
 
 export function DbAiModal({
@@ -62,29 +63,43 @@ export function DbAiModal({
         mode === "gen"
           ? prompt.trim()
           : `请优化或修复下面这条 ${engine} SQL，并指出潜在性能/语法问题：\n\n\`\`\`sql\n${currentSql}\n\`\`\`\n${prompt.trim() ? "\n补充说明：" + prompt.trim() : ""}`;
-      const endpoint = latest.baseUrl.replace(/\/+$/, "") + "/chat/completions";
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (latest.apiKey.trim()) headers.Authorization = `Bearer ${latest.apiKey.trim()}`;
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: latest.model || "gpt-4o-mini",
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: userMsg },
-          ],
-          temperature: 0.2,
-        }),
-      });
-      const text = await res.text();
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 280)}`);
-      const data = JSON.parse(text);
-      const content = data?.choices?.[0]?.message?.content;
-      if (!content) throw new Error("模型未返回有效内容");
-      setAnswer(String(content));
+      let content: string;
+      if (hasDesktop) {
+        content = await request<string>("ai_chat_completion", {
+          req: {
+            baseUrl: latest.baseUrl,
+            apiKey: latest.apiKey,
+            model: latest.model || "gpt-4o-mini",
+            system,
+            user: userMsg,
+          },
+        });
+      } else {
+        const endpoint = latest.baseUrl.replace(/\/+$/, "") + "/chat/completions";
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (latest.apiKey.trim()) headers.Authorization = `Bearer ${latest.apiKey.trim()}`;
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: latest.model || "gpt-4o-mini",
+            messages: [
+              { role: "system", content: system },
+              { role: "user", content: userMsg },
+            ],
+            temperature: 0.2,
+          }),
+        });
+        const text = await res.text();
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 280)}`);
+        const data = JSON.parse(text);
+        const raw = data?.choices?.[0]?.message?.content;
+        if (!raw) throw new Error("模型未返回有效内容");
+        content = String(raw);
+      }
+      setAnswer(content);
     } catch (e) {
-      setError("请求失败：" + String(e));
+      setError("请求失败：" + message(e));
     } finally {
       setBusy(false);
     }

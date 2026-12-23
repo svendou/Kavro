@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { autocompletion, type CompletionContext } from "@codemirror/autocomplete";
 import { buildSqlCompletions } from "./dbSqlCompletion";
@@ -90,6 +90,7 @@ function toggleLineComment(view: EditorView): boolean {
 }
 
 export function DbSql({
+  headerLeft,
   p,
   tables,
   queryId,
@@ -102,6 +103,7 @@ export function DbSql({
   busy,
   fail,
 }: {
+  headerLeft?: ReactNode;
   p: Target;
   tables?: string[];
   queryId?: string;
@@ -484,6 +486,7 @@ export function DbSql({
   return (
     <>
       <div className="db-tools db-sql-bar">
+        {headerLeft}
         <button
           className="pill primary db-sql-run"
           title={hasSelection ? "运行选中的 SQL (Ctrl+Enter)" : "运行 SQL (Ctrl+Enter)"}

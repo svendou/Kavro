@@ -15,8 +15,7 @@ import {
   Filter,
   Plus,
   Minus,
-  X,
-} from "lucide-react";
+  X, Lock, Unlock } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
 import { previewOnly } from "./DatabaseConnect";
@@ -612,48 +611,24 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
   const shown = page;
   return (
     <>
-      {!isRedisKeyView && (editor || design || !page || preview) && (
+      {!isRedisKeyView && !editor && (design || !page || preview) && (
         <div className="db-tools">
-          {editor ? (
-            <>
-              <SelectField
-                label="目标数据库"
-                disabled={busy}
-                value={scope(p)}
-                options={engines.map((v) => ({ value: scope(v), label: shortTargetLabel(v) }))}
-                change={(id) => {
-                  const nextTarget = engines.find((v) => scope(v) === id)!;
-                  retarget(nextTarget);
-                  setResults([]);
-                  choose(0);
-                  lock(nextTarget.colorTag === "prod");
-                }}
-              />
-              <label className="checkbox">
-                <input type="checkbox" checked={locked} onChange={(e) => lock(e.target.checked)} />
-                只读锁定
-              </label>
-            </>
-          ) : (
-            <>
-              <strong>
-                {targetLabel(p)} / {name}
-              </strong>
-              {!design && (
-                <IconButton
-                  label="刷新"
-                  disabled={busy || changed}
-                  onClick={() => void load([result?.sql ?? sql], result?.offset)}
-                >
-                  <RefreshCw size={15} />
-                </IconButton>
-              )}
-              {!preview && !design && kind === "table" && (
-                <button className="pill" onClick={() => open(p, "design", name)}>
-                  <TableProperties size={14} /> 设计表
-                </button>
-              )}
-            </>
+          <strong>
+            {targetLabel(p)} / {name}
+          </strong>
+          {!design && (
+            <IconButton
+              label="刷新"
+              disabled={busy || changed}
+              onClick={() => void load([result?.sql ?? sql], result?.offset)}
+            >
+              <RefreshCw size={15} />
+            </IconButton>
+          )}
+          {!preview && !design && kind === "table" && (
+            <button className="pill" onClick={() => open(p, "design", name)}>
+              <TableProperties size={14} /> 设计表
+            </button>
           )}
           {busy && <span role="status">处理中…</span>}
         </div>
@@ -661,6 +636,33 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       {editor && (
         <Suspense>
           <Sql
+            headerLeft={
+              <>
+                <div className="db-sql-target">
+                  <SelectField
+                    label="目标数据库"
+                    disabled={busy}
+                    value={scope(p)}
+                    options={engines.map((v) => ({ value: scope(v), label: shortTargetLabel(v) }))}
+                    change={(id) => {
+                      const nextTarget = engines.find((v) => scope(v) === id)!;
+                      retarget(nextTarget);
+                      setResults([]);
+                      choose(0);
+                      lock(nextTarget.colorTag === "prod");
+                    }}
+                  />
+                </div>
+                <IconButton
+                  label={locked ? "只读锁定：已开启（点击解除）" : "只读锁定：未开启（点击锁定）"}
+                  active={locked}
+                  onClick={() => lock(!locked)}
+                >
+                  {locked ? <Lock size={14} /> : <Unlock size={14} />}
+                </IconButton>
+                <span className="db-sql-sep" aria-hidden="true" />
+              </>
+            }
             p={p}
             tables={tables}
             queryId={tab.queryId}
@@ -1252,25 +1254,27 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               mark(v);
             }}
             reload={() => void load([result.sql], result.offset)}
+            sidePane={
+              infoOpen && !editor && !preview && kind === "table" ? (
+                <DbObjectInfoPane
+                  name={name}
+                  width={infoWidth}
+                  setWidth={setInfoWidth}
+                  tab={infoTab}
+                  setTab={setInfoTab}
+                  infoLoading={infoLoading}
+                  tableInfo={tableInfo}
+                  ddlLoading={infoDdlLoading}
+                  ddl={infoDdl}
+                  ddlCopied={ddlCopied}
+                  setDdlCopied={setDdlCopied}
+                  onClose={() => setInfoOpen(false)}
+                  onError={fail}
+                />
+              ) : undefined
+            }
           />
           </div>
-          {infoOpen && !editor && !preview && kind === "table" && (
-            <DbObjectInfoPane
-              name={name}
-              width={infoWidth}
-              setWidth={setInfoWidth}
-              tab={infoTab}
-              setTab={setInfoTab}
-              infoLoading={infoLoading}
-              tableInfo={tableInfo}
-              ddlLoading={infoDdlLoading}
-              ddl={infoDdl}
-              ddlCopied={ddlCopied}
-              setDdlCopied={setDdlCopied}
-              onClose={() => setInfoOpen(false)}
-              onError={fail}
-            />
-          )}
         </div>
         );
       })()}
