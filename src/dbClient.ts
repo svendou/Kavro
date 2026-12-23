@@ -135,6 +135,30 @@ export async function discover(p: Target, requestId?: string): Promise<Catalog> 
     : { path, objects: rows.map(([name, t]) => ({ name: name!, kind: t === "VIEW" ? "view" : "table" })) };
 }
 export type Structure = { fields: Page; indexes: Page; ddl: string; keys: string[]; foreign: string[] };
+export async function tableColumns(p: Target, name: string, requestId?: string): Promise<Page> {
+  const table = ident(p, name);
+  const local = p.engine === "SQLite",
+    pg = driver(p.engine) === "PostgreSQL",
+    text = "'" + name.replaceAll("'", "''") + "'";
+  const fields = await query(
+    p,
+    local
+      ? "PRAGMA table_xinfo(" + table + ")"
+      : pg
+        ? "SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,pg_get_expr(d.adbin,d.adrelid),col_description(a.attrelid,a.attnum),EXISTS(SELECT 1 FROM pg_index i WHERE i.indrelid=a.attrelid AND i.indisprimary AND a.attnum=ANY(i.indkey)),a.attidentity::text,a.attgenerated::text FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE a.attrelid='" +
+          table.replaceAll("'", "''") +
+          "'::regclass AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum"
+        : "SHOW FULL COLUMNS FROM " + table,
+    0,
+    1000,
+    false,
+    undefined,
+    false,
+    requestId,
+  );
+  if (fields.hasMore) throw Error("元数据超出读取上限，已停止生成结构");
+  return fields;
+}
 export async function structure(p: Target, name: string, defer = false, withDdl = true, requestId?: string): Promise<Structure> {
   const table = ident(p, name);
   const local = p.engine === "SQLite",

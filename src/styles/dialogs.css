@@ -163,7 +163,6 @@
 .dock-space.split { flex: 0 0 min(var(--dock-height), 61%); min-height: 160px; }
 .dock-space:where(.split, .collapsed) {
   overflow: hidden;
-  transition: flex-basis var(--motion-duration) var(--motion-easing), min-height var(--motion-duration) var(--motion-easing);
 }
 .workbench:has(> .resizer:active) .dock-space { transition: none; }
 .file-browser { container-type: inline-size; }

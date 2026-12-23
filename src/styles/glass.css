@@ -132,8 +132,8 @@
 .workspace-nav[data-view="docker"]::before { translate: 200%; }
 .workspace-nav[data-view="database"]::before { translate: 300%; }
 .app-header > .icon { flex: none; }
-.dock-space.split > .file-dock { animation: drawer-arrive var(--motion-duration) var(--motion-easing); }
-@keyframes drawer-arrive { from { transform: translateY(5px); opacity: .72; } }
+.dock-space.split > .file-dock { animation: drawer-arrive 160ms cubic-bezier(.22, 1, .36, 1); will-change: transform, opacity; }
+@keyframes drawer-arrive { from { transform: translate3d(0, 12px, 0); opacity: 0; } to { transform: translate3d(0, 0, 0); opacity: 1; } }
 @media (max-width: 850px) {
   .workspace-nav .icon-caption { display: none; }
 }

@@ -1,7 +1,10 @@
 use crate::lock::MutexExt;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::Notify;
@@ -10,7 +13,7 @@ const EARLY_CANCEL_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct CancelState {
-    active: HashMap<String, Arc<Notify>>,
+    active: HashMap<String, (Arc<Notify>, Arc<AtomicBool>)>,
     early: HashMap<String, Instant>,
 }
 
@@ -32,7 +35,9 @@ impl Drop for QueryGuard {
     }
 }
 
-pub fn register(request_id: Option<String>) -> Result<(QueryGuard, Option<Arc<Notify>>), String> {
+fn register_inner(
+    request_id: Option<String>,
+) -> Result<(QueryGuard, Option<(Arc<Notify>, Arc<AtomicBool>)>), String> {
     let Some(id) = request_id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
         return Ok((QueryGuard { id: None }, None));
     };
@@ -43,8 +48,21 @@ pub fn register(request_id: Option<String>) -> Result<(QueryGuard, Option<Arc<No
         return Err("查询已取消".to_owned());
     }
     let notify = Arc::new(Notify::new());
-    guard.active.insert(id.clone(), notify.clone());
-    Ok((QueryGuard { id: Some(id) }, Some(notify)))
+    let flag = Arc::new(AtomicBool::new(false));
+    guard.active.insert(id.clone(), (notify.clone(), flag.clone()));
+    Ok((QueryGuard { id: Some(id) }, Some((notify, flag))))
+}
+
+pub fn register(request_id: Option<String>) -> Result<(QueryGuard, Option<Arc<Notify>>), String> {
+    let (guard, handle) = register_inner(request_id)?;
+    Ok((guard, handle.map(|(notify, _)| notify)))
+}
+
+pub fn register_flag(
+    request_id: Option<String>,
+) -> Result<(QueryGuard, Option<Arc<AtomicBool>>), String> {
+    let (guard, handle) = register_inner(request_id)?;
+    Ok((guard, handle.map(|(_, flag)| flag)))
 }
 
 pub fn cancel(request_id: &str) -> bool {
@@ -53,8 +71,9 @@ pub fn cancel(request_id: &str) -> bool {
         return false;
     }
     let mut guard = state().lock_recover();
-    if let Some(notify) = guard.active.remove(id) {
-        notify.notify_waiters();
+    if let Some((notify, flag)) = guard.active.remove(id) {
+        flag.store(true, Ordering::SeqCst);
+        notify.notify_one();
         return true;
     }
     guard.early.insert(id.to_owned(), Instant::now());

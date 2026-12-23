@@ -25,7 +25,7 @@ struct DatabaseObject {
     name: String,
     kind: String,
 }
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryResult {
     columns: Vec<String>,
@@ -102,6 +102,7 @@ pub(crate) fn grid_connection(path: String) -> Reply<Connection> {
     Ok(db)
 }
 
+#[cfg(test)]
 pub fn inspect(request: DatabaseOpen) -> Reply<DatabaseInfo> {
     inspect_with_cancel(request, None)
 }
@@ -151,6 +152,7 @@ fn cell(value: ValueRef<'_>) -> Option<String> {
     })
 }
 
+#[cfg(test)]
 pub fn query(
     request: DatabaseOpen,
     sql: String,
@@ -178,12 +180,16 @@ pub fn query_with_cancel(
         return Err("SQL 包含空字符".into());
     }
     let db = open_database_with_cancel(&request, cancelled.clone())?;
+    let map_err = |e: rusqlite::Error| {
+        if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+            "查询已取消".to_owned()
+        } else {
+            e.to_string()
+        }
+    };
     let mut batch = Batch::new(&db, &sql);
-    let mut stmt = batch
-        .next()
-        .map_err(|e| e.to_string())?
-        .ok_or("请输入 SQL")?;
-    if batch.next().map_err(|e| e.to_string())?.is_some() {
+    let mut stmt = batch.next().map_err(&map_err)?.ok_or("请输入 SQL")?;
+    if batch.next().map_err(&map_err)?.is_some() {
         return Err("一次只能执行一条 SQL".into());
     }
     if request.read_only && !stmt.readonly() {
@@ -196,18 +202,12 @@ pub fn query_with_cancel(
         .clamp(1, 1000)
         .min((2048 / columns.len().max(1)).max(1));
     if columns.is_empty() {
-        stmt.execute([]).map_err(|e| e.to_string())?;
+        stmt.execute([]).map_err(&map_err)?;
     } else {
-        let mut cursor = stmt.query([]).map_err(|e| e.to_string())?;
+        let mut cursor = stmt.query([]).map_err(&map_err)?;
         let mut bytes = 0usize;
         let mut skipped = 0;
-        while let Some(row) = cursor.next().map_err(|e| {
-            if cancelled.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
-                "查询已取消".to_owned()
-            } else {
-                e.to_string()
-            }
-        })? {
+        while let Some(row) = cursor.next().map_err(&map_err)? {
             if skipped < offset {
                 skipped += 1;
                 continue;
@@ -334,13 +334,27 @@ mod cancel_tests {
     use super::*;
 
     #[test]
-    fn cancels_sqlite_query_immediately() {
-        let flag = Arc::new(AtomicBool::new(true));
+    fn cancels_running_sqlite_query_via_progress_handler() {
+        let path = std::env::temp_dir().join(format!("kavro_cancel_test_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("CREATE TABLE t (id INTEGER)", []).unwrap();
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        let trigger = flag.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            trigger.store(true, Ordering::SeqCst);
+        });
         let req = DatabaseOpen {
-            path: ":memory:".into(),
+            path: path.to_string_lossy().into_owned(),
             read_only: true,
         };
-        let err = query_with_cancel(req, "SELECT 1".into(), 10, 0, Some(flag)).unwrap_err();
+        let slow_sql = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 20000000) SELECT SUM(x) FROM cnt".to_owned();
+        let err = query_with_cancel(req, slow_sql, 10, 0, Some(flag)).unwrap_err();
+        let _ = handle.join();
+        let _ = std::fs::remove_file(&path);
         assert_eq!(err, "查询已取消");
     }
 }

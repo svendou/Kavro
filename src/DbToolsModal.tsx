@@ -3,7 +3,7 @@ import { DbErrorBanner } from "./DbModalFeedback";
 import { Copy, Minus, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { IconButton, Modal, SelectField } from "./ui";
-import { cancelDbQuery, discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, type Target, wire } from "./dbClient";
+import { cancelDbQuery, discover, ident, query, quoteIdent, scope, shortTargetLabel, structure, tableColumns, type Target, wire } from "./dbClient";
 import { driver } from "./dbProfiles";
 import { download } from "./dbDump";
 import { sqlLit } from "./dbSqlHelpers";
@@ -517,11 +517,11 @@ export function SchemaDiffModal({
       const reqId = crypto.randomUUID();
       activeReqsRef.current.add(reqId);
       try {
-        const meta = await structure(t, tbl, false, false, reqId);
+        const fields = await tableColumns(t, tbl, reqId);
         const sqlite = t.engine === "SQLite";
         const pg = driver(t.engine) === "PostgreSQL";
         const cols: Record<string, { type: string; nullable: boolean }> = {};
-        for (const r of meta.fields.rows) {
+        for (const r of fields.rows) {
           const name = String(r[sqlite ? 1 : 0] ?? "");
           const type = String(r[sqlite ? 2 : 1] ?? "");
           const nullable = sqlite ? r[3] !== "1" : pg ? r[2] !== "t" : r[3] === "YES";
