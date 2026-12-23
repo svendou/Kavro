@@ -54,13 +54,6 @@ jobs:
             bundles: app,dmg
             mac_arch: arm64
             mac_label: Apple-Silicon
-          - name: macos-intel
-            os: macos-15
-            rust_targets: x86_64-apple-darwin
-            target: x86_64-apple-darwin
-            bundles: app,dmg
-            mac_arch: x86_64
-            mac_label: Intel
           - name: linux-x64
             os: ubuntu-22.04
             rust_targets: x86_64-unknown-linux-gnu
@@ -188,7 +181,7 @@ jobs:
           mv macos/Kavro.app.tar.gz "macos/Kavro_${{ matrix.mac_arch }}.app.tar.gz"
           mv macos/Kavro.app.tar.gz.sig "macos/Kavro_${{ matrix.mac_arch }}.app.tar.gz.sig"
       - name: Verify macOS SSH password batch restoration
-        if: (matrix.name == 'macos-apple-silicon' && runner.arch == 'ARM64') || (matrix.name == 'macos-intel' && runner.arch == 'X64')
+        if: matrix.name == 'macos-apple-silicon' && runner.arch == 'ARM64'
         run: cargo test --locked --release --target ${{ matrix.target }} --manifest-path src-tauri/Cargo.toml credentials::macos::tests
       - name: Run Rust tests
         if: matrix.name == 'linux-x64'
@@ -248,7 +241,7 @@ jobs:
           appimage=(*.AppImage)
           printf 'Release candidates:\n'
           printf '%s\n' *
-          [[ ${#windows[@]} -eq 2 && ${#macos[@]} -eq 2 && ${#deb[@]} -eq 2 && ${#rpm[@]} -eq 2 && ${#appimage[@]} -eq 2 ]]
+          [[ ${#windows[@]} -eq 2 && ${#macos[@]} -eq 1 && ${#deb[@]} -eq 2 && ${#rpm[@]} -eq 2 && ${#appimage[@]} -eq 2 ]]
           python3 ../.github/scripts/updater-manifest.py
           python3 ../.github/scripts/homebrew-cask.py
           ruby -c kavro.rb

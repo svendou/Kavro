@@ -10,7 +10,6 @@ root = f"https://github.com/{repository}/releases/download/{tag}"
 patterns = {
     "windows-x86_64": "*_x64-setup.exe",
     "windows-aarch64": "*_arm64-setup.exe",
-    "darwin-x86_64": "Kavro_x86_64.app.tar.gz",
     "darwin-aarch64": "Kavro_arm64.app.tar.gz",
     "linux-x86_64": "*_amd64.AppImage",
     "linux-aarch64": "*_aarch64.AppImage",

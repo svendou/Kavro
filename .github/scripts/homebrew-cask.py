@@ -15,18 +15,16 @@ def digest(arch):
 
 
 cask = f'''cask "kavro" do
-  arch arm: "Apple-Silicon", intel: "Intel"
-
   version "{version}"
-  sha256 arm:   "{digest("Apple-Silicon")}",
-         intel: "{digest("Intel")}"
+  sha256 "{digest("Apple-Silicon")}"
 
-  url "https://github.com/svendou/Kavro/releases/download/v#{{version}}/Kavro_#{{version}}_macOS_#{{arch}}.dmg"
+  url "https://github.com/svendou/Kavro/releases/download/v#{{version}}/Kavro_#{{version}}_macOS_Apple-Silicon.dmg"
   name "Kavro"
   desc "SSH, SFTP and Docker workspace"
   homepage "https://github.com/svendou/Kavro"
 
   depends_on macos: ">= :ventura"
+  depends_on arch: :arm64
 
   app "Kavro.app"
 
