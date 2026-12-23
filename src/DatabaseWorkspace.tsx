@@ -884,7 +884,7 @@ export function DatabaseWorkspace({
             </>
           );
           return (
-            <details key={kind} open>
+            <details key={kind} open={Boolean(filter.trim())}>
               <summary className={isRedisKeys ? "db-query-folder" : undefined} onContextMenu={(e) => context(e, actions)}>
                 <span>
                   {kind === "view"
@@ -1062,7 +1062,7 @@ export function DatabaseWorkspace({
           const scopeKey = scope(p);
           const savedQueries = listSavedQueries(scopeKey).filter((q) => match(q.name));
           return (
-            <details key="queries" open={savedQueries.length > 0}>
+            <details key="queries" open={Boolean(filter.trim())}>
               <summary
                 onContextMenu={(e) =>
                   context(e, [

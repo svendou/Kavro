@@ -14,10 +14,9 @@
   display: flex;
   flex-direction: column;
   position: relative;
-  z-index: 2;
   overflow: hidden;
   border-left: 1px solid var(--edge);
-  background: var(--panel);
+  background: transparent;
 }
 .db-obj-info-resize {
   position: absolute;
@@ -147,6 +146,8 @@
   overflow-wrap: anywhere;
 }
 .db-result-tab-wrap {
+  flex: none;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   border-radius: var(--control-radius);

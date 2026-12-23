@@ -1487,6 +1487,7 @@ export function DbGrid({
               {Number(colStats.avg.toFixed(2))} · [{colStats.min} ~ {colStats.max}]
             </span>
           )}
+          <span className="spacer" />
           {footer}
           {columns.length > 0 && (
             <div className="db-footer-views">

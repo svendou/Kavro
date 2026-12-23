@@ -747,6 +747,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
       })()}
       {editor && (results.length > 0 || pinnedResults.length > 0 || execLogs.length > 0) && (
         <div className="db-result-tabs" role="tablist" aria-label="查询输出">
+          <div className="db-result-tabs-scroll">
           <button
             type="button"
             role="tab"
@@ -840,7 +841,7 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
               结果 1 vs 2 对比
             </button>
           )}
-          <span className="spacer" />
+          </div>
           <IconButton
             label="关闭结果面板"
             onClick={() => {
@@ -964,16 +965,6 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                     />
                   </div>
                 )}
-                {results.length > 1 &&
-                  results.map((_, i) => (
-                    <button
-                      key={i}
-                      className={index === i ? "pill primary" : "pill"}
-                      onClick={() => choose(i)}
-                    >
-                      结果 {i + 1}
-                    </button>
-                  ))}
 
                 {kind === "table" && !preview && (
                   <button
@@ -1006,16 +997,6 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
             }
             toolsRight={
               <>
-                {!editor && !preview && kind === "table" && (
-                  <button
-                    type="button"
-                    className={"pill" + (infoOpen ? " primary" : "")}
-                    title="显示/隐藏表对象信息侧栏"
-                    onClick={() => setInfoOpen((v) => !v)}
-                  >
-                    <Info size={13} /> 对象信息
-                  </button>
-                )}
                 <button
                   className="pill db-export"
                   disabled={Boolean(exporting)}
@@ -1026,6 +1007,16 @@ export function DbDocument({ tab, targets, tables, open, dirty, refresh, retarge
                 >
                   {exporting || "导出 / 复制 ▾"}
                 </button>
+                {!editor && !preview && kind === "table" && (
+                  <button
+                    type="button"
+                    className={"pill" + (infoOpen ? " primary" : "")}
+                    title="显示/隐藏表对象信息侧栏"
+                    onClick={() => setInfoOpen((v) => !v)}
+                  >
+                    <Info size={13} /> 对象信息
+                  </button>
+                )}
                 <ActionMenu
                   label="导出 / 复制"
                   contextOnly

@@ -130,6 +130,7 @@ try {
   assert.equal(await page.locator(".db-hits button").count(), 2);
   await page.getByLabel("筛选对象").fill("");
   await txt("app").click();
+  await txt("表 (1)").click();
   await txt("users").dblclick();
   await btn("筛选").click();
   await btn("手写 WHERE").click();
@@ -207,6 +208,7 @@ try {
   await btn("取消").click();
   await btn("放弃变更").click();
   await txt("test").click();
+  await txt("test").locator("..").getByText("表 (1)", { exact: true }).click();
   await txt("test").locator("..").getByText("users", { exact: true }).dblclick();
   await page.setViewportSize({ width: 900, height: 620 });
   await page.waitForTimeout(400);
