@@ -138,8 +138,7 @@ export type Structure = { fields: Page; indexes: Page; ddl: string; keys: string
 export async function tableColumns(p: Target, name: string, requestId?: string): Promise<Page> {
   const table = ident(p, name);
   const local = p.engine === "SQLite",
-    pg = driver(p.engine) === "PostgreSQL",
-    text = "'" + name.replaceAll("'", "''") + "'";
+    pg = driver(p.engine) === "PostgreSQL";
   const fields = await query(
     p,
     local
@@ -165,22 +164,7 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
     pg = driver(p.engine) === "PostgreSQL";
   if (name.includes("\\") || name.includes("\0")) throw Error("不支持的表名");
   const text = "'" + name.replaceAll("'", "''") + "'";
-  const fields = await query(
-    p,
-    local
-      ? "PRAGMA table_info(" + table + ")"
-      : pg
-        ? "SELECT a.attname AS name, format_type(a.atttypid,a.atttypmod) AS type, a.attnotnull AS required, pg_get_expr(d.adbin,d.adrelid) AS default_value, col_description(a.attrelid,a.attnum) AS comment, EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=a.attrelid AND i.indisprimary AND a.attnum=ANY(i.indkey)) AS pk, a.attidentity, a.attgenerated FROM pg_attribute a LEFT JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum WHERE a.attrelid='" +
-          table.replaceAll("'", "''") +
-          "'::regclass AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum"
-        : "SHOW FULL COLUMNS FROM " + table,
-    0,
-    1000,
-    false,
-    undefined,
-    false,
-    requestId,
-  );
+  const fields = await tableColumns(p, name, requestId);
   const indexes = await query(
     p,
     local

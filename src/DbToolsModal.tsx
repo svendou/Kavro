@@ -522,6 +522,9 @@ export function SchemaDiffModal({
         const pg = driver(t.engine) === "PostgreSQL";
         const cols: Record<string, { type: string; nullable: boolean }> = {};
         for (const r of fields.rows) {
+          if (sqlite && r[6] && r[6] !== "0") continue;
+          if (pg && r[7]) continue;
+          if (!sqlite && !pg && /generated/i.test(String(r[6] ?? ""))) continue;
           const name = String(r[sqlite ? 1 : 0] ?? "");
           const type = String(r[sqlite ? 2 : 1] ?? "");
           const nullable = sqlite ? r[3] !== "1" : pg ? r[2] !== "t" : r[3] === "YES";

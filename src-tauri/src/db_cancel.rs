@@ -11,9 +11,11 @@ use tokio::sync::Notify;
 
 const EARLY_CANCEL_TTL: Duration = Duration::from_secs(60);
 
+type CancelHandle = (Arc<Notify>, Arc<AtomicBool>);
+
 #[derive(Default)]
 struct CancelState {
-    active: HashMap<String, (Arc<Notify>, Arc<AtomicBool>)>,
+    active: HashMap<String, CancelHandle>,
     early: HashMap<String, Instant>,
 }
 
@@ -37,7 +39,7 @@ impl Drop for QueryGuard {
 
 fn register_inner(
     request_id: Option<String>,
-) -> Result<(QueryGuard, Option<(Arc<Notify>, Arc<AtomicBool>)>), String> {
+) -> Result<(QueryGuard, Option<CancelHandle>), String> {
     let Some(id) = request_id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
         return Ok((QueryGuard { id: None }, None));
     };

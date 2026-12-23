@@ -222,7 +222,7 @@ pub fn query_with_cancel(
             let values = (0..columns.len())
                 .map(|idx| row.get_ref(idx).map(cell))
                 .collect::<rusqlite::Result<_>>()
-                .map_err(|e| e.to_string())?;
+                .map_err(&map_err)?;
             let values: Vec<Option<String>> = values;
             bytes += values.iter().flatten().map(String::len).sum::<usize>();
             if bytes > 8 * 1024 * 1024 {
@@ -231,7 +231,7 @@ pub fn query_with_cancel(
                 }
                 // Drain RETURNING so a committed write is never reported as failed for its preview size.
                 has_more = true;
-                while cursor.next().map_err(|e| e.to_string())?.is_some() {}
+                while cursor.next().map_err(&map_err)?.is_some() {}
                 break;
             }
             rows.push(values);
