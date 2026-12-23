@@ -126,7 +126,6 @@ export function DbSql({
     [saveName, setSaveName] = useState(""),
     [savedHint, setSavedHint] = useState(false),
     [hasSelection, setHasSelection] = useState(false),
-    [manualTx, setManualTx] = useState(false),
     [elapsedSec, setElapsedSec] = useState(0),
     [paramPrompt, setParamPrompt] = useState<{ sql: string; names: string[]; values: Record<string, string> }>(),
     [historySearch, setHistorySearch] = useState(""),
@@ -551,20 +550,6 @@ export function DbSql({
           <Bot size={14} />
           AI 助手
         </button>
-        {manualTx && (
-          <>
-            <span className="db-sql-sep" aria-hidden="true" />
-            <button className="db-sql-action" disabled={busy} onClick={() => runSql("BEGIN")}>
-              BEGIN
-            </button>
-            <button className="db-sql-action db-sql-tx-ok" disabled={busy} onClick={() => runSql("COMMIT")}>
-              COMMIT
-            </button>
-            <button className="db-sql-action db-sql-tx-bad" disabled={busy} onClick={() => runSql("ROLLBACK")}>
-              ROLLBACK
-            </button>
-          </>
-        )}
         <span className="spacer" />
         <IconButton
           label="执行历史"
@@ -581,12 +566,7 @@ export function DbSql({
           label="更多 SQL 工具"
           items={[
             {
-              label: manualTx ? "切换为自动提交事务" : "开启手动事务 (BEGIN/COMMIT)",
-              action: () => setManualTx((v) => !v),
-            },
-            {
               label: "SQL 关键字转大写",
-              separated: true,
               action: () => applyCase("upper"),
             },
             {

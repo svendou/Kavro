@@ -130,7 +130,7 @@ npm run tauri dev
 ### 数据库与 Redis 工作台
 
 - **仿 Navicat 数据浏览与编辑**：多条件可视化 `WHERE` 筛选、页码与末页跳转、定时自动刷新（`3s–30s`）、多选行批量填充/删除、`Ctrl+F`/`Ctrl+H` 表内查找替换、列冻结、双击自适应列宽、行高密度切换、值查看器 JSON 语法高亮/时间戳换算/Base64·URL 解码/图片/Hex 预览、Excel·飞书 TSV 与 Markdown 导出、纯 SVG 图表预览与外键跳转。
-- **SQL 编辑器与 AI 助手**：左侧 `查询 (N)` 持久化与导入/导出、可自定义 SQL 片段库与高度记忆、表/字段/表别名自动补全、运行选中/当前语句、`EXPLAIN` 慢查询高亮、手动事务控制、参数化执行、结果集 Diff 对比、`Ctrl+P` 全局对象快捷跳转，以及可选 **AI SQL 助手**（OpenAI / DeepSeek / 本地 Ollama）。
+- **SQL 编辑器与 AI 助手**：左侧 `查询 (N)` 持久化与导入/导出、可自定义 SQL 片段库与高度记忆、表/字段/表别名自动补全、运行选中/当前语句、`EXPLAIN` 慢查询高亮、批量 DML 事务（不支持跨请求手动提交或回滚）、参数化执行、结果集 Diff 对比、`Ctrl+P` 全局对象快捷跳转，以及可选 **AI SQL 助手**（OpenAI / DeepSeek / 本地 Ollama）。
 - **表设计与运维管理**：行内可视化字段/索引/外键/表选项设计器、可视化新建表、用户与权限管理、快捷备份预设、明暗主题自适应 ER 关系图（可导出 SVG）、结构对比（Schema Diff）、表数据对比（Data Diff）、跨库数据传输、数据字典（Markdown/HTML）、Mock 测试数据、全库查找、会话与锁监控、连接分组与 Navicat `.ncx` 导入。
 - **Redis & MongoDB 专属体验**：Redis 冒号多级命名空间树、自定义 `SCAN` 通配符扫描与目录导出、`db0`–`db15` 切换、定时自动刷新、Hash/List/Set/ZSet 键内搜索与右侧 JSON 高亮抽屉编辑、Gzip/Zlib/MessagePack 自动解码与 Python Pickle 识别、`INFO` / BigKeys / Pub/Sub 调试；MongoDB JSON 语法高亮查询与编辑。
 <!-- KAVRO_DB_FEATURES_END -->

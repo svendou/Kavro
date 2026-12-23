@@ -165,7 +165,7 @@
 .db-result-tab-wrap > .db-result-tab.active {
   background: transparent;
 }
-.db-pin-tab-btn {
+.db-result-action {
   appearance: none;
   border: 0;
   background: transparent;
@@ -178,13 +178,14 @@
   place-items: center;
   opacity: 0.65;
 }
-.db-pin-tab-btn:hover {
+.db-result-action:hover {
   opacity: 1;
   color: var(--text);
   background: var(--surface-hover);
 }
-.db-pinned-tab > .db-result-tab {
-  color: var(--accent);
+.db-result-arrow {
+  flex: none;
+  margin: 0;
 }
 .db-explain-banner {
   flex: none;

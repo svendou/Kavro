@@ -37,3 +37,10 @@ test("danger checks only consider outer predicates", () => {
   assert.equal(sqlAction("WITH x AS (SELECT 1) UPDATE t SET c=2").write, true);
   assert.equal(sqlAction("SELECT 'drop'").danger, false);
 });
+
+test("manual transaction commands require a persistent session", () => {
+  for (const sql of ["/* note */ BEGIN", "START TRANSACTION", "COMMIT", "ROLLBACK TO x", "SAVEPOINT x", "SET autocommit=0"])
+    assert.throws(() => statements(sql), /不支持跨语句/, sql);
+  for (const sql of ["SELECT 'commit'", "UPDATE t SET a=1", "INSERT INTO t VALUES ('BEGIN')"])
+    assert.deepEqual(statements(sql), [sql]);
+});

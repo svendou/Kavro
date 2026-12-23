@@ -38,7 +38,6 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { query, discover, ident, scope, structure, type Catalog, type Target, wire } from "./dbClient";
 import { DbDocument } from "./DbDocument";
 import { cleanProfiles, savedKey, ports, driver, recoverProfiles, type SshSessionOption } from "./dbProfiles";
-import { loadSessionTabs, saveSessionTabs, type SessionTabSnapshot } from "./useDbSessionTabs";
 import { DbErrorBanner } from "./DbModalFeedback";
 import { buildMetaCacheKey, clearProfileCaches, createMetadataCache } from "./useDbMetadataCache";
 
@@ -136,9 +135,6 @@ export function DatabaseWorkspace({
   const importQueryScopeRef = useRef<string>("");
   const importQueryRef = useRef<HTMLInputElement>(null);
   const [latencies, setLatencies] = useState<Record<string, number>>({});
-  const [savedSessionTabs, setSavedSessionTabs] = useState<SessionTabSnapshot<Tab["kind"]>[]>(() =>
-    loadSessionTabs<Tab["kind"]>(localStorage),
-  );
   const [routines, setRoutines] = useState<Record<string, { name: string; kind: "ROUTINE" | "TRIGGER"; body: string }[]>>({});
   const [tableMetaMap, setTableMetaMap] = useState<Record<string, Record<string, { rows?: string; comment?: string }>>>({});
   const tableMetaLoadedRef = useRef(new Set<string>());
@@ -241,30 +237,6 @@ export function DatabaseWorkspace({
   const dirty = useRef(new Set<string>());
   const activeTab = tabs.find((t) => t.id === active);
   const targets = Object.values(nodes).map((n) => n.p);
-  useEffect(() => {
-    if (!tabs.length) return;
-    const snap = tabs.map((t) => ({
-      profileId: t.p.id,
-      database: t.p.database,
-      schema: t.p.schema,
-      kind: t.kind,
-      name: t.name,
-      queryId: t.queryId,
-    }));
-    setSavedSessionTabs(saveSessionTabs(localStorage, snap, 20));
-  }, [tabs]);
-  function restoreSessionTabs() {
-    const restorable = savedSessionTabs.filter((s) =>
-      Object.values(nodes).some((n) => n.p.id === s.profileId),
-    );
-    for (const s of restorable) {
-      const match =
-        Object.values(nodes).find(
-          (n) => n.p.id === s.profileId && n.p.database === s.database && (n.p.schema ?? "") === (s.schema ?? ""),
-        )?.p ?? Object.values(nodes).find((n) => n.p.id === s.profileId)?.p;
-      if (match) open({ ...match, database: s.database, schema: s.schema }, s.kind, s.name, undefined, s.queryId);
-    }
-  }
   function context(e: React.MouseEvent, items: Menu["items"]) {
     e.stopPropagation();
     e.preventDefault();
@@ -1726,13 +1698,6 @@ export function DatabaseWorkspace({
               <Plus size={15} />
               新建连接
             </button>
-            {targets.length > 0 &&
-              savedSessionTabs.some((s) => targets.some((t) => t.id === s.profileId)) && (
-                <button className="pill primary" onClick={restoreSessionTabs}>
-                  恢复上次标签页 (
-                  {savedSessionTabs.filter((s) => targets.some((t) => t.id === s.profileId)).length})
-                </button>
-              )}
           </div>
         )}
       </div>

@@ -51,7 +51,7 @@ const IndexDesigner = lazy(() => import("./DbDesignGrid").then((m) => ({ default
 const TableOptions = lazy(() => import("./DbDesignGrid").then((m) => ({ default: m.DbTableOptions })));
 const ForeignKeys = lazy(() => import("./DbDesignGrid").then((m) => ({ default: m.DbForeignKeys })));
 type Kind = "query" | "design" | "table" | "view";
-type Result = { page: Page; offset: number; sql: string; write: boolean };
+type Result = { id: string; page: Page; offset: number; sql: string; write: boolean };
 type ExecLog = {
   id: string;
   time: string;
@@ -91,12 +91,14 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
   const [ddlCopied, setDdlCopied] = useState(false);
   const [tableInfo, setTableInfo] = useState<[string, string][]>([]);
   const resultTabsRef = useRef<HTMLDivElement>(null);
+  const generation = useRef(0);
+  const [overflow, setOverflow] = useState(false);
   const [locked, lock] = useState(() => p.colorTag === "prod"),
     [busy, wait] = useState(false),
     [pending, confirm] = useState<string[]>(),
     [prodConfirmText, setProdConfirmText] = useState("");
   const [schema, setSchema] = useState<Structure>();
-  const [sqlEditMeta, setSqlEditMeta] = useState<{ table: string; keys: string[] }>();
+  const [editMeta, setSqlEditMeta] = useState<{ resultId: string; table: string; keys: string[] }>();
   const [fkMap, setFkMap] = useState<Record<string, { refTable: string; refCol: string }>>({});
   const [results, setResults] = useState<Result[]>([]),
     [index, choose] = useState(0),
@@ -119,6 +121,38 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
   const [changed, mark] = useState(false);
   const result = results[index],
     page = result?.page;
+  const sqlEditMeta = editMeta?.resultId === result?.id ? editMeta : undefined;
+  useEffect(() => {
+    const strip = resultTabsRef.current;
+    const bar = strip?.parentElement;
+    if (!strip || !bar) return;
+    const measure = () => {
+      // Include the space occupied by both arrows to avoid keeping them after a resize.
+      const arrows = bar.querySelectorAll<HTMLElement>(".db-result-arrow");
+      const gap = parseFloat(getComputedStyle(bar).columnGap) || 0;
+      let available = strip.clientWidth;
+      arrows.forEach((button) => {
+        available += button.offsetWidth + gap;
+      });
+      setOverflow(strip.scrollWidth > available);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    for (const child of strip.children) observer.observe(child);
+    measure();
+    return () => observer.disconnect();
+  }, [editor, results, execLogs.length]);
+  function scrollArrow(direction: -1 | 1) {
+    if (!overflow) return null;
+    const Arrow = direction < 0 ? ChevronLeft : ChevronRight;
+    const label = direction < 0 ? "向左滚动结果标签" : "向右滚动结果标签";
+    return (
+      <button type="button" className="db-result-action db-result-arrow" title={label} aria-label={label}
+        onClick={() => resultTabsRef.current?.scrollBy({ left: direction * 240, behavior: "smooth" })}>
+        <Arrow size={13} />
+      </button>
+    );
+  }
   useEffect(() => {
     if (!infoOpen || kind !== "table" || preview) return;
     let alive = true;
@@ -311,6 +345,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
   }
   async function load(items: string[], offset = 0, count = size, writing = false) {
     if (busy) return;
+    const requestId = ++generation.current;
     let completed = 0;
     wait(true);
     fail("");
@@ -329,8 +364,9 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
       const next: Result[] = [];
       if (writing && atomic(items)) {
         const pages = await request<Page[]>("database_batch", { profile: wire(p), path: p.path, items });
+        if (requestId !== generation.current) return;
         const nowStr = new Date().toLocaleTimeString();
-        setResults(pages.map((page, i) => ({ page, offset: 0, sql: items[i], write: true })));
+        setResults(pages.map((page, i) => ({ id: crypto.randomUUID(), page, offset: 0, sql: items[i], write: true })));
         if (editor) {
           setExecLogs((old) => [
             ...pages.map((pg, i) => ({
@@ -353,9 +389,10 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
       for (const statement of items) {
         const mutate = writing && sqlAction(statement).write;
         const page = await query(p, statement, offset, count, mutate, preview ? name : undefined);
+        if (requestId !== generation.current) return;
         if (kind === "table" && !page.columns.length && metadata)
           page.columns = metadata.fields.rows.map((r) => r[p.engine === "SQLite" ? 1 : 0]!);
-        next.push({ page, sql: statement, offset, write: mutate });
+        next.push({ id: crypto.randomUUID(), page, sql: statement, offset, write: mutate });
         if (editor) {
           setExecLogs((old) => [
             {
@@ -380,7 +417,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
         offset ||
         (items.length === 1 && editor && result?.sql === items[0] && results.length > 1 && !writing)
       ) {
-        setResults((old) => old.map((r, i) => (i === index ? next[0] : r)));
+        setResults((old) => old.map((r) => (r.id === result?.id ? next[0] : r)));
       } else {
         setResults(next);
         choose(0);
@@ -397,6 +434,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
         await refresh();
       }
     } catch (e) {
+      if (requestId !== generation.current) return;
       const msg =
         (items.length > 1 ? "已执行 " + completed + " / " + items.length + " 条，已提交的更改仍生效。" : "") +
         String(e);
@@ -416,7 +454,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
         setShowMessages(true);
       }
     } finally {
-      wait(false);
+      if (requestId === generation.current) wait(false);
     }
   }
   useEffect(() => {
@@ -461,6 +499,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
     };
   }, [design, p, name]);
   function run(source: string) {
+    if (changed) return fail("请先保存或放弃当前结果的编辑。");
     try {
       const items = statements(source, driver(p.engine));
       if (!items.length) return;
@@ -545,7 +584,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
     let alive = true;
     void structure(p, tbl, false, false)
       .then((meta) => {
-        if (alive && meta.keys.length) setSqlEditMeta({ table: tbl, keys: meta.keys });
+        if (alive && meta.keys.length) setSqlEditMeta({ resultId: result.id, table: tbl, keys: meta.keys });
         else if (alive) setSqlEditMeta(undefined);
       })
       .catch(() => {
@@ -554,7 +593,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
     return () => {
       alive = false;
     };
-  }, [editor, preview, result?.sql, result?.write, p.id, p.database, p.schema]);
+  }, [editor, preview, result?.id, result?.sql, result?.write, p.id, p.database, p.schema]);
   useEffect(() => {
     if (kind !== "table" || preview) return;
     let alive = true;
@@ -636,7 +675,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
                 <div className="db-sql-target">
                   <SelectField
                     label="目标数据库"
-                    disabled={busy}
+                    disabled={busy || changed}
                     value={scope(p)}
                     options={engines.map((v) => ({ value: scope(v), label: shortTargetLabel(v) }))}
                     change={(id) => {
@@ -665,7 +704,11 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
             seed={tab.seed}
             execute={run}
             onSaved={onQuerySaved}
-            onCancel={() => wait(false)}
+            onCancel={() => {
+              generation.current++;
+              wait(false);
+              fail("已停止等待。已发送的 SQL 仍可能在数据库中执行。");
+            }}
             onOpenTable={(tbl, asDesign) => open(p, asDesign ? "design" : "table", tbl)}
             busy={busy}
             fail={fail}
@@ -682,7 +725,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
           reloadKey={() => void load([sql])}
           loading={busy}
           show={(page) => {
-            setResults([{ page, offset: 0, sql: "", write: false }]);
+            setResults([{ id: crypto.randomUUID(), page, offset: 0, sql: "", write: false }]);
           }}
         />
       )}
@@ -742,17 +785,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
       })()}
       {editor && (results.length > 0 || execLogs.length > 0) && (
         <div className="db-result-tabs" role="tablist" aria-label="查询输出">
-          {results.length > 4 && (
-            <button
-              type="button"
-              className="db-pin-tab-btn"
-              title="向左滚动结果标签"
-              aria-label="向左滚动结果标签"
-              onClick={() => resultTabsRef.current?.scrollBy({ left: -240, behavior: "smooth" })}
-            >
-              <ChevronLeft size={13} />
-            </button>
-          )}
+          {scrollArrow(-1)}
           <div
             ref={resultTabsRef}
             className="db-result-tabs-scroll"
@@ -766,6 +799,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
             <button
               type="button"
               role="tab"
+              disabled={changed}
               aria-selected={showMessages}
               className={"db-result-tab" + (showMessages ? " active" : "")}
               onClick={() => {
@@ -778,10 +812,11 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
             {results.map((r, i) => {
               const active = !showMessages && !showResultDiff && index === i;
               return (
-                <div key={i} className={"db-result-tab-wrap" + (active ? " active" : "")}>
+                <div key={r.id} className={"db-result-tab-wrap" + (active ? " active" : "")}>
                   <button
                     type="button"
                     role="tab"
+                    disabled={changed && !active}
                     aria-selected={active}
                     className={"db-result-tab" + (active ? " active" : "")}
                     onClick={() => {
@@ -795,14 +830,15 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
                   </button>
                   <button
                     type="button"
-                    className="db-pin-tab-btn"
+                    className="db-result-action"
+                    disabled={busy || (changed && index === i)}
                     title="关闭此结果页签"
                     aria-label={`关闭结果 ${i + 1}`}
                     onClick={() => {
                       const next = results.filter((_, idx) => idx !== i);
                       setResults(next);
+                      if (next.length < 2) setShowResultDiff(false);
                       if (next.length === 0) {
-                        setShowResultDiff(false);
                         if (execLogs.length > 0) setShowMessages(true);
                         choose(0);
                       } else if (index >= next.length) {
@@ -821,6 +857,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
               <button
                 type="button"
                 role="tab"
+                disabled={changed}
                 aria-selected={showResultDiff}
                 className={"db-result-tab" + (showResultDiff ? " active" : "")}
                 onClick={() => {
@@ -832,19 +869,10 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
               </button>
             )}
           </div>
-          {results.length > 4 && (
-            <button
-              type="button"
-              className="db-pin-tab-btn"
-              title="向右滚动结果标签"
-              aria-label="向右滚动结果标签"
-              onClick={() => resultTabsRef.current?.scrollBy({ left: 240, behavior: "smooth" })}
-            >
-              <ChevronRight size={13} />
-            </button>
-          )}
+          {scrollArrow(1)}
           <IconButton
             label="关闭结果面板"
+            disabled={busy || changed}
             onClick={() => {
               setResults([]);
               setExecLogs([]);
@@ -922,6 +950,7 @@ export function DbDocument({ tab, infoHost, targets, tables, open, dirty, refres
             </div>
           )}
           <DbGrid
+            key={editor ? result.id : undefined}
             sqlPreview={result.sql}
             tools={
               <>
