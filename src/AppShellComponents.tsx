@@ -35,7 +35,7 @@ import { folderTree, type Folder, type MoveFolder } from "./folders";
 import { PasswordInput } from "./PasswordInput";
 import { localCalendarDate, rollExpiry, type ExpiryRenewal } from "./expiry";
 import { AssetsOverview } from "./AssetsOverview";
-import { jumpHostCandidates, jumpHostLabel } from "./sshJump";
+import { buildGroupedJumpOptions, jumpHostCandidates, jumpHostLabel } from "./sshJump";
 
 const ENV_COLOR_TAGS = [
   { value: "", label: "默认" },
@@ -72,18 +72,14 @@ export function HostDialog({ initial, group, folders, hosts, ssh, dismiss, save,
   const [selectedJump, setSelectedJump] = useState(initial?.jumpHost ?? "");
   const [colorTag, setColorTag] = useState(initial?.colorTag ?? "");
   const [dialogTab, setDialogTab] = useState<"connect" | "more">("connect");
-  const folderOrder = new Map<string, number>();
-  tree.descendants().forEach(({ id: gid }, idx) => folderOrder.set(gid, idx));
   const jumpOptions = [
     { value: "", label: "直连" },
-    ...jumpHostCandidates(profile, hosts)
-      .slice()
-      .sort((a, b) => (folderOrder.get(a.group) ?? 9999) - (folderOrder.get(b.group) ?? 9999))
-      .map((h) => ({
-        value: h.id,
-        label: `${h.name} (${h.username}@${h.hostname}:${h.port})`,
-        group: (h.group && tree.label(h.group)) || "未分组",
-      })),
+    ...buildGroupedJumpOptions(
+      jumpHostCandidates(profile, hosts),
+      tree.descendants().map(({ id: gid }) => gid),
+      (gid) => tree.label(gid),
+      (h) => `${h.name} (${h.username}@${h.hostname}:${h.port})`,
+    ),
   ];
   const verified = useRef<{ hostname: string; port: number; fingerprint?: string }>(undefined);
   async function submit(form: HTMLFormElement, testing = false) {

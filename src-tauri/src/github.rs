@@ -14,6 +14,8 @@ const MAX_ENCODED_FILE: usize = MAX_FILE.div_ceil(3) * 4;
 static ACCOUNT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn client(proxy: Option<&str>) -> Reply<Client> {
+    // Keep ring aligned with sqlx (tls-rustls-ring-webpki) for zero-CMake cross-platform builds.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = Client::builder()
         .user_agent("Kavro")

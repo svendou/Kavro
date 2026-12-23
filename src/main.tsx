@@ -42,7 +42,7 @@ import type { ExpiryRenewal } from "./expiry";
 import { useAutomaticSync } from "./automaticSync";
 import { useWindowSizing } from "./windowSizing";
 import { Assets, BroadcastDialog, CredentialPrompt, HostDialog, type BroadcastTarget, type Prompt } from "./AppShellComponents";
-import { attachJumpConnection, buildSshCommand, clearDeletedJumpHost, dependentJumpHosts, jumpHostCandidates } from "./sshJump";
+import { buildGroupedJumpOptions, attachJumpConnection, buildSshCommand, clearDeletedJumpHost, dependentJumpHosts, jumpHostCandidates } from "./sshJump";
 
 const QuickCommands = lazy(() => import("./QuickCommands").then(m => ({ default: m.QuickCommands })));
 const Telemetry = lazy(() => import("./Inspector").then(m => ({ default: m.Telemetry })));
@@ -1295,18 +1295,12 @@ function App() {
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
                       onReconnected={() => reconnectAttempts.current.delete(entry.id)}
                       reconnect={entry.host && !entry.container ? (automatic) => reconnect(entry, undefined, pane.id, automatic) : undefined}
-                      jumpHosts={entry.host && !entry.container ? (() => {
-                        const order = new Map<string, number>();
-                        assetTree.descendants().forEach(({ id: gid }, idx) => order.set(gid, idx));
-                        return jumpHostCandidates(entry.host.id, hosts)
-                          .slice()
-                          .sort((a, b) => (order.get(a.group) ?? 9999) - (order.get(b.group) ?? 9999))
-                          .map((h) => ({
-                            id: h.id,
-                            label: h.name === h.hostname ? h.name : `${h.name} (${h.hostname})`,
-                            group: (h.group && assetTree.label(h.group)) || "未分组",
-                          }));
-                      })() : undefined}
+                      jumpHosts={entry.host && !entry.container ? buildGroupedJumpOptions(
+                        jumpHostCandidates(entry.host.id, hosts),
+                        assetTree.descendants().map(({ id: gid }) => gid),
+                        (gid) => assetTree.label(gid),
+                        (h) => (h.name === h.hostname ? h.name : `${h.name} (${h.hostname})`),
+                      ).map(({ value, label, group }) => ({ id: value, label, group })) : undefined}
                       reconnectViaJump={entry.host && !entry.container ? (jumpHostId) => {
                         const base = hosts.find((item) => item.id === entry.host?.id) ?? entry.host;
                         if (base) reconnect(entry, { ...base, jumpHost: jumpHostId }, pane.id, false);

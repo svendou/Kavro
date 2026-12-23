@@ -47,14 +47,16 @@ export function recordHostCommand(
 ): HostCommandEntry[] {
   const trimmed = cmd.trim();
   if (!trimmed || trimmed.length > 512 || isSensitiveCommand(trimmed)) return entries;
-  const existing = entries.find((e) => e.cmd === trimmed);
+  const normCwd = cwd || undefined;
+  const sameKey = (e: HostCommandEntry) => e.cmd === trimmed && (e.cwd || undefined) === normCwd;
+  const existing = entries.find(sameKey);
   const nextEntry: HostCommandEntry = {
     cmd: trimmed,
-    cwd: cwd || existing?.cwd,
+    cwd: normCwd,
     count: (existing?.count ?? 0) + 1,
     at: now,
   };
-  return [nextEntry, ...entries.filter((e) => e.cmd !== trimmed)].slice(0, MAX_ENTRIES);
+  return [nextEntry, ...entries.filter((e) => !sameKey(e))].slice(0, MAX_ENTRIES);
 }
 
 export function pickTerminalSuggestion(params: {

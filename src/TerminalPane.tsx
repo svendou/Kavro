@@ -549,6 +549,7 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
             else if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
             path = path.replaceAll("/", "\\");
           }
+          currentCwd = path;
           onPath(pane.id, path);
         }
       } catch {
@@ -1145,7 +1146,7 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
       {preferences.terminal.localEcho && localEcho && <code className="terminal-prediction terminal-local-echo" aria-hidden="true"
         style={{ transform: "translate3d(" + localEcho.left + "px, " + localEcho.top + "px, 0)", fontSize: preferences.size, fontFamily, fontWeight,
           height: localEcho.rowHeight, maxWidth: localEcho.maxWidth, lineHeight: localEcho.rowHeight + "px" }}>{localEcho.text}</code>}
-      {prediction && <code className="terminal-prediction" title="按 Tab 或右方向键接受" aria-hidden="true"
+      {prediction && <code className="terminal-prediction" title="按右方向键接受，Alt+右方向键逐词接受" aria-hidden="true"
         style={{ transform: "translate3d(" + prediction.left + "px, " + prediction.top + "px, 0)", fontSize: preferences.size, fontFamily, fontWeight, height: prediction.rowHeight, maxWidth: prediction.maxWidth, lineHeight: prediction.rowHeight + "px" }}>{prediction.text}</code>}
       <ActionMenu label="终端操作" contextOnly context={context} restoreFocus={() => term.current?.focus()} items={[
         { label: "搜索全部终端", action: () => setGlobalSearch(true) },

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { attachJumpConnection, jumpHostCandidates } from "./sshJump.ts";
+import { buildGroupedJumpOptions } from "./sshJump.ts";
 
 const makeHost = (id, jumpHost) => ({
   id,
@@ -89,4 +90,22 @@ test("buildSshCommand formats direct and multi-hop -J SSH commands", () => {
     buildSshCommand(app, [bastion, relay, app]),
     "ssh -J root@bastion.example.com:2222,root@relay.example.com -p 2200 root@app.example.com",
   );
+});
+
+test("buildGroupedJumpOptions sorts by folder order and labels ungrouped hosts", () => {
+  const opts = buildGroupedJumpOptions(
+    [
+      { id: "h1", group: "g2", name: "B" },
+      { id: "h2", group: "", name: "C" },
+      { id: "h3", group: "g1", name: "A" },
+    ],
+    ["g1", "g2"],
+    (gid) => ({ g1: "个人", g2: "公司 / 线上" }[gid]),
+    (h) => h.name,
+  );
+  assert.deepEqual(opts, [
+    { value: "h3", label: "A", group: "个人" },
+    { value: "h1", label: "B", group: "公司 / 线上" },
+    { value: "h2", label: "C", group: "未分组" },
+  ]);
 });

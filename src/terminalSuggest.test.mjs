@@ -23,3 +23,12 @@ test("skips sensitive commands and extracts single-word step", () => {
   assert.equal(nextSuggestionWord(" /opt/amazon-spider/src"), " /opt/");
   assert.equal(nextSuggestionWord("compose restart"), "compose");
 });
+
+test("keeps same command isolated per cwd without overwriting", () => {
+  let list = [];
+  list = recordHostCommand(list, "npm run dev", "/opt/web-a", 1000);
+  list = recordHostCommand(list, "npm run dev", "/opt/web-b", 2000);
+  assert.equal(list.length, 2);
+  assert.equal(list.filter((e) => e.cwd === "/opt/web-a").length, 1);
+  assert.equal(list.filter((e) => e.cwd === "/opt/web-b").length, 1);
+});

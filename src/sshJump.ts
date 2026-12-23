@@ -158,3 +158,27 @@ export function buildSshCommand<H extends JumpHostLike>(
   parts.push(formatEndpoint(host, false));
   return parts.join(" ");
 }
+
+export type GroupedJumpOption = {
+  value: string;
+  label: string;
+  group: string;
+};
+
+export function buildGroupedJumpOptions<T extends { id: string; group: string }>(
+  candidates: T[],
+  folderOrderIds: string[],
+  folderLabel: (groupId: string) => string | undefined,
+  formatLabel: (host: T) => string,
+): GroupedJumpOption[] {
+  const order = new Map<string, number>();
+  folderOrderIds.forEach((gid, idx) => order.set(gid, idx));
+  return candidates
+    .slice()
+    .sort((a, b) => (order.get(a.group) ?? 9999) - (order.get(b.group) ?? 9999))
+    .map((h) => ({
+      value: h.id,
+      label: formatLabel(h),
+      group: (h.group && folderLabel(h.group)) || "未分组",
+    }));
+}

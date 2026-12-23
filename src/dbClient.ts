@@ -95,16 +95,20 @@ export async function discover(p: Target, requestId?: string): Promise<Catalog> 
       "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT LIKE 'pg_toast%' ORDER BY 1",
       0,
       1000,
+      false,
+      undefined,
+      true,
+      requestId,
     );
     return { path, objects: [], schemas: names.rows.map(([s]) => s!) };
   }
   const root = !p.database && ["MySQL", "TiDB", "MariaDB", "MongoDB"].includes(engine);
   if (root && p.databases.length) {
-    await query(p, engine === "MongoDB" ? "" : "SELECT 1");
+    await query(p, engine === "MongoDB" ? "" : "SELECT 1", 0, 100, false, undefined, true, requestId);
     return { path, objects: [], databases: p.databases };
   }
   if (previewOnly(engine)) {
-    const names = (await query(p, "")).rows.flatMap(([name]) => (name === null ? [] : [name]));
+    const names = (await query(p, "", 0, 500, false, undefined, true, requestId)).rows.flatMap(([name]) => (name === null ? [] : [name]));
     return root
       ? { path, objects: [], databases: names }
       : { path, objects: names.map((name) => ({ name, kind: "table" })) };

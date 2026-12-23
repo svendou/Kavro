@@ -158,8 +158,6 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   const [popoverTab, setPopoverTab] = useState<"active" | "completed">("active");
   const popoverRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [queueOpen, setQueueOpen] = useState(false);
-  const [allServers, setAllServers] = useState(false);
   const [selectedConflict, setSelectedConflict] = useState<string>();
   const running = useRef(new Map<string, { cancelled: boolean; token?: string; conflict?: TransferConflict }>());
   const transferKey = serverId ?? session;
@@ -174,8 +172,6 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   const pickerBusy = useRef(false);
   const [picking, setPicking] = useState(false);
   const [lastFileFeedback, setFileFeedback] = useState<TransferOutcome & { serverKey: string | null }>();
-  const fileFeedback = lastFileFeedback && (lastFileFeedback.serverKey === transferKey || allServers || mode === "collapsed")
-    ? lastFileFeedback : undefined;
   const [outcomes, setOutcomes] = useState(new Map<string, TransferOutcome>());
   function setResult(result: TransferResult) { setFileFeedback({ ...result, at: Date.now(), serverKey: transferKey }); }
   const local = useDirectory(mode !== "collapsed", null, "", options.timeout, options.localPath, refreshFiles);
@@ -653,55 +649,12 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     if (selectedConflict === key) setSelectedConflict(undefined);
     if (task.token) void request("cancel_transfer", { token: task.token }).catch(() => undefined);
   }
-  const backgroundCount = batches.size - Number(Boolean(currentBatch));
-  const visibleBatches = [...batches].filter(([key]) => allServers || key === transferKey);
-  const single = visibleBatches.length === 1 ? visibleBatches[0] : undefined;
-  const visibleOutcomes = [...outcomes].filter(([key]) => allServers || key === transferKey);
-  const transferOutcome = visibleOutcomes.at(-1)?.[1];
-  const recent = fileFeedback && (!transferOutcome || fileFeedback.at >= transferOutcome.at) ? fileFeedback : transferOutcome;
-  const total = visibleBatches.some(([, b]) => b.total === undefined) ? 0 : visibleBatches.reduce((sum, [, batch]) => sum + (batch.total ?? 0), 0);
-  const transferred = visibleBatches.reduce((sum, [, batch]) => sum + batch.completed + (batch.progress?.completedFiles ?? 0), 0);
   const transferBlocked = Boolean(picking || moving || changing || permission || manage);
   const operationBusy = Boolean(currentBatch || transferBlocked);
   const remoteLocked = transferBlocked || !session || !remote.data || remote.pending;
   const localLocked = remoteLocked || !local.data || local.pending || local.data.path === "此电脑";
   clipboardTarget.current = mode !== "collapsed" && !remoteLocked && session && remote.data
     ? { session, remoteDir: remote.data.path } : undefined;
-  const queue = <div className="file-queue">
-    <button type="button" className="text-action" aria-expanded={queueOpen} aria-controls={queueOpen ? "sftp-transfer-details" : undefined}
-      onClick={() => setQueueOpen(!queueOpen)}><ChevronRight size={14} />传输队列{batches.size > 0 && " · " + batches.size}</button>
-    <div className="file-queue-summary">
-      {single && !queueOpen ? <>
-        <span className="file-queue-server" title={single[1].server}>{single[1].server}</span>
-        <TransferStatus batch={single[1]} showProgress={true} />
-        {single[1].conflict && <button type="button" className="pill" onClick={() => setSelectedConflict(single[0])}>处理冲突</button>}
-      </> : <span className={recent?.error && !visibleBatches.length ? "inline-error" : undefined} role="status">
-        {visibleBatches.length ? visibleBatches.length + " 台服务器传输中"
-          : backgroundCount ? "其他 " + backgroundCount + " 台服务器传输中" : recent?.text ?? "无活动传输"}
-      </span>}
-      {!queueOpen && visibleBatches.length > 1 && <progress aria-label="进行中任务的传输进度"
-        max={Math.max(1, total, transferred)} value={total > 0 ? transferred : undefined} />}
-    </div>
-    {queueOpen && <div id="sftp-transfer-details" className="file-queue-details">
-      <div className="file-queue-scope">
-        <button className="pill" type="button" aria-pressed={!allServers} onClick={() => setAllServers(false)}>当前服务器</button>
-        <button className="pill" type="button" aria-pressed={allServers} onClick={() => setAllServers(true)}>全部服务器 ({batches.size})</button>
-      </div>
-      {visibleBatches.map(([key, batch]) => <details key={key} className="file-queue-task" open={visibleBatches.length === 1 || undefined}>
-        <summary>{batch.server} · {batch.name}</summary>
-        <div className="file-queue-summary">
-          <TransferStatus batch={batch} showProgress={true} />
-          {batch.conflict && <button type="button" className="pill" onClick={() => setSelectedConflict(key)}>处理冲突</button>}
-          <button type="button" className="icon" aria-label={"取消传输 · " + batch.server} title="取消传输"
-            disabled={batch.cancelling} onClick={() => cancelBatch(key)}><X size={14} /></button>
-        </div>
-        <ul className="file-queue-items">{batch.files.map((name, index) => <li key={index} title={name}>{name}</li>)}</ul>
-      </details>)}
-      {visibleOutcomes.map(([key, item]) => <p role="status" className={item.error ? "inline-error" : undefined} title={item.path} key={key}>{item.text}</p>)}
-      {fileFeedback && <p role="status" className={fileFeedback.error ? "inline-error" : undefined} title={fileFeedback.path}>{fileFeedback.text}</p>}
-      {!visibleBatches.length && !visibleOutcomes.length && !fileFeedback && <p>暂无传输任务</p>}
-    </div>}
-  </div>;
   return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
     {mode !== "collapsed" && <>
       <div className={"file-sides " + options.layout}>
