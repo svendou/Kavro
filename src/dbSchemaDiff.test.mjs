@@ -6,6 +6,7 @@ import {
   normalizeSchemaEngine,
   sameSchemaEngine,
 } from "./dbSchemaDiff.ts";
+import { parseDiffColumns } from "./dbSchemaDiff.ts";
 
 test("defaultTimestampType returns engine-compatible type including aliases", () => {
   assert.equal(defaultTimestampType("PostgreSQL"), "TIMESTAMP");
@@ -76,4 +77,40 @@ test("rewriteCreateTableSchema comments out DDL when residual source schema refe
   assert.equal(res.rewritten, false);
   assert.ok(res.sql.startsWith("-- CREATE TABLE"));
   assert.ok(res.warning?.includes("残余源 schema"));
+});
+
+test("parseDiffColumns filters SQLite generated and FTS hidden columns", () => {
+  const rows = [
+    ["0", "id", "INTEGER", "1", null, "1", "0"],
+    ["1", "price", "REAL", "0", null, "0", "0"],
+    ["2", "total", "REAL", "0", null, "0", "2"],
+    ["3", "stored_total", "REAL", "0", null, "0", "3"],
+    ["4", "doc_rank", "", "0", null, "0", "1"],
+  ];
+  assert.deepEqual(parseDiffColumns("SQLite", rows), {
+    id: { type: "INTEGER", nullable: false },
+    price: { type: "REAL", nullable: true },
+  });
+});
+
+test("parseDiffColumns filters PostgreSQL and MySQL generated columns", () => {
+  const pgRows = [
+    ["id", "bigint", "t", null, null, "t", "", ""],
+    ["full_name", "text", "f", null, null, "f", "", "s"],
+    ["email", "text", "f", null, null, "f", "", ""],
+  ];
+  assert.deepEqual(parseDiffColumns("PostgreSQL", pgRows), {
+    id: { type: "bigint", nullable: false },
+    email: { type: "text", nullable: true },
+  });
+
+  const mysqlRows = [
+    ["id", "bigint", null, "NO", "PRI", null, "auto_increment"],
+    ["full_name", "varchar(128)", null, "YES", "", null, "VIRTUAL GENERATED"],
+    ["status", "tinyint", null, "YES", "", "0", ""],
+  ];
+  assert.deepEqual(parseDiffColumns("MySQL", mysqlRows), {
+    id: { type: "bigint", nullable: false },
+    status: { type: "tinyint", nullable: true },
+  });
 });

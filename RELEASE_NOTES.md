@@ -1,4 +1,5 @@
-## Kavro v0.7.72
+## Kavro v0.7.73
 
-- **Schema Diff 过滤生成列与隐藏列**：自动跳过 SQLite 生成列及虚拟表隐藏列（`hidden != 0`）、PostgreSQL 生成列（`attgenerated`）与 MySQL `GENERATED` 列，避免误生成不可执行的 `ALTER TABLE ADD COLUMN`；同时让 `structure()` 复用 `tableColumns()` 消除重复列查询 SQL。
-- **完善 SQLite 取消错误映射与代码质量**：`row.get_ref` 与写操作 drain 阶段统一返回「查询已取消」；`db_cancel.rs` 引入 `CancelHandle` 命名类型别名消除 Clippy `type_complexity` 告警。
+- **XFTP 面板丝滑弹出**：改为首次展开后 Keep-Alive 保活 DOM（收起时视觉隐藏并禁焦，不再重复销毁/重建本地与远端文件树），配合 `.file-dock` 布局隔离与 `220ms` 缓出 GPU 抽屉动画，彻底消除再次打开时的重建卡顿与骨架屏闪动。
+- **Schema Diff 列解析模块化**：将多引擎列信息解析与生成列/隐藏列过滤抽离为 `parseDiffColumns` 具名函数并补充 2 组单元测试（覆盖 SQLite 生成列/FTS 隐藏列、PostgreSQL `attgenerated`、MySQL `VIRTUAL GENERATED`）。
+- **代码与文档收尾**：`db_cancel.rs` 使用 `!active.contains_key(...)` 保持 Clippy 零告警；同步更新 `README.md` 与 `docs/database-module-roadmap.md` 过时版本与加密同步边界说明。

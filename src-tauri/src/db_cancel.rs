@@ -110,6 +110,6 @@ mod tests {
         {
             let (_guard, _notify) = register(Some("req-test-drop".into())).unwrap();
         }
-        assert!(state().lock_recover().active.get("req-test-drop").is_none());
+        assert!(!state().lock_recover().active.contains_key("req-test-drop"));
     }
 }

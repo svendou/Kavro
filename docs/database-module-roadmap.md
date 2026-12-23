@@ -1,5 +1,7 @@
 # Database Module Completion Plan
 
+> Historical archive (v0.7.5 audit baseline). Current releases track changes in `RELEASE_NOTES.md`.
+
 This document is the acceptance contract for the database module work following the v0.7.5 audit.
 
 ## Delivery rules
@@ -7,7 +9,7 @@ This document is the acceptance contract for the database module work following 
 - Work is performed on the release branch in `/opt/Kavro`.
 - A release is allowed only after `npm run build`, frontend tests, Rust tests, and the two-axis code review pass.
 - Fix releases use the patch version. A feature release is reserved for the completed session architecture and query work.
-- Credentials must never be included in GitHub sync payloads or logs.
+- Plaintext credentials must never be written to logs or GitHub sync payloads; optional SSH password migration requires explicit user consent and AES-256-GCM encryption.
 
 ## Phase 1: correctness gate
 

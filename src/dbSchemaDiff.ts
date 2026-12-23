@@ -117,3 +117,52 @@ export function rewriteCreateTableSchema(
     warning: `-- 请手动确认建表 DDL 的目标 schema（源：${from} -> 目标：${to}）\n`,
   };
 }
+
+export type DiffColumnSpec = {
+  type: string;
+  nullable: boolean;
+};
+
+/**
+ * Normalize raw driver column metadata rows into a named column map for Schema Diff,
+ * skipping generated columns and virtual-table hidden columns across SQLite, PostgreSQL, and MySQL.
+ */
+export function parseDiffColumns(
+  engine: string,
+  rows: (string | null)[][],
+  resolveDriver?: (engine: string) => string,
+): Record<string, DiffColumnSpec> {
+  const normalized = resolveDriver ? resolveDriver(engine) : normalizeSchemaEngine(engine);
+  const isSqlite = engine === "SQLite" || normalized === "SQLite";
+  const isPg = normalized === "PostgreSQL";
+  const cols: Record<string, DiffColumnSpec> = {};
+  for (const r of rows) {
+    if (isSqlite) {
+      // PRAGMA table_xinfo: [cid, name, type, notnull, dflt_value, pk, hidden]
+      // hidden: 0 = normal, 1 = virtual-table hidden, 2 = virtual generated, 3 = stored generated
+      const hidden = String(r[6] ?? "0");
+      if (hidden !== "0") continue;
+      const name = String(r[1] ?? "");
+      const type = String(r[2] ?? "");
+      const nullable = r[3] !== "1";
+      if (name) cols[name] = { type, nullable };
+    } else if (isPg) {
+      // pg_attribute: [attname, type, attnotnull, default, comment, is_pk, attidentity, attgenerated]
+      const generated = String(r[7] ?? "").trim();
+      if (generated) continue;
+      const name = String(r[0] ?? "");
+      const type = String(r[1] ?? "");
+      const nullable = r[2] !== "t";
+      if (name) cols[name] = { type, nullable };
+    } else {
+      // SHOW FULL COLUMNS: [Field, Type, Collation, Null, Key, Default, Extra, ...]
+      const extra = String(r[6] ?? "");
+      if (/generated/i.test(extra)) continue;
+      const name = String(r[0] ?? "");
+      const type = String(r[1] ?? "");
+      const nullable = r[3] === "YES";
+      if (name) cols[name] = { type, nullable };
+    }
+  }
+  return cols;
+}

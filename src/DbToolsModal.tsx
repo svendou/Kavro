@@ -9,7 +9,7 @@ import { download } from "./dbDump";
 import { sqlLit } from "./dbSqlHelpers";
 import { buildMetaCacheKey, createMetadataCache } from "./useDbMetadataCache";
 import { mapWithConcurrency } from "./asyncPool";
-import { buildColumnAlterSql, defaultTimestampType, rewriteCreateTableSchema, sameSchemaEngine } from "./dbSchemaDiff";
+import { buildColumnAlterSql, defaultTimestampType, parseDiffColumns, rewriteCreateTableSchema, sameSchemaEngine } from "./dbSchemaDiff";
 
 type SchemaColsMap = Record<string, Record<string, { type: string; nullable: boolean }>>;
 const schemaColsCache = createMetadataCache<SchemaColsMap>(60_000);
@@ -518,19 +518,7 @@ export function SchemaDiffModal({
       activeReqsRef.current.add(reqId);
       try {
         const fields = await tableColumns(t, tbl, reqId);
-        const sqlite = t.engine === "SQLite";
-        const pg = driver(t.engine) === "PostgreSQL";
-        const cols: Record<string, { type: string; nullable: boolean }> = {};
-        for (const r of fields.rows) {
-          if (sqlite && r[6] && r[6] !== "0") continue;
-          if (pg && r[7]) continue;
-          if (!sqlite && !pg && /generated/i.test(String(r[6] ?? ""))) continue;
-          const name = String(r[sqlite ? 1 : 0] ?? "");
-          const type = String(r[sqlite ? 2 : 1] ?? "");
-          const nullable = sqlite ? r[3] !== "1" : pg ? r[2] !== "t" : r[3] === "YES";
-          if (name) cols[name] = { type, nullable };
-        }
-        map[tbl] = cols;
+        map[tbl] = parseDiffColumns(t.engine, fields.rows, driver);
       } catch (err) {
         failed.push(tbl);
         console.warn("SchemaDiff 无法读取的表:", tbl, err);

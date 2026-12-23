@@ -66,7 +66,7 @@ brew upgrade --cask svendou/kavro/kavro
 发布页提供 `SHA256SUMS.txt`。可在 Windows PowerShell 中用下面的命令获取安装包校验值，并与清单比对。将示例文件名替换为实际下载的文件名。
 
 ```powershell
-Get-FileHash -LiteralPath '.\Kavro_0.1.13_x64-setup.exe' -Algorithm SHA256
+Get-FileHash -LiteralPath '.\Kavro_<version>_x64-setup.exe' -Algorithm SHA256
 ```
 
 在「关于 Kavro」检查更新。Windows、macOS 和 Linux AppImage 可使用应用内更新。DEB 和 RPM 可从发布页下载对应安装包升级。
@@ -127,7 +127,7 @@ npm run tauri dev
 - **每版改动。** 查看当前开发版本的更新说明或已发布的版本记录。 [更新说明](RELEASE_NOTES.md) · [历史版本](https://github.com/svendou/Kavro/releases)
 
 <!-- KAVRO_DB_FEATURES_START -->
-### 数据库与 Redis 工作台（v0.7.27）
+### 数据库与 Redis 工作台
 
 - **仿 Navicat 数据浏览与编辑**：多条件可视化 `WHERE` 筛选、页码与末页跳转、定时自动刷新（`3s–30s`）、多选行批量填充/删除、`Ctrl+F`/`Ctrl+H` 表内查找替换、列冻结、双击自适应列宽、行高密度切换、值查看器 JSON 语法高亮/时间戳换算/Base64·URL 解码/图片/Hex 预览、Excel·飞书 TSV 与 Markdown 导出、纯 SVG 图表预览与外键跳转。
 - **SQL 编辑器与 AI 助手**：左侧 `查询 (N)` 持久化与导入/导出、可自定义 SQL 片段库与高度记忆、表/字段/表别名自动补全、运行选中/当前语句、`EXPLAIN` 慢查询高亮、手动事务控制、参数化执行、结果集 Diff 对比、`Ctrl+P` 全局对象快捷跳转，以及可选 **AI SQL 助手**（OpenAI / DeepSeek / 本地 Ollama）。

@@ -100,6 +100,8 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   options: Preferences["sftp"]; refreshFiles: number; dark: boolean; queueTarget?: HTMLElement | null;
   notify: (text: string, tone?: "success" | "error" | "info") => void;
 }) {
+  const [mounted, setMounted] = useState(mode !== "collapsed");
+  useEffect(() => { if (mode !== "collapsed") setMounted(true); }, [mode]);
   const [follow, setFollow] = useState(options.follow);
   useEffect(() => setFollow(options.follow), [options.follow]);
   const [edit, setEdit] = useState<EditFile>();
@@ -643,8 +645,8 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   const localLocked = remoteLocked || !local.data || local.pending || local.data.path === "此电脑";
   clipboardTarget.current = mode !== "collapsed" && !remoteLocked && session && remote.data
     ? { session, remoteDir: remote.data.path } : undefined;
-  return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理">
-    {mode !== "collapsed" && <>
+  return <section className={"island file-dock " + mode} aria-label="SFTP 文件管理" aria-hidden={mode === "collapsed" || undefined}>
+    {mounted && <>
       <div className={"file-sides " + options.layout}>
         {options.layout !== "remote" && <FileBrowser peer={remote.data} remote={false} session={session} enabled dir={local} busy={localLocked} operationBusy={operationBusy}
           browse={hasDesktop && !picking ? () => void browseLocal() : undefined} columns={options.localColumns} hiddenFiles={options.hidden} openFile={options.openFile} transfer={(entries) => transfer(entries, true)} transferDrop={(drag, destination, move) => transferDrop(drag, destination, true, move)}
