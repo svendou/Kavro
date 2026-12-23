@@ -384,11 +384,11 @@ function App() {
     setNotice((current) => (current ? { ...current, leaving: true } : null));
     noticeTimers.current.clear = setTimeout(() => setNotice(null), 260);
   }, [clearNoticeTimers]);
-  const notify = useCallback((text: string) => {
+  const notify = useCallback((text: string, explicitTone?: "success" | "error" | "info") => {
     clearNoticeTimers();
-    const isError = /(失败|错误|无法|超时|不可达|不支持|异常|未找到|无效|拒绝)/.test(text);
+    const isError = /(失败|错误|无法|超时|不可达|不支持|异常|未找到|无效|拒绝|不可用|没有)/.test(text);
     const isSuccess = !isError && /(完成|成功|已复制|已启动|已拉取|已保存|已清除|已移除|已导入|已同步|已更新|已删除|已重置|已创建|已连接|已导出|已添加)/.test(text);
-    const tone: "success" | "error" | "info" = isError ? "error" : isSuccess ? "success" : "info";
+    const tone: "success" | "error" | "info" = explicitTone ?? (isError ? "error" : isSuccess ? "success" : "info");
     const seq = ++noticeTimers.current.seq;
     setNotice({ id: seq, text, tone, leaving: false });
     const holdMs = tone === "error" ? 5000 : 2800;

@@ -98,7 +98,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   online: Record<string, boolean>; mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; serverId?: string; serverName?: string; cwd?: string;
   onTransferActivity: (serverId: string, active: boolean) => void;
   options: Preferences["sftp"]; refreshFiles: number; dark: boolean; queueTarget?: HTMLElement | null;
-  notify: (text: string) => void;
+  notify: (text: string, tone?: "success" | "error" | "info") => void;
 }) {
   const [follow, setFollow] = useState(options.follow);
   useEffect(() => setFollow(options.follow), [options.follow]);
@@ -157,7 +157,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   activeSession.current = session;
   const pickerBusy = useRef(false);
   const [picking, setPicking] = useState(false);
-  function setResult(result: TransferResult) { notify(result.text); }
+  function setResult(result: TransferResult) { notify(result.text, result.error ? "error" : undefined); }
   const local = useDirectory(mode !== "collapsed", null, "", options.timeout, options.localPath, refreshFiles);
   useEffect(() => {
     function openSelected(event: Event) {
@@ -199,7 +199,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     void scheduler.submit({ id: id(), key, server, name, upload: targets[0].upload, targets },
       runBatch, setQueued, () => onTransferActivity(key, false), (job, error) => {
         const reason = message(error);
-        notify(job.server + " · " + reason);
+        notify(job.server + " · " + reason, "error");
         setHistory((prev) => [{
           id: id(),
           server: job.server,

@@ -227,7 +227,7 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
           " IS '" +
           comment.replaceAll("'", "''") +
           "';";
-  } else if (local) {
+  } else if (local && withDdl) {
     const definitions = await query(
       p,
       "SELECT sql FROM sqlite_schema WHERE tbl_name=" +
@@ -235,6 +235,10 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
         " AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END",
       0,
       1000,
+      false,
+      undefined,
+      false,
+      requestId,
     );
     ddl = definitions.rows.map(([definition]) => definition + ";").join("\n");
   } else if (withDdl) ddl = (await query(p, "SHOW CREATE TABLE " + table, 0, 100, false, undefined, false, requestId)).rows[0]?.[1] ?? "";
@@ -242,7 +246,7 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
     if (local) {
       const unique = indexes.rows.find((r) => r[2] === "1" && r[4] === "0");
       if (unique) {
-        const parts = await query(p, "PRAGMA index_info(" + quoteIdent(p, unique[1]!) + ")");
+        const parts = await query(p, "PRAGMA index_info(" + quoteIdent(p, unique[1]!) + ")", 0, 1000, false, undefined, false, requestId);
         if (parts.rows.every((r) => r[2] && fields.rows.some((f) => f[1] === r[2] && f[3] === "1")))
           keys.push(...parts.rows.map((r) => r[2]!));
       }
@@ -252,6 +256,12 @@ export async function structure(p: Target, name: string, defer = false, withDdl 
         "SELECT a.attname FROM pg_constraint c JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey) WHERE c.oid=(SELECT oid FROM pg_constraint WHERE contype='u' AND conrelid='" +
           table.replaceAll("'", "''") +
           "'::regclass ORDER BY oid LIMIT 1)",
+        0,
+        1000,
+        false,
+        undefined,
+        false,
+        requestId,
       );
       if (unique.rows.every((r) => fields.rows.some((f) => f[0] === r[0] && f[2] === "t")))
         keys.push(...unique.rows.map((r) => r[0]!));
