@@ -1295,12 +1295,12 @@ function App() {
                       retry={reconnectAttempts.current.get(entry.id) ?? 0}
                       onReconnected={() => reconnectAttempts.current.delete(entry.id)}
                       reconnect={entry.host && !entry.container ? (automatic) => reconnect(entry, undefined, pane.id, automatic) : undefined}
-                      jumpHosts={entry.host && !entry.container ? buildGroupedJumpOptions(
-                        jumpHostCandidates(entry.host.id, hosts),
-                        assetTree.descendants().map(({ id: gid }) => gid),
-                        (gid) => assetTree.label(gid),
-                        (h) => (h.name === h.hostname ? h.name : `${h.name} (${h.hostname})`),
-                      ).map(({ value, label, group }) => ({ id: value, label, group })) : undefined}
+                      jumpHosts={entry.host && !entry.container ? buildGroupedJumpOptions({
+                        candidates: jumpHostCandidates(entry.host.id, hosts),
+                        folderOrderIds: assetTree.descendants().map(({ id: gid }) => gid),
+                        folderLabel: (gid) => assetTree.label(gid),
+                        formatLabel: (h) => (h.name === h.hostname ? h.name : `${h.name} (${h.hostname})`),
+                      }).map(({ value, label, group }) => ({ id: value, label, group })) : undefined}
                       reconnectViaJump={entry.host && !entry.container ? (jumpHostId) => {
                         const base = hosts.find((item) => item.id === entry.host?.id) ?? entry.host;
                         if (base) reconnect(entry, { ...base, jumpHost: jumpHostId }, pane.id, false);
@@ -1335,7 +1335,7 @@ function App() {
             }} />}
           <div className={`dock-space ${dock}`}><FileDock online={online} mode={dock} setMode={setFileDock} session={fileSession} serverId={fileTab?.host?.id}
             serverName={fileTab?.host?.name ?? fileTab?.name} dark={dark} options={preferences.sftp} refreshFiles={refreshFiles} onTransferActivity={onTransferActivity}
-            cwd={fileSession ? paths[fileSession] : undefined} queueTarget={headerTransfers} /></div>
+            cwd={fileSession ? paths[fileSession] : undefined} queueTarget={headerTransfers} notify={notify} /></div>
         </main>
       </div>
       {!home && <Suspense fallback={null}><Telemetry session={monitorSession} expanded={layout.showMetrics} compact={monitorSummaryVisible}

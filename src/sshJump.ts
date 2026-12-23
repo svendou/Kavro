@@ -165,12 +165,17 @@ export type GroupedJumpOption = {
   group: string;
 };
 
-export function buildGroupedJumpOptions<T extends { id: string; group: string }>(
-  candidates: T[],
-  folderOrderIds: string[],
-  folderLabel: (groupId: string) => string | undefined,
-  formatLabel: (host: T) => string,
-): GroupedJumpOption[] {
+export function buildGroupedJumpOptions<T extends { id: string; group: string }>({
+  candidates,
+  folderOrderIds,
+  folderLabel,
+  formatLabel,
+}: {
+  candidates: T[];
+  folderOrderIds: string[];
+  folderLabel: (groupId: string) => string | undefined;
+  formatLabel: (host: T) => string;
+}): GroupedJumpOption[] {
   const order = new Map<string, number>();
   folderOrderIds.forEach((gid, idx) => order.set(gid, idx));
   return candidates

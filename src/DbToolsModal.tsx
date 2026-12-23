@@ -590,16 +590,23 @@ export function SchemaDiffModal({
       const notes: string[] = [];
       const sqls: string[] = [];
       for (const [tbl, srcCols] of Object.entries(srcMap)) {
+        if (cancelRef.current || runIdRef.current !== myRunId) return;
         if (!dstMap[tbl]) {
           notes.push(`+ 新增表：${tbl}`);
+          const ddlReqId = `diff-ddl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          activeReqsRef.current.add(ddlReqId);
           try {
-            const st = await structure(src, tbl, false, true);
+            const st = await structure(src, tbl, false, true, ddlReqId);
+            if (cancelRef.current || runIdRef.current !== myRunId) return;
             const srcSchema = driver(src.engine) === "PostgreSQL" ? (src.schema || "public") : src.database;
             const dstSchema = driver(dst.engine) === "PostgreSQL" ? (dst.schema || "public") : dst.database;
             const rewritten = rewriteCreateTableSchema(st.ddl, srcSchema, dstSchema, tbl, dst.engine, driver);
             sqls.push((rewritten.warning ?? "") + rewritten.sql);
           } catch {
+            if (cancelRef.current || runIdRef.current !== myRunId) return;
             sqls.push(`-- 需要创建表 ${ident(dst, tbl)}`);
+          } finally {
+            activeReqsRef.current.delete(ddlReqId);
           }
           continue;
         }

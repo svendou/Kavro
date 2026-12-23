@@ -25,7 +25,6 @@ type Transfer = { session: string; localDir: string; remoteDir: string; name: st
 type ConflictDecision = "overwrite" | "overwrite_all" | "skip" | "skip_all";
 type TransferConflict = { server: string; name: string; directory: string; upload: boolean; folder: boolean; remaining: number; resolve: (decision: ConflictDecision) => void };
 type TransferResult = { text: string; error?: boolean; path?: string };
-type TransferOutcome = TransferResult & { at: number };
 type TransferBatch = {
   server: string; states?: string[]; files: string[]; token?: string; name: string; upload: boolean; progress?: Progress; rate?: number; eta?: number;
   completed: number; total?: number; conflict?: TransferConflict; cancelling?: boolean;
@@ -95,24 +94,11 @@ function useDirectory(active: boolean, id: string | null, followPath: string, ti
   };
 }
 
-function TransferStatus({ batch, showProgress }: { batch: TransferBatch; showProgress: boolean }) {
-  const completed = batch.completed + (batch.progress?.completedFiles ?? 0);
-  const total = Math.max(batch.total ?? 0, completed);
-  const percent = total > 1 ? Math.floor(100 * completed / total)
-    : batch.progress?.total ? Math.min(99, Math.floor(100 * batch.progress.copied / batch.progress.total)) : 0;
-  return <>
-    <span className="mono">{batch.cancelling ? "正在取消…" : batch.conflict ? "等待确认"
-      : batch.total === undefined ? batch.name + " · 已传 " + completed + " 个文件" : "已传 " + completed + " / " + total + " 个文件"}</span>
-    {batch.rate !== undefined && <span className="mono">{bytes(batch.rate)}/s</span>}
-    {showProgress && !batch.conflict && <progress aria-label={batch.server + " 传输进度"} max={100}
-      value={batch.total === undefined ? undefined : percent} />}
-  </>;
-}
-
-export function FileDock({ online, mode, setMode, session, serverId, serverName, cwd, options, refreshFiles, dark, onTransferActivity, queueTarget }: {
+export function FileDock({ online, mode, setMode, session, serverId, serverName, cwd, options, refreshFiles, dark, onTransferActivity, queueTarget, notify }: {
   online: Record<string, boolean>; mode: DockMode; setMode: (mode: DockMode) => void; session: string | null; serverId?: string; serverName?: string; cwd?: string;
   onTransferActivity: (serverId: string, active: boolean) => void;
   options: Preferences["sftp"]; refreshFiles: number; dark: boolean; queueTarget?: HTMLElement | null;
+  notify: (text: string) => void;
 }) {
   const [follow, setFollow] = useState(options.follow);
   useEffect(() => setFollow(options.follow), [options.follow]);
@@ -171,9 +157,7 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
   activeSession.current = session;
   const pickerBusy = useRef(false);
   const [picking, setPicking] = useState(false);
-  const [lastFileFeedback, setFileFeedback] = useState<TransferOutcome & { serverKey: string | null }>();
-  const [outcomes, setOutcomes] = useState(new Map<string, TransferOutcome>());
-  function setResult(result: TransferResult) { setFileFeedback({ ...result, at: Date.now(), serverKey: transferKey }); }
+  function setResult(result: TransferResult) { notify(result.text); }
   const local = useDirectory(mode !== "collapsed", null, "", options.timeout, options.localPath, refreshFiles);
   useEffect(() => {
     function openSelected(event: Event) {
@@ -214,9 +198,18 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     const name = targets.length > 1 ? `${targets[0].name} 等 ${targets.length} 项` : targets[0].name;
     void scheduler.submit({ id: id(), key, server, name, upload: targets[0].upload, targets },
       runBatch, setQueued, () => onTransferActivity(key, false), (job, error) => {
-        setOutcomes(previous => new Map(previous).set(job.key, {
-          at: Date.now(), text: job.server + " · " + message(error), error: true,
-        }));
+        const reason = message(error);
+        notify(job.server + " · " + reason);
+        setHistory((prev) => [{
+          id: id(),
+          server: job.server,
+          name: job.name,
+          upload: job.upload,
+          summary: reason,
+          at: Date.now(),
+          error: true,
+          retry: job,
+        }, ...prev].slice(0, 80));
       });
   }
   async function runBatch(job: QueuedTransfer) {
@@ -272,7 +265,6 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
     let progressTimer: number | undefined;
     let skipped = 0;
     const total = targets.every(t => t.file || t.regular) ? targets.length : undefined;
-    setOutcomes((previous) => { const next = new Map(previous); next.delete(key); return next; });
     const { upload, session, localDir, remoteDir } = targets[0];
     const check = () => checkTransfer(task.cancelled, live.current[session]);
     try {
@@ -461,14 +453,10 @@ export function FileDock({ online, mode, setMode, session, serverId, serverName,
       if (failures.size) throw new Error(failures.size + " 项失败，请查看已完成列表");
       const success = (upload ? "已上传 " : "已下载 ") + transferredFiles + " 个文件";
       const omissions = skipped ? "已跳过 " + skipped + " 项" : "";
-      const outcome = { at: Date.now(), text: [server, success, omissions].filter(Boolean).join(" · "), path: upload ? remoteDir : localDir };
-      setOutcomes((previous) => new Map(previous).set(key, outcome));
       record();
     } catch (error) {
       const partial = transferredFiles + currentFiles;
       const reason = message(error);
-      const outcome = { at: Date.now(), text: server + " · " + (partial ? "已传 " + partial + " 个文件 · " : "") + reason, error: true };
-      setOutcomes((previous) => new Map(previous).set(key, outcome));
       record(reason);
     } finally {
       running.current.delete(key);

@@ -74,12 +74,12 @@ export function HostDialog({ initial, group, folders, hosts, ssh, dismiss, save,
   const [dialogTab, setDialogTab] = useState<"connect" | "more">("connect");
   const jumpOptions = [
     { value: "", label: "直连" },
-    ...buildGroupedJumpOptions(
-      jumpHostCandidates(profile, hosts),
-      tree.descendants().map(({ id: gid }) => gid),
-      (gid) => tree.label(gid),
-      (h) => `${h.name} (${h.username}@${h.hostname}:${h.port})`,
-    ),
+    ...buildGroupedJumpOptions({
+      candidates: jumpHostCandidates(profile, hosts),
+      folderOrderIds: tree.descendants().map(({ id: gid }) => gid),
+      folderLabel: (gid) => tree.label(gid),
+      formatLabel: (h) => `${h.name} (${h.username}@${h.hostname}:${h.port})`,
+    }),
   ];
   const verified = useRef<{ hostname: string; port: number; fingerprint?: string }>(undefined);
   async function submit(form: HTMLFormElement, testing = false) {

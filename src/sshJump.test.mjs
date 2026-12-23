@@ -93,16 +93,16 @@ test("buildSshCommand formats direct and multi-hop -J SSH commands", () => {
 });
 
 test("buildGroupedJumpOptions sorts by folder order and labels ungrouped hosts", () => {
-  const opts = buildGroupedJumpOptions(
-    [
+  const opts = buildGroupedJumpOptions({
+    candidates: [
       { id: "h1", group: "g2", name: "B" },
       { id: "h2", group: "", name: "C" },
       { id: "h3", group: "g1", name: "A" },
     ],
-    ["g1", "g2"],
-    (gid) => ({ g1: "个人", g2: "公司 / 线上" }[gid]),
-    (h) => h.name,
-  );
+    folderOrderIds: ["g1", "g2"],
+    folderLabel: (gid) => ({ g1: "个人", g2: "公司 / 线上" }[gid]),
+    formatLabel: (h) => h.name,
+  });
   assert.deepEqual(opts, [
     { value: "h3", label: "A", group: "个人" },
     { value: "h1", label: "B", group: "公司 / 线上" },
