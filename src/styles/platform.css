@@ -1,7 +1,7 @@
 .window-buttons { display: flex; height: 44px; margin-inline-start: 10px; }
 .window-buttons .icon { width: 43px; height: 100%; border: 0; border-radius: 0; }
 .window-buttons .icon:last-child:hover { background: #a42b3e; color: #fff; }
-.app-header.mac-title { padding-left: 78px; -webkit-font-smoothing: antialiased; }
+.app-header.mac-title { padding-left: 88px; -webkit-font-smoothing: antialiased; }
 .app-header.mac-title[data-fullscreen="true"] { padding-left: 12px; }
 
 /* Native window materials and inactive window appearance. */

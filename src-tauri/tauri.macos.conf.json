@@ -11,7 +11,7 @@
         "minWidth": 820,
         "minHeight": 570,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 14, "y": 14 },
+        "trafficLightPosition": { "x": 18, "y": 22 },
         "transparent": true,
         "windowEffects": { "effects": ["liquidGlassRegular", "sidebar"], "state": "followsWindowActiveState" },
         "hiddenTitle": true

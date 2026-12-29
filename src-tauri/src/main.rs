@@ -579,7 +579,7 @@ async fn open_host_window(
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .traffic_light_position(tauri::LogicalPosition::new(14.0, 14.0))
+        .traffic_light_position(tauri::LogicalPosition::new(18.0, 22.0))
         .hidden_title(true)
         .transparent(true)
         .effects(
