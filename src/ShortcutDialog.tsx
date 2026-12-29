@@ -52,7 +52,7 @@ export function ShortcutDialog({ command, connected, scriptConnected, insert, ed
     }
   }
 
-  return <Modal title={type ? scriptFilename(command.name, type) : command.name} dismiss={() => {
+  return <Modal size={type ? "medium" : undefined} title={type ? scriptFilename(command.name, type) : command.name} dismiss={() => {
     pending.current?.abort();
     dismiss();
   }}>
@@ -65,7 +65,7 @@ export function ShortcutDialog({ command, connected, scriptConnected, insert, ed
     }}>
       <div className="dialog-content quick-form">
         {type && <p className="muted">{scriptTypes.find(({ value }) => value === type)?.label}</p>}
-        {(!type || sql) && <pre className="command-preview mono">{command.text}</pre>}
+        <pre className={"command-preview mono" + (type ? " script-preview" : "")}>{command.text}</pre>
         {running && <p role="status" className="muted">正在准备脚本…</p>}
         {canRun && !canSubmit && <p className="muted">
           {type ? "请在 SSH 主机终端中运行脚本。" : "连接 SSH 主机后可填入终端。"}

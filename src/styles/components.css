@@ -447,6 +447,7 @@
 .editor-saved { margin-right: auto; align-self: center; }
 .exposed-ports { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .launch-preview pre, .command-preview { max-height: 22vh; overflow: auto; }
+.command-preview.script-preview { max-height: min(45vh, 360px); }
 .command-preview { padding: 9px; margin: 0; background: var(--recess); border: 1px solid var(--edge); border-radius: var(--control-radius); white-space: pre-wrap; overflow-wrap: anywhere; }
 .command-library .asset-filter { flex: none; }
 .command-row > .icon:not(.selected), .file-row > :is(.file-transfer, .menu-trigger) { opacity: .3; }
