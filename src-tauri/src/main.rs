@@ -1401,6 +1401,15 @@ async fn read_shortcut_script(path: String) -> Reply<String> {
 }
 
 #[tauri::command]
+async fn export_shortcut_script(
+    app: tauri::AppHandle,
+    name: String,
+    text: String,
+) -> Reply<bool> {
+    files::export_shortcut_script(app, &name, &text).await
+}
+
+#[tauri::command]
 async fn cleanup_shortcut_scripts(id: String, state: State<'_, Workspace>) -> Reply<()> {
     files::cleanup_shortcut_scripts(&*state.remote(&id)?).await
 }
@@ -1761,6 +1770,7 @@ fn main() {
             file_mode,
             change_file_mode,
             read_shortcut_script,
+            export_shortcut_script,
             stage_shortcut_script,
             cleanup_shortcut_scripts,
             read_remote_text,

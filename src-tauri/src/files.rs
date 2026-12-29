@@ -1043,6 +1043,45 @@ pub async fn read_shortcut_script(path: &str) -> Reply<String> {
     String::from_utf8(bytes).map_err(|_| "脚本文件需要使用 UTF-8 编码".into())
 }
 
+pub async fn export_shortcut_script(
+    app: tauri::AppHandle,
+    name: &str,
+    text: &str,
+) -> Reply<bool> {
+    use tauri_plugin_dialog::DialogExt;
+    if text.len() > MAX_EDIT_BYTES {
+        return Err("脚本文件不能超过 1 MiB".into());
+    }
+    let safe_name: String = name
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'..='\x1f' | '\x7f' => '-',
+            other => other,
+        })
+        .collect();
+    let file_name = if safe_name.trim_matches('.').is_empty() {
+        "script.txt".to_string()
+    } else {
+        safe_name
+    };
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&file_name)
+        .save_file(move |path| {
+            let _ = send.send(path);
+        });
+    if let Some(path) = receive.await.map_err(|error| error.to_string())? {
+        let path = path.into_path().map_err(|error| error.to_string())?;
+        tokio::fs::write(path, text)
+            .await
+            .map_err(|error| error.to_string())?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 async fn shortcut_script_directory(
     remote: &crate::ssh::Remote,
     create: bool,

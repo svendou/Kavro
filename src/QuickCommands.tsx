@@ -163,6 +163,24 @@ export function QuickCommands({ connected, editingConfig, insert, editInTerminal
       void listener.then((unlisten) => unlisten(), () => undefined);
     };
   }, [scriptEditing]);
+  async function downloadScript(name: string, text: string) {
+    const normalized = normalizeScript(text);
+    const safeName = (name.trim() || "script.txt").replace(/[\\/:*?"<>|]/g, "-");
+    try {
+      if (hasDesktop) {
+        await request<boolean>("export_shortcut_script", { name: safeName, text: normalized });
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([normalized], { type: "text/plain;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = safeName;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (failure) {
+      setError(message(failure));
+    }
+  }
   function closeEdit() {
     importVersion.current++;
     setEditing(undefined);
@@ -324,6 +342,10 @@ export function QuickCommands({ connected, editingConfig, insert, editInTerminal
         onDismiss={() => setContext((current) => current?.kind === "command" && current.id === command.id ? undefined : current)} items={[
         { label: "编辑", action: () => edit(command) },
         { label: "预览", action: () => setParameters(command) },
+        ...(command.scriptType ? [{
+          label: "下载",
+          action: () => { void downloadScript(scriptFilename(command.name, command.scriptType!) || command.name, command.text); },
+        }] : []),
         { label: "删除", danger: true, action: () => { setError(""); setRemove({ command }); } },
       ]} />
     </div>;
@@ -460,6 +482,8 @@ export function QuickCommands({ connected, editingConfig, insert, editInTerminal
                 </button>}
                 {editing.scriptType && <button type="button" className="pill" disabled={importing}
                   onClick={() => scriptFile.current?.click()}>{importing ? "正在导入…" : "导入文件"}</button>}
+                {editing.scriptType && <button type="button" className="pill" disabled={!scriptText.trim()}
+                  onClick={() => { void downloadScript(filename || "script.txt", scriptText); }}>下载</button>}
                 {parameterEditing && <button type="button" className="pill" onMouseDown={(event) => event.preventDefault()}
                   onClick={() => scriptEditor.current?.insertParameter()}><ListPlus size={14} />插入参数</button>}
               </div>
