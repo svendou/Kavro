@@ -1,6 +1,6 @@
 cask "kavro" do
   version "0.7.86"
-  sha256 "565181f39331b44f627ae566f7fa6f57c27d18edea9ac1f809a283665f629a6d"
+  sha256 "962ec76b6578696d9903288f8e27de8e5d8c160a2a0332c0428936c0183fa3de"
 
   url "https://github.com/svendou/Kavro/releases/download/v#{version}/Kavro_#{version}_macOS_Apple-Silicon.dmg"
   name "Kavro"
