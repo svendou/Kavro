@@ -75,7 +75,7 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const term = useRef<Terminal | null>(null);
-  const pasteInput = useRef<(text: string, broadcast: boolean, execute?: boolean, shortcut?: boolean) => void>(undefined);
+  const pasteInput = useRef<(text: string, broadcast: boolean, execute?: boolean) => void>(undefined);
   const [editor, setEditor] = useState<{ text: string; language?: ScriptType }>();
   const fillFromEditor = useRef<(text: string, mysql: boolean, signal: AbortSignal) => Promise<void>>(undefined);
 
@@ -157,7 +157,7 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
       terminal.focus();
       const text = tool.text;
       pasteInput.current?.(text.includes("\n") && !terminal.modes.bracketedPasteMode
-        ? "eval " + quoteCommandArgument(text) : text, false, tool.execute, true);
+        ? "eval " + quoteCommandArgument(text) : text, false, tool.execute);
     }
   }, [tool]);
   useEffect(() => { if (find) { findInput.current?.focus(); search(query); } }, [find]);
@@ -629,13 +629,17 @@ export function TerminalPane({ pane, connectionName, visible, autoFocus, prefere
     let localInput = false;
     const inputOrigin = onXtermUserInput(terminal, () => { userInput = true; });
     const sshTerminal = !pane.local && !pane.container;
-    function applyPaste(text: string, broadcast: boolean, execute?: boolean, shortcut?: boolean) {
+    function applyPaste(text: string, broadcast: boolean, execute?: boolean) {
       if (!text || !mounted || !opened || ended) return;
       dismissScripts();
       localInput = true;
       try {
-        if (shortcut && terminal.modes.bracketedPasteMode) pasteEcho.expect(text);
-        terminal.paste(text);
+        if (/[\x00-\x1f\x7f-\x9f]/.test(text)) {
+          if (terminal.modes.bracketedPasteMode) pasteEcho.expect(text);
+          terminal.paste(text);
+        } else {
+          terminal.input(text, true);
+        }
         if (execute) terminal.input("\r", true);
       } finally {
         localInput = false;
